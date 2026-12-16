@@ -368,6 +368,17 @@ def decide_approval(
             c.close()
 
     resumed = None
+    if decision != "approved" and cur.get("flow_run_id"):
+        try:
+            from src.domains.runtime.pipeline.flow_orchestrator import mark_flow_run_stopped
+            mark_flow_run_stopped(
+                cur["flow_run_id"],
+                actor=actor,
+                repo_key=cur["repo_key"],
+                root_seq=int(cur.get("event_seq") or 0),
+            )
+        except Exception as _ms_exc:
+            log.warning(f"approvals: mark_flow_run_stopped failed for {approval_id}: {_ms_exc}")
     if cur["repo_key"] and cur["issue_number"]:
         from src.domains.runtime.pipeline.flow_orchestrator import sync_issue_status_from_flow
         sync_issue_status_from_flow(

@@ -4747,7 +4747,7 @@ def run_pipeline(raw_body: bytes, headers: dict, account: str = "",
                             "flow_skills": list(_dst_step.get("skills") or []),
                             "flow_capabilities": list(_dst_step.get("capabilities") or []),
                             "flow_routing_mode": "agent_decide" if _dst_has_decide else "auto",
-                            "trigger_event": event_type,
+                            "trigger_event": _flow_trigger_ev,
                             "flow_graph_snapshot": _f_graph,
                             "scene_name_snapshot": _f_scene_name or _f_scene_id,
                         }
@@ -4792,7 +4792,19 @@ def run_pipeline(raw_body: bytes, headers: dict, account: str = "",
                             idempotency_key=_f_idem,
                         )
                         if _f_seq and _f_seq > 0:
-                            from src.domains.runtime.pipeline.flow_orchestrator import sync_issue_status_from_flow
+                            from src.domains.runtime.pipeline.flow_orchestrator import (
+                                record_flow_run_meta,
+                                sync_issue_status_from_flow,
+                            )
+                            record_flow_run_meta(
+                                _flow_run_id,
+                                repo_key=repo_key,
+                                root_seq=int(_f_seq),
+                                scene_id=_f_scene_id,
+                                scene_name=_f_scene_name or _f_scene_id,
+                                status="running",
+                                flow_graph=_f_graph,
+                            )
                             sync_issue_status_from_flow(
                                 repo_key,
                                 _f_issue_num or 0,
@@ -4809,7 +4821,7 @@ def run_pipeline(raw_body: bytes, headers: dict, account: str = "",
                                 skill_id=int(_dst_step.get("skill_id") or 0),
                                 issue_number=_f_issue_num or 0,
                                 repository=evt.get("repository") or repo_key,
-                                allow_queue=False,
+                                allow_queue=True,
                             )
                 log.info(
                     f"Pipeline flow entry handled: repo={repo_key} event={event_type} "

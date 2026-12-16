@@ -407,20 +407,56 @@ def sweep_pending_flow_dispatches(limit: int = 20, *, db=None, db_lock=None) -> 
         retried += 1
         try:
             pl = json.loads(pl_raw or "{}") if isinstance(pl_raw, str) else {}
-            res = resume_flow_from_step(
-                str(rk or ""),
-                str(sid or ""),
-                str(step_id or ""),
-                issue_id=str(pl.get("issue_id") or ""),
-                issue_num=str(pl.get("issue_num") or ""),
-                pr_num=str(pl.get("pr_num") or ""),
-                title=str(pl.get("title") or ""),
-                account=str(pl.get("account") or ""),
-                actor="flow-outbox-sweeper",
-                ref_seq=int(ev_seq or 0),
-                repository=str(pl.get("repository") or rk or ""),
-                flow_run_id=str(rid or ""),
-            )
+            if pl.get("_outbox_kind") == "post_completion":
+                from src.domains.runtime.pipeline.flow_orchestrator import (
+                    resolve_task_flow_info,
+                    run_flow_post_completion,
+                )
+                _, fg, resolved_sid, resolved_step = resolve_task_flow_info(
+                    str(rk or ""),
+                    issue_id=str(pl.get("issue_id") or ""),
+                    scene_id=str(sid or ""),
+                    flow_step_id=str(step_id or ""),
+                    agent_type=str(pl.get("agent_type") or ""),
+                    event_payload={"flow_run_id": str(rid or ""), "scene_id": str(sid or ""), "flow_step_id": str(step_id or "")},
+                )
+                if not fg:
+                    res = {"ok": False, "error": f"flow_graph not found for scene={sid}"}
+                else:
+                    run_flow_post_completion(
+                        fg,
+                        resolved_sid or str(sid or ""),
+                        resolved_step or str(step_id or ""),
+                        repo_key=str(rk or ""),
+                        repository=str(pl.get("repository") or rk or ""),
+                        issue_id=str(pl.get("issue_id") or ""),
+                        issue_num=str(pl.get("issue_num") or ""),
+                        pr_num=str(pl.get("pr_num") or ""),
+                        title=str(pl.get("title") or ""),
+                        account=str(pl.get("account") or ""),
+                        agent_type=str(pl.get("agent_type") or ""),
+                        task_id=str(pl.get("task_id") or ""),
+                        event_seq=int(ev_seq or 0),
+                        result_text=str(pl.get("result_text") or ""),
+                        summary_text=str(pl.get("summary_text") or ""),
+                        source_tag="flow-outbox-sweeper",
+                    )
+                    res = {"ok": True}
+            else:
+                res = resume_flow_from_step(
+                    str(rk or ""),
+                    str(sid or ""),
+                    str(step_id or ""),
+                    issue_id=str(pl.get("issue_id") or ""),
+                    issue_num=str(pl.get("issue_num") or ""),
+                    pr_num=str(pl.get("pr_num") or ""),
+                    title=str(pl.get("title") or ""),
+                    account=str(pl.get("account") or ""),
+                    actor="flow-outbox-sweeper",
+                    ref_seq=int(ev_seq or 0),
+                    repository=str(pl.get("repository") or rk or ""),
+                    flow_run_id=str(rid or ""),
+                )
             if isinstance(res, dict) and res.get("ok"):
                 succeeded += 1
                 with runtime_cursor(db=db, db_lock=db_lock, commit=True) as c:

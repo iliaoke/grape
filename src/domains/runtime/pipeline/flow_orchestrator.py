@@ -171,19 +171,28 @@ def _lookup_flow_graph_snapshot(repo_key: str, flow_run_id: str) -> tuple[dict |
             if isinstance(snap_obj, dict) and isinstance(snap_obj.get("nodes"), list) and snap_obj.get("nodes"):
                 return normalize_flow_graph(snap_obj), str(row[1] or "").strip()
 
-        # 兼容历史未入主表的事件：按 repo_key 最近 200 条有界扫描，避免全表 LIKE
+        # Prefer indexed flow_run_id lookup; fall back to bounded repo scan on legacy schemas.
+        rows = []
         with db_lock:
             c = db.cursor()
             try:
-                if repo_key:
+                try:
                     rows = c.execute(
-                        "SELECT payload FROM events WHERE repo_key=? ORDER BY seq DESC LIMIT 200",
-                        (repo_key,),
+                        "SELECT payload FROM events WHERE flow_run_id=? ORDER BY seq ASC LIMIT 10",
+                        (rid,),
                     ).fetchall()
-                else:
-                    rows = c.execute(
-                        "SELECT payload FROM events ORDER BY seq DESC LIMIT 200",
-                    ).fetchall()
+                except Exception:
+                    rows = []
+                if not rows:
+                    if repo_key:
+                        rows = c.execute(
+                            "SELECT payload FROM events WHERE repo_key=? ORDER BY seq DESC LIMIT 200",
+                            (repo_key,),
+                        ).fetchall()
+                    else:
+                        rows = c.execute(
+                            "SELECT payload FROM events ORDER BY seq DESC LIMIT 200",
+                        ).fetchall()
             finally:
                 try:
                     c.close()
@@ -216,6 +225,7 @@ def resume_flow_from_step(
     repository: str = "",
     flow_run_id: str = "",
     flow_graph_snapshot: dict | None = None,
+    allow_stopped: bool = False,
 ) -> dict:
     """从上次失败或暂停审批的 Flow 节点断点续跑（优先使用触发时固化的画布快照，与后续画布修改/删除隔离）。"""
     if not repo_key or not step_id:
@@ -225,6 +235,7 @@ def resume_flow_from_step(
     _resume_run_id = str(flow_run_id or "").strip()
     _snap_fg = normalize_flow_graph(flow_graph_snapshot) if isinstance(flow_graph_snapshot, dict) and flow_graph_snapshot.get("nodes") else None
     _snap_scene_name = ""
+    _snap_trigger_ev = ""
     if ref_seq:
         try:
             from src.api.event_store import find_event_by_seq as _find_ref_ev
@@ -237,8 +248,12 @@ def resume_flow_from_step(
                     _snap_fg = _extract_graph_snapshot(_rpl)
                 if not _snap_scene_name:
                     _snap_scene_name = str(_rpl.get("scene_name_snapshot") or "").strip()
+                if not _snap_trigger_ev:
+                    _snap_trigger_ev = str(_rpl.get("trigger_event") or "").strip()
         except Exception:
             pass
+    if not allow_stopped and is_flow_run_stopped(_resume_run_id, event_seq=int(ref_seq or 0), repo_key=repo_key):
+        return {"ok": False, "error": "flow run already stopped", "stopped": True}
     if not _snap_fg and _resume_run_id:
         _snap_fg, _s_name = _lookup_flow_graph_snapshot(repo_key, _resume_run_id)
         if _s_name and not _snap_scene_name:
@@ -295,6 +310,8 @@ def resume_flow_from_step(
         ev_payload["flow_graph_snapshot"] = fg
     if _snap_scene_name:
         ev_payload["scene_name_snapshot"] = _snap_scene_name
+    if _snap_trigger_ev:
+        ev_payload["trigger_event"] = _snap_trigger_ev
     fan_evt = {
         "type": FLOW_DISPATCH_EVENT_TYPE,
         "repository": repository or repo_key,
@@ -326,6 +343,14 @@ def resume_flow_from_step(
     )
     if not new_seq or new_seq <= 0:
         return {"ok": False, "error": "append_event failed"}
+    if clean_num:
+        sync_issue_status_from_flow(
+            repo_key,
+            clean_num,
+            status="processing",
+            stage=step_label,
+            source_tag="[flow_resume]",
+        )
     disp_res = run_a2a_dispatch(
         repo_key,
         new_seq,
@@ -338,7 +363,7 @@ def resume_flow_from_step(
         ref_seq=int(ref_seq or 0),
         reissue=True,
         force=True,
-        allow_queue=False,
+        allow_queue=True,
     )
     return {
         "ok": True,
@@ -763,14 +788,9 @@ def run_flow_post_completion(
             iid_norm = (f"#{clean_issue}" if not clean_issue.startswith("#") else clean_issue) if clean_issue else ""
             issue_num_val = int(clean_issue) if clean_issue.isdigit() else clean_issue
             _route_dec = flow_res.get("route_decision") or {}
-            _raw_downstream = resolve_downstream_steps(flow_graph, str(step_id or ""))
-            _has_unexecuted_downstream = any(
-                (x.get("step") or {}).get("enabled") is not False
-                and (x.get("step") or {}).get("kind") == "agent_step"
-                for x in _raw_downstream
-            )
-            _is_early_stop = _has_unexecuted_downstream or (
-                _route_dec.get("action") == "stop" and bool(_raw_downstream)
+            _is_early_stop = (
+                _route_dec.get("action") == "stop"
+                and str(_route_dec.get("reason") or "") == "user_stopped"
             )
             _target_status = "stopped" if _is_early_stop else "completed"
             _target_reason = "flow_stopped" if _is_early_stop else "flow_completed"
@@ -780,24 +800,32 @@ def run_flow_post_completion(
             with _sm_lock:
                 _c = _sm_db.cursor()
                 try:
-                    if clean_issue:
+                    if _parent_run_id:
+                        try:
+                            _r_run = _c.execute(
+                                "SELECT COUNT(1) FROM events WHERE flow_run_id=? "
+                                "AND status IN ('running','pending','queued','dispatched') AND seq != ?",
+                                (_parent_run_id, int(event_seq or 0)),
+                            ).fetchone()
+                            has_other_running = bool(_r_run and _r_run[0] > 0)
+                        except Exception:
+                            _rows_run = _c.execute(
+                                f"SELECT seq, payload FROM events WHERE repo_key IN ({_rk_ph}) "
+                                f"AND status IN ('running','pending','queued','dispatched') AND seq != ? "
+                                f"ORDER BY seq DESC LIMIT 100",
+                                (*_rk_cands, int(event_seq or 0)),
+                            ).fetchall()
+                            has_other_running = any(
+                                str(_parse_ev_payload(_rp).get("flow_run_id") or "").strip() == _parent_run_id
+                                for _, _rp in (_rows_run or [])
+                            )
+                    elif clean_issue:
                         _r = _c.execute(
                             f"SELECT COUNT(1) FROM events WHERE repo_key IN ({_rk_ph}) AND issue_id IN (?,?) "
                             f"AND status IN ('running','pending','queued','dispatched') AND seq != ?",
                             (*_rk_cands, clean_issue, iid_norm, int(event_seq or 0)),
                         ).fetchone()
                         has_other_running = bool(_r and _r[0] > 0)
-                    elif _parent_run_id:
-                        _rows_run = _c.execute(
-                            f"SELECT seq, payload FROM events WHERE repo_key IN ({_rk_ph}) "
-                            f"AND status IN ('running','pending','queued','dispatched') AND seq != ? "
-                            f"ORDER BY seq DESC LIMIT 100",
-                            (*_rk_cands, int(event_seq or 0)),
-                        ).fetchall()
-                        has_other_running = any(
-                            str(_parse_ev_payload(_rp).get("flow_run_id") or "").strip() == _parent_run_id
-                            for _, _rp in (_rows_run or [])
-                        )
                     if not has_other_running:
                         try:
                             if _parent_run_id:

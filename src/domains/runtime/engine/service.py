@@ -8889,6 +8889,31 @@ def complete_task(task_id, result_text, exit_code=0, usage=None,
                     )
                 except Exception as _fa_err:
                     log.warning(f"complete_task flow downstream actions failed: {_fa_err}")
+                    try:
+                        from src.domains.runtime.pipeline.flow_orchestrator import enqueue_flow_pending_dispatch
+                        enqueue_flow_pending_dispatch(
+                            flow_run_id=str(_evt_pl_obj.get("flow_run_id") or (f"run_{_ev_seq_int}" if _ev_seq_int else "")),
+                            repo_key=_repo_key or "",
+                            scene_id=_flow_scene_id or "",
+                            step_id=_flow_step_id or "",
+                            event_seq=_ev_seq_int,
+                            payload={
+                                "_outbox_kind": "post_completion",
+                                "issue_id": _issue_id or "",
+                                "issue_num": str(_issue_num or ""),
+                                "pr_num": str(task.get("pr_number") or ""),
+                                "title": str(task.get("title") or ""),
+                                "account": task.get("account") or "",
+                                "repository": _repo or _repo_key or "",
+                                "agent_type": _agent_type or "",
+                                "task_id": task_id or "",
+                                "result_text": (_result_text or _post_text or "")[:12000],
+                                "summary_text": (_post_text or _result_text or "")[:4000],
+                            },
+                            error=str(_fa_err),
+                        )
+                    except Exception as _ob_err:
+                        log.debug(f"complete_task flow outbox enqueue failed seq={_ev_seq_int}: {_ob_err}")
             if _issue_num and _result_text:
                 try:
                     from src.kernel.session_manager import db as _db, db_lock as _dl, add_message as _am
