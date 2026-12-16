@@ -336,8 +336,8 @@
                 <span class="ev__flowpill is-decide">路由决策：{{ flowRouteDecision.summary }}</span>
                 <span v-if="flowRouteDecision.reason" class="ts t3">{{ flowRouteDecision.reason }}</span>
               </div>
-              <div v-if="(data.status === 'failed' || hasDiagnosticFailure) && failReasonText" v-html="failReasonText" @click="onInfoClick($event)"></div>
-              <div id="evProcessingBody" class="ev__processing" v-html="processingText"></div>
+              <div v-if="(data.status === 'failed' || hasDiagnosticFailure) && failReasonText" v-html="sanitizeHtml(failReasonText)" @click="onInfoClick($event)"></div>
+              <div id="evProcessingBody" class="ev__processing" v-html="sanitizeHtml(processingText)"></div>
               <!-- 修改文件清单（来自 /task-logs/{task_id}/info） -->
               <details v-if="taskWroteFiles.length" class="ev__wrotefiles">
                 <summary class="ev__wrotefiles-sum">
@@ -571,7 +571,7 @@
             <div
               v-else
               :class="['ev__bubble', m.role === 'user' ? 'ev__bubble--mine' : '']"
-              v-html="renderBubble(m)"
+              v-html="sanitizeHtml(renderBubble(m))"
             ></div>
           </div>
           <div v-if="convStreaming" class="ev__bubblerow">
@@ -735,7 +735,7 @@
             {{ scopeLabels[knowledgeModal.scope] }}{{ t('outcome_knowledge') }}
           </div>
           <!-- eslint-disable-next-line vue/no-v-html — renderMarkdown 产出 -->
-          <div class="km-body" v-html="knowledgeModalHtml"></div>
+          <div class="km-body" v-html="sanitizeHtml(knowledgeModalHtml)"></div>
           <div class="km-footer">
             <button class="km-close" @click="knowledgeModal.open = false">
               {{ t('knowledge_modal_close') }}
@@ -785,6 +785,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import TaskLogViewer from '../components/TaskLogViewer.vue'
+import { sanitizeHtml } from '../lib/sanitizeHtml.js'
 // Issue #3812：会话感知轮询器（401 停机 / 连续失败降频 / 会话事件订阅）
 import { createSessionPoller } from '../lib/pollGuard.js'
 // Issue #5415：repo_key 前缀剥离统一走前端唯一入口（与 Pipeline 同口径）
