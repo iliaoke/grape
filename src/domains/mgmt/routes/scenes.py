@@ -1302,22 +1302,6 @@ def _normalize_scene_category(cat_l1_id: int, cat_l2_id: int) -> tuple[int, int]
     return normalize_category_pair(cat_l1_id, cat_l2_id)
 
 
-def _iter_scene_plugins(nodes: list) -> list[dict]:
-    """Plugin subsystem retired (consolidated into Skills)."""
-    return []
-
-
-def _collect_missing_plugins(nodes: list) -> list[dict]:
-    """Plugin subsystem retired (consolidated into Skills)."""
-    return []
-
-
-def _collect_plugin_credential_requirements(nodes: list, user_id: int | str = 0,
-                                            repo_key: str = "") -> list[dict]:
-    """Plugin subsystem retired (consolidated into Skills)."""
-    return []
-
-
 def _parse_scene_nodes(nodes_json) -> list[dict]:
     """nodes_json → 节点清单（Issue #6092 场景健康标记用；容错空值）。"""
     if isinstance(nodes_json, list):
@@ -1872,8 +1856,6 @@ def apply_market_scene(market_id: int, user: dict = Depends(require_no_session_t
     # Issue #4041：市场模板里的个人技能不跨仓携带——剥离为 skill_pending 并在回执列出。
     _stripped_personal = _strip_personal_skills(
         nodes, repo_key, f"market:{market_id}")
-    _stripped_plugins = _strip_personal_plugins(
-        nodes, repo_key, f"market:{market_id}", user.get("id") or "")
 
     # Issue #1758：应用市场模板前复核技能 scope——repo 级场景按名引用 user
     # 技能一律拒绝（含创建者本人），显式有效 skill_id 已在上一步剥离。
@@ -1979,24 +1961,8 @@ def apply_market_scene(market_id: int, user: dict = Depends(require_no_session_t
         log.warning(f"apply_market_scene: merge preset custom fields failed: {_e}")
 
     log.info(f"Market scene applied: market_id={market_id}, scene_id={scene_id}, repo={repo_key}")
-    # Issue #1089 挂点①：应用市场场景时按模板 nodes.plugins 协商插件凭据
-    try:
-        credential_required = _collect_plugin_credential_requirements(
-            nodes, user.get("id", 0), repo_key=repo_key)
-    except Exception as _e:
-        log.warning(f"apply_market_scene: collect plugin credential requirements failed: {_e}")
-        credential_required = []
-    # Issue #5515：节点声明但未安装的插件清单（采集异常兜底 []，不阻塞 apply）
-    try:
-        missing_plugins = _collect_missing_plugins(nodes)
-    except Exception as _e:
-        log.warning(f"apply_market_scene: collect missing plugins failed: {_e}")
-        missing_plugins = []
     return {"message": f"场景 '{scene['display_name']}' 已创建", "scene_id": scene_id,
-            "credential_required": credential_required,
-            "missing_plugins": missing_plugins,
-            "cleared_skills": _stripped_personal,
-            "cleared_plugins": _stripped_plugins}
+            "cleared_skills": _stripped_personal}
 
 @router.get("/market/{market_id}/experience-check", operation_id="scenes_market_experience_check", summary="Market scene experience pre-check", description="Pre-check before experiencing: {repo_exists, scene_applied, full_name, scene_name}.")
 def check_market_scene_experience(market_id: int, user: dict = Depends(get_current_user_or_api_key)):
@@ -2259,8 +2225,6 @@ async def experience_market_scene(market_id: int, user: dict = Depends(require_n
     # Issue #4041：体验市场模板同样不携带他人个人技能，剥离回执随响应返回。
     _stripped_personal = _strip_personal_skills(
         nodes, experience_repo_key, f"market:{market_id}")
-    _stripped_plugins = _strip_personal_plugins(
-        nodes, experience_repo_key, f"market:{market_id}", user.get("id") or "")
     # Issue #5461：体验路径同样按单一判官复核插件 scope（未安装降级 plugin_pending）。
     _validate_scene_plugin_scope(
         nodes, experience_repo_key, user_id=user.get("id") or "")
@@ -2334,8 +2298,7 @@ async def experience_market_scene(market_id: int, user: dict = Depends(require_n
     return {"full_name": full_name, "scene_id": scene_id,
             "already_exists": already_exists, "hosted": hosted,
             "host_error": host_error, "message": msg,
-            "cleared_skills": _stripped_personal,
-            "cleared_plugins": _stripped_plugins}
+            "cleared_skills": _stripped_personal}
 
 @router.post("/market/{market_id}/like", operation_id="scenes_market_like_toggle", summary="Toggle scene like", description="Toggles a scene like.")
 def toggle_scene_like(market_id: int, user: dict = Depends(require_no_session_token)):
@@ -3403,18 +3366,6 @@ def list_skills_for_agent(agent_type: str, user: dict = Depends(get_current_user
     return {"skills": skills, "total": total}
 
 
-@router.get("/plugins/{agent_type}", operation_id="scenes_plugins_for_agent",
-            summary="List plugins for agent type",
-            description=("Issue #5461: selectable plugins for a scene node (search + scope filter). "
-                         "Each item exposes (plugin_name, scope) as the unique selection key plus "
-                         "`installed` (registered server-side). scope=installed marks registry-only "
-                         "plugins; official/repo/user follow the plugin market visibility rules."))
-def list_plugins_for_agent(agent_type: str, user: dict = Depends(get_current_user_or_api_key),
-                           q: str = "", scope: str = "", repo: str = ""):
-    """Plugin subsystem retired (consolidated into Skills)."""
-    return {"plugins": [], "total": 0}
-
-
 # Issue #5999：场景节点 Soul 注入——skill 或 soul 至少其一即可启动场景。
 SOUL_MAX_LEN = 20000
 
@@ -3454,9 +3405,6 @@ class SceneNodeInput(BaseModel):
     skip: list = []
     enabled: bool = True
     engine_runtime_ids: list = []
-    plugins: list = []  # Issue #1089 挂点①：节点级插件多选（软引用，应用场景时协商凭据）
-    plugin_pending: list = []  # Issue #5461：未安装/不在市场插件降级标记（对标 skill_pending）
-    plugin_user_confirmed: list = []  # Issue #5461：个人档插件显式确认名单（全仓共享）
     # Issue #1208：uid 池（D12 姊妹字段，与 ids 双非空拒绝）+ selector 标签池
     # （三模式同 node 互斥，D7；保存端为权威校验点）
     engine_runtime_uids: list = []
@@ -4195,8 +4143,6 @@ def copy_scene(scene_id: str, body: CopySceneRequest | None = None,
 
     # Issue #4041：复制即剥离个人技能为 skill_pending（显式 id 也不带走；同仓复制同口径）。
     cleared_skills = _strip_personal_skills(nodes, repo_key, f"copy:{scene_id}")
-    cleared_plugins = _strip_personal_plugins(nodes, repo_key, f"copy:{scene_id}",
-                                              user.get("id") or "")
 
     # 技能：复用 arch 侧既有 scope 判官（_collect_scene_skill_scope_violations，repo 场景口径），
     # 冲突节点保留原名到 skill_pending，复制不中断（不再自建第二份判定）
@@ -4367,7 +4313,6 @@ def copy_scene(scene_id: str, body: CopySceneRequest | None = None,
                     "secret_field_count": sum(1 for f in custom_fields if f.get("is_secret")),
                     "dropped_engine_count": len(dropped_engines),
                     "cleared_skill_count": len(cleared_skills),
-                    "cleared_plugin_count": len(cleared_plugins),
                     "dropped_linked_repo_count": len(dropped_linked_repos),
                     "pr_subscription_disabled": pr_disabled})
     except Exception as _audit_err:
@@ -4379,7 +4324,6 @@ def copy_scene(scene_id: str, body: CopySceneRequest | None = None,
         "is_creator": is_creator,
         "redacted_fields": redacted_fields,
         "cleared_skills": cleared_skills,
-        "cleared_plugins": cleared_plugins,
         "dropped_engines": dropped_engines,
         "dropped_linked_repos": dropped_linked_repos,
         "pr_subscription_disabled": pr_disabled,
@@ -4736,12 +4680,6 @@ def _strip_personal_skills(nodes: list, repo_key: str,
         stripped.append({"node_id": _tag, "skill": _orig,
                          "owner": (result or {}).get("owner_id") or ""})
     return stripped
-
-
-def _strip_personal_plugins(nodes: list, repo_key: str, scene_id: str = "",
-                           user_id: str | int = "") -> list:
-    """Plugin subsystem retired (consolidated into Skills)."""
-    return []
 
 
 def _rebase_scene_skill_ids(nodes: list, repo_key: str, scene_id: str = "") -> int:
@@ -5124,20 +5062,6 @@ def apply_scene(owner: str, repo: str, body: ApplySceneRequest,
 
     log.info(f"Scene applied: scene={body.scene_id}, repo={repo_key}, updated={updated} agents")
 
-    # Issue #1089 挂点①：节点插件凭据协商（应用场景时弹凭据配置；软引用不阻塞）
-    try:
-        credential_required = _collect_plugin_credential_requirements(
-            nodes, user.get("id", 0), repo_key=repo_key)
-    except Exception as _e:
-        log.warning(f"apply_scene: collect plugin credential requirements failed: {_e}")
-        credential_required = []
-    # Issue #5515：节点声明但未安装的插件清单（采集异常兜底 []，不阻塞 apply）
-    try:
-        missing_plugins = _collect_missing_plugins(nodes)
-    except Exception as _e:
-        log.warning(f"apply_scene: collect missing plugins failed: {_e}")
-        missing_plugins = []
-
     return {
         "message": f"场景 '{cfg.get('name', body.scene_id)}' 已应用",
         "updated": updated,
@@ -5145,8 +5069,6 @@ def apply_scene(owner: str, repo: str, body: ApplySceneRequest,
         "applied": applied_cnt,
         "skipped": skipped_cnt,
         "failed": failed_cnt,
-        "credential_required": credential_required,
-        "missing_plugins": missing_plugins,
     }
 
 def app_current_repo():
