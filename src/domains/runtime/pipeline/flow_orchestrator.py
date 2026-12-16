@@ -555,6 +555,457 @@ def _load_flow_run_steps(
     return steps
 
 
+_FLOW_STATE_TABLES_READY = False
+FLOW_MAX_STEPS_PER_RUN = 50
+
+
+def _flow_now_iso() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _get_runtime_flow_db():
+    from src.kernel.session_manager import db_lock
+    try:
+        from src.domains.runtime.routes.pipeline import _rt_db
+        return _rt_db, db_lock
+    except Exception:
+        from src.kernel.session_manager import db
+        return db, db_lock
+
+
+def _ensure_flow_state_tables(db=None, db_lock=None) -> None:
+    global _FLOW_STATE_TABLES_READY
+    if _FLOW_STATE_TABLES_READY:
+        return
+    if db is None or db_lock is None:
+        db, db_lock = _get_runtime_flow_db()
+    with db_lock:
+        c = db.cursor()
+        try:
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS flow_runs ("
+                "  run_id TEXT PRIMARY KEY,"
+                "  repo_key TEXT NOT NULL DEFAULT '',"
+                "  root_seq INTEGER NOT NULL DEFAULT 0,"
+                "  scene_id TEXT NOT NULL DEFAULT '',"
+                "  scene_name TEXT NOT NULL DEFAULT '',"
+                "  status TEXT NOT NULL DEFAULT 'running',"
+                "  stopped_by TEXT NOT NULL DEFAULT '',"
+                "  stopped_at TEXT NOT NULL DEFAULT '',"
+                "  flow_graph_snapshot TEXT NOT NULL DEFAULT '',"
+                "  updated_at TEXT NOT NULL DEFAULT ''"
+                ")"
+            )
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS flow_step_executions ("
+                "  run_id TEXT NOT NULL,"
+                "  step_id TEXT NOT NULL,"
+                "  status TEXT NOT NULL DEFAULT 'dispatched',"
+                "  event_seq INTEGER NOT NULL DEFAULT 0,"
+                "  created_at TEXT NOT NULL DEFAULT '',"
+                "  PRIMARY KEY (run_id, step_id)"
+                ")"
+            )
+            c.execute(
+                "CREATE TABLE IF NOT EXISTS flow_pending_dispatches ("
+                "  id TEXT PRIMARY KEY,"
+                "  flow_run_id TEXT NOT NULL DEFAULT '',"
+                "  repo_key TEXT NOT NULL DEFAULT '',"
+                "  scene_id TEXT NOT NULL DEFAULT '',"
+                "  step_id TEXT NOT NULL DEFAULT '',"
+                "  event_seq INTEGER NOT NULL DEFAULT 0,"
+                "  payload_json TEXT NOT NULL DEFAULT '{}',"
+                "  status TEXT NOT NULL DEFAULT 'pending',"
+                "  attempts INTEGER NOT NULL DEFAULT 0,"
+                "  last_error TEXT NOT NULL DEFAULT '',"
+                "  next_retry_at TEXT NOT NULL DEFAULT '',"
+                "  created_at TEXT NOT NULL DEFAULT '',"
+                "  updated_at TEXT NOT NULL DEFAULT ''"
+                ")"
+            )
+            db.commit()
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
+    _FLOW_STATE_TABLES_READY = True
+
+
+def record_flow_run_meta(
+    run_id: str,
+    *,
+    repo_key: str = "",
+    root_seq: int = 0,
+    scene_id: str = "",
+    scene_name: str = "",
+    status: str = "running",
+    stopped_by: str = "",
+    flow_graph: dict | None = None,
+    db=None,
+    db_lock=None,
+) -> None:
+    """持久化 Flow Run 主表元数据（跨进程终止态与画布快照 O(1) 查询真源）。"""
+    import json as _json
+    rid = str(run_id or "").strip()
+    if not rid:
+        return
+    if db is None or db_lock is None:
+        db, db_lock = _get_runtime_flow_db()
+    try:
+        _ensure_flow_state_tables(db, db_lock)
+        now = _flow_now_iso()
+        snap_json = ""
+        if isinstance(flow_graph, dict) and flow_graph.get("nodes"):
+            snap_json = _json.dumps(flow_graph, ensure_ascii=False)
+        stopped_at = now if status == "stopped" else ""
+        with db_lock:
+            c = db.cursor()
+            try:
+                row = c.execute(
+                    "SELECT root_seq, status, flow_graph_snapshot, scene_name FROM flow_runs WHERE run_id=?",
+                    (rid,),
+                ).fetchone()
+                if row is None:
+                    c.execute(
+                        "INSERT INTO flow_runs "
+                        "(run_id, repo_key, root_seq, scene_id, scene_name, status, stopped_by, stopped_at, flow_graph_snapshot, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            rid, repo_key or "", int(root_seq or 0), scene_id or "",
+                            scene_name or "", status or "running", stopped_by or "",
+                            stopped_at, snap_json, now,
+                        ),
+                    )
+                else:
+                    cur_root = int(row[0] or 0)
+                    cur_status = str(row[1] or "running")
+                    cur_snap = str(row[2] or "")
+                    cur_sname = str(row[3] or "")
+                    # stopped 状态不可被普通 running 覆盖
+                    new_status = "stopped" if (cur_status == "stopped" or status == "stopped") else (status or cur_status)
+                    new_root = cur_root or int(root_seq or 0)
+                    new_snap = cur_snap or snap_json
+                    new_sname = cur_sname or scene_name or ""
+                    if new_status == "stopped" and cur_status != "stopped":
+                        c.execute(
+                            "UPDATE flow_runs SET status='stopped', stopped_by=?, stopped_at=?, "
+                            "root_seq=?, flow_graph_snapshot=?, scene_name=?, updated_at=? WHERE run_id=?",
+                            (stopped_by or "", now, new_root, new_snap, new_sname, now, rid),
+                        )
+                    else:
+                        c.execute(
+                            "UPDATE flow_runs SET status=?, root_seq=?, flow_graph_snapshot=?, "
+                            "scene_name=?, updated_at=? WHERE run_id=?",
+                            (new_status, new_root, new_snap, new_sname, now, rid),
+                        )
+                db.commit()
+            finally:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+    except Exception as exc:
+        log.debug(f"record_flow_run_meta skipped run={rid}: {exc}")
+
+
+def _load_flow_run_steps_batch(run_ids: list[str], *, db=None, db_lock=None) -> dict[str, dict[str, dict]]:
+    """批量加载多个 Flow Run 的步骤产出，避免列表页 N+1 查询。"""
+    import json as _json
+    clean_ids = list(dict.fromkeys(str(r).strip() for r in (run_ids or []) if str(r or "").strip()))
+    if not clean_ids:
+        return {}
+    out: dict[str, dict[str, dict]] = {}
+    try:
+        if db is None or db_lock is None:
+            db, db_lock = _get_runtime_flow_db()
+        _ensure_flow_run_context_table(db, db_lock)
+        ph = ",".join("?" * len(clean_ids))
+        with db_lock:
+            c = db.cursor()
+            try:
+                rows = c.execute(
+                    f"SELECT run_id, step_id, role, label, summary, full_output, "
+                    f"artifacts_json, extra_json, event_seq, completed_at "
+                    f"FROM flow_run_context WHERE run_id IN ({ph}) ORDER BY completed_at ASC",
+                    tuple(clean_ids),
+                ).fetchall()
+            finally:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        for r in rows or []:
+            rid = str(r[0] or "")
+            sid = str(r[1] or "")
+            if not rid or not sid:
+                continue
+            try:
+                art_obj = _json.loads(r[6]) if r[6] else {}
+            except Exception:
+                art_obj = {}
+            try:
+                ext_obj = _json.loads(r[7]) if r[7] else {}
+            except Exception:
+                ext_obj = {}
+            out.setdefault(rid, {})[sid] = {
+                "step_id": sid,
+                "role": str(r[2] or ""),
+                "label": str(r[3] or r[2] or sid),
+                "summary": str(r[4] or ""),
+                "full_output": str(r[5] or ""),
+                "artifacts": art_obj if isinstance(art_obj, dict) else {},
+                "extra": ext_obj if isinstance(ext_obj, dict) else {},
+                "event_seq": int(r[8] or 0),
+                "completed_at": str(r[9] or ""),
+            }
+    except Exception as exc:
+        log.debug(f"_load_flow_run_steps_batch failed: {exc}")
+    return out
+
+
+def _check_fanin_ready_and_claim(
+    flow_graph: dict,
+    run_id: str,
+    dst_id: str,
+    *,
+    completed_step_id: str = "",
+    db=None,
+    db_lock=None,
+) -> tuple[bool, str]:
+    """Fan-in Join Barrier + 单次 Run 步数硬上限 + (run_id, dst_id) 原子抢占。
+
+    返回 (can_dispatch, reason)。
+    """
+    rid = str(run_id or "").strip()
+    target = str(dst_id or "").strip()
+    if not rid or not target:
+        return True, ""
+
+    # 1) 收集指向 dst_id 的所有启用上游 agent_step
+    node_map = {
+        str(n.get("id") or ""): n
+        for n in ((flow_graph or {}).get("nodes") or [])
+        if isinstance(n, dict) and n.get("id")
+    }
+    required_upstreams: list[str] = []
+    for ed in ((flow_graph or {}).get("edges") or []):
+        if not isinstance(ed, dict):
+            continue
+        if str(ed.get("to") or "").strip() != target:
+            continue
+        src = str(ed.get("from") or "").strip()
+        src_node = node_map.get(src)
+        if not src_node or src_node.get("kind") != "agent_step" or src_node.get("enabled") is False:
+            continue
+        # 仅无条件自动边计入必需汇合上游；条件/agent_decide 互斥分支不要求全部到达
+        if str(ed.get("route_mode") or "always") in ("always", "auto") and not str(ed.get("condition") or "").strip():
+            if src not in required_upstreams:
+                required_upstreams.append(src)
+
+    if db is None or db_lock is None:
+        db, db_lock = _get_runtime_flow_db()
+    _ensure_flow_state_tables(db, db_lock)
+    _ensure_flow_run_context_table(db, db_lock)
+
+    with db_lock:
+        c = db.cursor()
+        try:
+            # 2) 单次 Run 步数硬上限防隐式循环
+            cnt_row = c.execute(
+                "SELECT COUNT(1) FROM flow_step_executions WHERE run_id=?",
+                (rid,),
+            ).fetchone()
+            if cnt_row and int(cnt_row[0] or 0) >= FLOW_MAX_STEPS_PER_RUN:
+                return False, f"max_steps_exceeded({FLOW_MAX_STEPS_PER_RUN})"
+
+            # 3) 多入边 Fan-in Barrier：所有必需上游均已有输出才放行
+            if len(required_upstreams) > 1:
+                ph = ",".join("?" * len(required_upstreams))
+                done_rows = c.execute(
+                    f"SELECT step_id FROM flow_run_context WHERE run_id=? AND step_id IN ({ph})",
+                    (rid, *required_upstreams),
+                ).fetchall()
+                done_set = {str(r[0]) for r in (done_rows or []) if r and r[0]}
+                if completed_step_id:
+                    done_set.add(str(completed_step_id))
+                missing = [u for u in required_upstreams if u not in done_set]
+                if missing:
+                    return False, f"waiting_fanin_upstreams({','.join(missing)})"
+
+            # 4) 原子抢占 (run_id, dst_id) 派发权
+            try:
+                c.execute(
+                    "INSERT INTO flow_step_executions (run_id, step_id, status, event_seq, created_at) "
+                    "VALUES (?, ?, 'dispatched', 0, ?)",
+                    (rid, target, _flow_now_iso()),
+                )
+                db.commit()
+                return True, ""
+            except Exception as ins_exc:
+                err_s = str(ins_exc).lower()
+                if "unique" in err_s or "primary" in err_s or "duplicate" in err_s or "1062" in err_s:
+                    return False, "already_claimed"
+                raise
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+
+def enqueue_flow_pending_dispatch(
+    *,
+    flow_run_id: str,
+    repo_key: str,
+    scene_id: str,
+    step_id: str,
+    event_seq: int = 0,
+    payload: dict | None = None,
+    error: str = "",
+) -> str:
+    """将扇出失败的 Flow 续跑请求落入 Outbox 表，供后台补偿重试。"""
+    import json as _json
+    import uuid as _uuid
+    from datetime import datetime, timedelta, timezone
+    db, db_lock = _get_runtime_flow_db()
+    _ensure_flow_state_tables(db, db_lock)
+    oid = f"fpd_{_uuid.uuid4().hex[:12]}"
+    now = datetime.now(timezone.utc)
+    next_retry = (now + timedelta(seconds=15)).isoformat()
+    with db_lock:
+        c = db.cursor()
+        try:
+            c.execute(
+                "INSERT INTO flow_pending_dispatches "
+                "(id, flow_run_id, repo_key, scene_id, step_id, event_seq, payload_json, status, attempts, last_error, next_retry_at, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?)",
+                (
+                    oid,
+                    str(flow_run_id or ""),
+                    str(repo_key or ""),
+                    str(scene_id or ""),
+                    str(step_id or ""),
+                    int(event_seq or 0),
+                    _json.dumps(payload or {}, ensure_ascii=False),
+                    str(error or "")[:1000],
+                    next_retry,
+                    now.isoformat(),
+                    now.isoformat(),
+                ),
+            )
+            db.commit()
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
+    return oid
+
+
+def sweep_pending_flow_dispatches(limit: int = 20) -> dict:
+    """补偿扫描 Outbox 表，对失败的下游派发执行指数退避重试。"""
+    import json as _json
+    from datetime import datetime, timedelta, timezone
+    db, db_lock = _get_runtime_flow_db()
+    _ensure_flow_state_tables(db, db_lock)
+    now_iso = _flow_now_iso()
+    with db_lock:
+        c = db.cursor()
+        try:
+            rows = c.execute(
+                "SELECT id, flow_run_id, repo_key, scene_id, step_id, event_seq, payload_json, attempts "
+                "FROM flow_pending_dispatches "
+                "WHERE status='pending' AND (next_retry_at='' OR next_retry_at <= ?) "
+                "ORDER BY created_at ASC LIMIT ?",
+                (now_iso, max(1, int(limit or 20))),
+            ).fetchall()
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
+    retried = 0
+    succeeded = 0
+    dead = 0
+    for r in rows or []:
+        oid, rid, rk, sid, step_id, ev_seq, pl_raw, attempts = r
+        attempts = int(attempts or 0)
+        if is_flow_run_stopped(str(rid or ""), event_seq=int(ev_seq or 0), repo_key=str(rk or "")):
+            with db_lock:
+                c = db.cursor()
+                try:
+                    c.execute(
+                        "UPDATE flow_pending_dispatches SET status='cancelled', updated_at=? WHERE id=?",
+                        (_flow_now_iso(), oid),
+                    )
+                    db.commit()
+                finally:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+            continue
+        retried += 1
+        try:
+            pl = _json.loads(pl_raw or "{}") if isinstance(pl_raw, str) else {}
+            res = resume_flow_from_step(
+                str(rk or ""),
+                str(sid or ""),
+                str(step_id or ""),
+                issue_id=str(pl.get("issue_id") or ""),
+                issue_num=str(pl.get("issue_num") or ""),
+                pr_num=str(pl.get("pr_num") or ""),
+                title=str(pl.get("title") or ""),
+                account=str(pl.get("account") or ""),
+                actor="flow-outbox-sweeper",
+                ref_seq=int(ev_seq or 0),
+                repository=str(pl.get("repository") or rk or ""),
+                flow_run_id=str(rid or ""),
+            )
+            if isinstance(res, dict) and res.get("ok"):
+                succeeded += 1
+                with db_lock:
+                    c = db.cursor()
+                    try:
+                        c.execute(
+                            "UPDATE flow_pending_dispatches SET status='done', updated_at=? WHERE id=?",
+                            (_flow_now_iso(), oid),
+                        )
+                        db.commit()
+                    finally:
+                        try:
+                            c.close()
+                        except Exception:
+                            pass
+                continue
+            err_msg = str((res or {}).get("error") or "resume_failed")
+        except Exception as exc:
+            err_msg = str(exc)
+        next_attempts = attempts + 1
+        next_status = "dead" if next_attempts >= 5 else "pending"
+        if next_status == "dead":
+            dead += 1
+        backoff_sec = min(300, 15 * (2 ** attempts))
+        next_at = (datetime.now(timezone.utc) + timedelta(seconds=backoff_sec)).isoformat()
+        with db_lock:
+            c = db.cursor()
+            try:
+                c.execute(
+                    "UPDATE flow_pending_dispatches SET status=?, attempts=?, last_error=?, "
+                    "next_retry_at=?, updated_at=? WHERE id=?",
+                    (next_status, next_attempts, err_msg[:1000], next_at, _flow_now_iso(), oid),
+                )
+                db.commit()
+            finally:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+    return {"retried": retried, "succeeded": succeeded, "dead": dead}
+
+
 def record_flow_step_output(repo_key: str, issue_number: int | str, step_id: str,
                             role: str, label: str, summary: str,
                             artifacts: dict | None = None,
@@ -1125,33 +1576,52 @@ def _extract_graph_snapshot(payload: dict | None) -> dict | None:
 
 
 def _lookup_flow_graph_snapshot(repo_key: str, flow_run_id: str) -> tuple[dict | None, str]:
-    """按 flow_run_id 从同一次运行的事件记录中查回固化的 flow_graph_snapshot 与 scene_name_snapshot。"""
+    """按 flow_run_id 查回固化的 flow_graph_snapshot 与 scene_name_snapshot。
+
+    优先按主键 O(1) 查询 flow_runs 表；历史未入主表的旧 run 回落按 repo_key 最近窗口扫描。
+    """
     rid = str(flow_run_id or "").strip()
     if not rid:
         return None, ""
     try:
-        from src.kernel.session_manager import db as _sm_db, db_lock as _sm_lock
-        with _sm_lock:
-            c = _sm_db.cursor()
-            if repo_key:
-                c.execute(
-                    "SELECT payload FROM events WHERE repo_key=? AND payload LIKE ? ORDER BY seq ASC LIMIT 10",
-                    (repo_key, f'%"flow_run_id": "{rid}"%'),
-                )
-                rows = c.fetchall()
-                if not rows:
-                    c.execute(
-                        "SELECT payload FROM events WHERE payload LIKE ? ORDER BY seq ASC LIMIT 10",
-                        (f'%{rid}%',),
-                    )
-                    rows = c.fetchall()
-            else:
-                c.execute(
-                    "SELECT payload FROM events WHERE payload LIKE ? ORDER BY seq ASC LIMIT 10",
-                    (f'%{rid}%',),
-                )
-                rows = c.fetchall()
-        for (raw_pl,) in rows:
+        db, db_lock = _get_runtime_flow_db()
+        _ensure_flow_state_tables(db, db_lock)
+        with db_lock:
+            c = db.cursor()
+            try:
+                row = c.execute(
+                    "SELECT flow_graph_snapshot, scene_name FROM flow_runs WHERE run_id=? LIMIT 1",
+                    (rid,),
+                ).fetchone()
+            finally:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        if row and row[0]:
+            snap_obj = _parse_ev_payload(row[0])
+            if isinstance(snap_obj, dict) and isinstance(snap_obj.get("nodes"), list) and snap_obj.get("nodes"):
+                return normalize_flow_graph(snap_obj), str(row[1] or "").strip()
+
+        # 兼容历史未入主表的事件：按 repo_key 最近 200 条有界扫描，避免全表 LIKE
+        with db_lock:
+            c = db.cursor()
+            try:
+                if repo_key:
+                    rows = c.execute(
+                        "SELECT payload FROM events WHERE repo_key=? ORDER BY seq DESC LIMIT 200",
+                        (repo_key,),
+                    ).fetchall()
+                else:
+                    rows = c.execute(
+                        "SELECT payload FROM events ORDER BY seq DESC LIMIT 200",
+                    ).fetchall()
+            finally:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        for (raw_pl,) in rows or []:
             pl = _parse_ev_payload(raw_pl)
             if str(pl.get("flow_run_id") or "").strip() != rid:
                 continue
@@ -1578,7 +2048,20 @@ def run_flow_post_completion(
         except Exception as exc:
             log.debug(f"{source_tag} flow_ctx record skipped: {exc}")
 
+    # 持久化 Flow Run 主表元数据（画布快照与终止态的跨进程 O(1) 真源）
+    if _parent_run_id:
+        record_flow_run_meta(
+            _parent_run_id,
+            repo_key=repo_key or "",
+            root_seq=int(event_seq or 0),
+            scene_id=scene_id or "",
+            scene_name=str((_early_pl or {}).get("scene_name_snapshot") or ""),
+            status="running",
+            flow_graph=flow_graph,
+        )
+
     dispatched: list[dict] = []
+    waiting_fanin = False
     next_agents = flow_res.get("next_agent_targets") or []
     if next_agents:
         from src.api.event_store import append_event
@@ -1590,6 +2073,20 @@ def run_flow_post_completion(
             dst_edge = na.get("edge") or {}
             dst_id = str(dst_step.get("id") or "")
             dst_role = FLOW_MAIN_AGENT_TYPE
+            can_go, skip_reason = _check_fanin_ready_and_claim(
+                flow_graph,
+                _parent_run_id,
+                dst_id,
+                completed_step_id=str(step_id or ""),
+            )
+            if not can_go:
+                if skip_reason.startswith("waiting_fanin_upstreams"):
+                    waiting_fanin = True
+                log.info(
+                    f"{source_tag} flow fanout deferred/skipped: run={_parent_run_id} "
+                    f"from={step_id} to={dst_id} reason={skip_reason}"
+                )
+                continue
             direct_ctx = build_direct_flow_context(
                 repo_key=repo_key or "",
                 issue_number=issue_int or clean_issue,
@@ -1636,51 +2133,70 @@ def run_flow_post_completion(
                 "payload": fan_payload,
             }
             fan_idem = f"flow:{idem_seed}:{dst_id}"[:128]
-            fan_seq = append_event(
-                repo_key=repo_key or "",
-                event_type=FLOW_DISPATCH_EVENT_TYPE,
-                title=fan_payload["title"],
-                issue_id=fan_evt["issue_id"],
-                source="flow",
-                agent_type=dst_role,
-                actor="",
-                summary=f"Flow: {step_id} → {dst_step.get('label') or dst_id}",
-                payload=fan_payload,
-                status="running",
-                idempotency_key=fan_idem,
-            )
-            if fan_seq and fan_seq > 0:
-                sync_issue_status_from_flow(
-                    repo_key or "",
-                    clean_issue,
-                    status="processing",
-                    stage=str(dst_step.get("label") or dst_id),
-                    source_tag=source_tag,
+            try:
+                fan_seq = append_event(
+                    repo_key=repo_key or "",
+                    event_type=FLOW_DISPATCH_EVENT_TYPE,
+                    title=fan_payload["title"],
+                    issue_id=fan_evt["issue_id"],
+                    source="flow",
+                    agent_type=dst_role,
+                    actor="",
+                    summary=f"Flow: {step_id} → {dst_step.get('label') or dst_id}",
+                    payload=fan_payload,
+                    status="running",
+                    idempotency_key=fan_idem,
                 )
-                run_a2a_dispatch(
-                    repo_key or "",
-                    fan_seq,
-                    dst_role,
-                    fan_evt,
-                    skill_name=str(dst_step.get("skill") or ""),
-                    skill_id=int(dst_step.get("skill_id") or 0),
-                    issue_number=issue_int,
-                    repository=repository or repo_key or "",
-                    ref_seq=int(event_seq or 0),
-                    allow_queue=False,
+                if fan_seq and fan_seq > 0:
+                    sync_issue_status_from_flow(
+                        repo_key or "",
+                        clean_issue,
+                        status="processing",
+                        stage=str(dst_step.get("label") or dst_id),
+                        source_tag=source_tag,
+                    )
+                    run_a2a_dispatch(
+                        repo_key or "",
+                        fan_seq,
+                        dst_role,
+                        fan_evt,
+                        skill_name=str(dst_step.get("skill") or ""),
+                        skill_id=int(dst_step.get("skill_id") or 0),
+                        issue_number=issue_int,
+                        repository=repository or repo_key or "",
+                        ref_seq=int(event_seq or 0),
+                        allow_queue=True,
+                    )
+                    dispatched.append({"step_id": dst_id, "role": dst_role, "seq": fan_seq})
+                    log.info(f"{source_tag} flow fanout dispatched: from={step_id} to={dst_id}({dst_role}) seq={fan_seq}")
+            except Exception as disp_exc:
+                log.warning(f"{source_tag} flow fanout failed to={dst_id}, enqueuing outbox: {disp_exc}")
+                enqueue_flow_pending_dispatch(
+                    flow_run_id=_parent_run_id,
+                    repo_key=repo_key or "",
+                    scene_id=scene_id or "",
+                    step_id=dst_id,
+                    event_seq=int(event_seq or 0),
+                    payload={
+                        "issue_id": fan_evt["issue_id"],
+                        "issue_num": clean_issue,
+                        "pr_num": clean_pr,
+                        "title": fan_payload["title"],
+                        "account": account or "",
+                        "repository": repository or repo_key or "",
+                    },
+                    error=str(disp_exc),
                 )
-                dispatched.append({"step_id": dst_id, "role": dst_role, "seq": fan_seq})
-                log.info(f"{source_tag} flow fanout dispatched: from={step_id} to={dst_id}({dst_role}) seq={fan_seq}")
 
-    if not dispatched and repo_key and clean_issue:
+    if not dispatched and not waiting_fanin and repo_key and (clean_issue or _parent_run_id):
         try:
-            from src.kernel.session_manager import db as _sm_db, db_lock as _sm_lock
+            _sm_db, _sm_lock = _get_runtime_flow_db()
             from src.kernel.repo_key import to_repo_key as _to_rk
             from src.api.session_store import set_issue_stage
             _rk_norm = _to_rk(repo_key) or repo_key
             _rk_cands = list(dict.fromkeys([x for x in (repo_key, _rk_norm) if x]))
             _rk_ph = ",".join("?" * len(_rk_cands))
-            iid_norm = f"#{clean_issue}" if not clean_issue.startswith("#") else clean_issue
+            iid_norm = (f"#{clean_issue}" if not clean_issue.startswith("#") else clean_issue) if clean_issue else ""
             issue_num_val = int(clean_issue) if clean_issue.isdigit() else clean_issue
             _route_dec = flow_res.get("route_decision") or {}
             _raw_downstream = resolve_downstream_steps(flow_graph, str(step_id or ""))
@@ -1704,29 +2220,80 @@ def run_flow_post_completion(
             _target_reason = "flow_stopped" if _is_early_stop else "flow_completed"
             _target_stage = "stopped" if _is_early_stop else "done"
             has_other_running = False
+            _ensure_flow_state_tables(_sm_db, _sm_lock)
             with _sm_lock:
                 _c = _sm_db.cursor()
-                _r = _c.execute(
-                    f"SELECT COUNT(1) FROM events WHERE repo_key IN ({_rk_ph}) AND issue_id IN (?,?) "
-                    f"AND status IN ('running','pending') AND seq != ?",
-                    (*_rk_cands, clean_issue, iid_norm, int(event_seq or 0)),
-                ).fetchone()
-                has_other_running = bool(_r and _r[0] > 0)
-                if not has_other_running:
-                    _c.execute(
-                        f"UPDATE issue SET status=?, completed_reason=?, "
-                        f"completed_at=datetime('now') "
-                        f"WHERE repo_key IN ({_rk_ph}) AND issue_number=? "
-                        f"AND status NOT IN ('completed','cancelled','failed','stopped')",
-                        (_target_status, _target_reason, *_rk_cands, issue_num_val),
-                    )
-                    _sm_db.commit()
+                try:
+                    if clean_issue:
+                        _r = _c.execute(
+                            f"SELECT COUNT(1) FROM events WHERE repo_key IN ({_rk_ph}) AND issue_id IN (?,?) "
+                            f"AND status IN ('running','pending','queued','dispatched') AND seq != ?",
+                            (*_rk_cands, clean_issue, iid_norm, int(event_seq or 0)),
+                        ).fetchone()
+                        has_other_running = bool(_r and _r[0] > 0)
+                    elif _parent_run_id:
+                        _rows_run = _c.execute(
+                            f"SELECT seq, payload FROM events WHERE repo_key IN ({_rk_ph}) "
+                            f"AND status IN ('running','pending','queued','dispatched') AND seq != ? "
+                            f"ORDER BY seq DESC LIMIT 100",
+                            (*_rk_cands, int(event_seq or 0)),
+                        ).fetchall()
+                        has_other_running = any(
+                            str(_parse_ev_payload(_rp).get("flow_run_id") or "").strip() == _parent_run_id
+                            for _, _rp in (_rows_run or [])
+                        )
+                    if not has_other_running:
+                        try:
+                            if _parent_run_id:
+                                _apr = _c.execute(
+                                    "SELECT COUNT(1) FROM flow_approvals WHERE flow_run_id=? AND status='pending'",
+                                    (_parent_run_id,),
+                                ).fetchone()
+                            elif clean_issue:
+                                _apr = _c.execute(
+                                    f"SELECT COUNT(1) FROM flow_approvals WHERE repo_key IN ({_rk_ph}) "
+                                    f"AND issue_number=? AND status='pending'",
+                                    (*_rk_cands, clean_issue),
+                                ).fetchone()
+                            else:
+                                _apr = None
+                            if _apr and _apr[0] > 0:
+                                has_other_running = True
+                        except Exception:
+                            pass
+                    if not has_other_running and _parent_run_id:
+                        try:
+                            _pdr = _c.execute(
+                                "SELECT COUNT(1) FROM flow_pending_dispatches WHERE flow_run_id=? AND status='pending'",
+                                (_parent_run_id,),
+                            ).fetchone()
+                            if _pdr and _pdr[0] > 0:
+                                has_other_running = True
+                        except Exception:
+                            pass
+                    if not has_other_running and clean_issue:
+                        _c.execute(
+                            f"UPDATE issue SET status=?, completed_reason=?, "
+                            f"completed_at=? "
+                            f"WHERE repo_key IN ({_rk_ph}) AND issue_number=? "
+                            f"AND status NOT IN ('completed','cancelled','failed','stopped')",
+                            (_target_status, _target_reason, _flow_now_iso(), *_rk_cands, issue_num_val),
+                        )
+                        _sm_db.commit()
+                finally:
+                    try:
+                        _c.close()
+                    except Exception:
+                        pass
             if not has_other_running:
-                set_issue_stage(_rk_norm, iid_norm, _target_stage, "flow")
-                log.info(
-                    f"{source_tag} flow terminal: marked issue {iid_norm} "
-                    f"{_target_status} (reason={_target_reason}, stage={_target_stage})"
-                )
+                if _parent_run_id:
+                    record_flow_run_meta(_parent_run_id, status=_target_status)
+                if clean_issue and iid_norm:
+                    set_issue_stage(_rk_norm, iid_norm, _target_stage, "flow")
+                    log.info(
+                        f"{source_tag} flow terminal: marked issue {iid_norm} "
+                        f"{_target_status} (reason={_target_reason}, stage={_target_stage})"
+                    )
         except Exception as exc:
             log.warning(f"{source_tag} flow mark issue terminal skipped: {exc}")
 
@@ -1750,8 +2317,10 @@ NOISE_EVENT_TYPES = frozenset({
 FLOW_TRIGGER_TYPES = frozenset({
     "issue_opened",
     "issue_comment",
+    "note_hook_pr",
     "pull_request_opened",
     "pull_request_merged",
+    "a2a_message",
     "manual",
 })
 
@@ -1782,32 +2351,51 @@ def _map_ev_status_to_code(status_str: str) -> int:
     return 0
 
 
-import threading as _flow_threading
-
-_STOPPED_FLOW_RUNS: set[str] = set()
-_STOPPED_FLOW_LOCK = _flow_threading.Lock()
-
-
-def mark_flow_run_stopped(run_id: str) -> None:
-    """在内存中标记指定 Flow Run 已人工终止，阻止并发收尾继续扇出下游节点。"""
+def mark_flow_run_stopped(run_id: str, *, actor: str = "", repo_key: str = "", root_seq: int = 0) -> None:
+    """持久化标记指定 Flow Run 已人工终止，确保跨进程阻止并发收尾继续扇出下游节点。"""
     rid = str(run_id or "").strip()
     if not rid:
         return
-    with _STOPPED_FLOW_LOCK:
-        _STOPPED_FLOW_RUNS.add(rid)
-        # 防止无限增长，保留最近 2000 条标记即可
-        if len(_STOPPED_FLOW_RUNS) > 2000:
-            _STOPPED_FLOW_RUNS.clear()
-            _STOPPED_FLOW_RUNS.add(rid)
+    record_flow_run_meta(
+        rid,
+        repo_key=repo_key,
+        root_seq=root_seq,
+        status="stopped",
+        stopped_by=actor,
+    )
+
+
+def _is_run_stopped_in_db(run_id: str) -> bool:
+    rid = str(run_id or "").strip()
+    if not rid:
+        return False
+    try:
+        db, db_lock = _get_runtime_flow_db()
+        _ensure_flow_state_tables(db, db_lock)
+        with db_lock:
+            c = db.cursor()
+            try:
+                row = c.execute(
+                    "SELECT status FROM flow_runs WHERE run_id=? LIMIT 1",
+                    (rid,),
+                ).fetchone()
+            finally:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        if row and str(row[0] or "").strip().lower() in ("stopped", "cancelled"):
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def is_flow_run_stopped(run_id: str = "", *, event_seq: int = 0, repo_key: str = "") -> bool:
-    """检查指定 Flow Run（或事件）是否已被人工终止。"""
+    """跨进程检查指定 Flow Run（或事件）是否已被人工终止。"""
     rid = str(run_id or "").strip()
-    if rid:
-        with _STOPPED_FLOW_LOCK:
-            if rid in _STOPPED_FLOW_RUNS:
-                return True
+    if rid and _is_run_stopped_in_db(rid):
+        return True
     if event_seq:
         try:
             ev = None
@@ -1815,12 +2403,19 @@ def is_flow_run_stopped(run_id: str = "", *, event_seq: int = 0, repo_key: str =
                 from src.api.event_store import find_event_by_seq as _find_ev
                 ev = _find_ev(repo_key, int(event_seq))
             else:
-                from src.kernel.session_manager import db as _sm_db, db_lock as _sm_lock
-                with _sm_lock:
-                    _row = _sm_db.execute(
-                        "SELECT status, payload FROM events WHERE seq=? LIMIT 1",
-                        (int(event_seq),),
-                    ).fetchone()
+                db, db_lock = _get_runtime_flow_db()
+                with db_lock:
+                    c = db.cursor()
+                    try:
+                        _row = c.execute(
+                            "SELECT status, payload FROM events WHERE seq=? LIMIT 1",
+                            (int(event_seq),),
+                        ).fetchone()
+                    finally:
+                        try:
+                            c.close()
+                        except Exception:
+                            pass
                 if _row:
                     ev = {"status": _row[0] or "", "payload": _row[1] or ""}
             if ev:
@@ -1831,10 +2426,8 @@ def is_flow_run_stopped(run_id: str = "", *, event_seq: int = 0, repo_key: str =
                 if pl.get("flow_stopped") is True:
                     return True
                 ev_rid = str(pl.get("flow_run_id") or "").strip()
-                if ev_rid:
-                    with _STOPPED_FLOW_LOCK:
-                        if ev_rid in _STOPPED_FLOW_RUNS:
-                            return True
+                if ev_rid and ev_rid != rid and _is_run_stopped_in_db(ev_rid):
+                    return True
         except Exception:
             pass
     return False
@@ -1851,28 +2444,36 @@ def _group_flow_event_buckets(repo_key: str, events: list[dict]) -> list[dict]:
         etype = str(ev.get("event_type") or "").strip().lower()
         src = str(ev.get("source") or "").strip().lower()
         iid = str(ev.get("issue_id") or "").strip()
-        if etype in NOISE_EVENT_TYPES or iid in ("", "#0"):
+        if etype in NOISE_EVENT_TYPES:
             continue
         pl = _parse_ev_payload(ev.get("payload"))
         step_id = str(pl.get("flow_step_id") or ev.get("flow_step_id") or "").strip()
+        run_id = str(pl.get("flow_run_id") or ev.get("flow_run_id") or "").strip()
         is_flow_ev = (
-            src in ("flow", "flow_resume")
+            src in ("flow", "flow_resume", "a2a")
             or etype in FLOW_TRIGGER_TYPES
             or bool(step_id)
+            or bool(run_id)
             or etype == FLOW_DISPATCH_EVENT_TYPE
         )
         if not is_flow_ev:
+            continue
+        if iid in ("", "#0") and not (
+            src in ("flow", "flow_resume", "a2a")
+            or etype == "a2a_message"
+            or bool(step_id)
+            or bool(run_id)
+        ):
             continue
 
         ev_rk = str(ev.get("repo_key") or repo_key or "").strip()
         ev_sid = str(pl.get("scene_id") or ev.get("scene_id") or "").strip()
         trig_ev = str(pl.get("trigger_event") or ev.get("trigger_event") or (etype if etype in FLOW_TRIGGER_TYPES else "")).strip()
-        run_id = str(pl.get("flow_run_id") or ev.get("flow_run_id") or "").strip()
 
         bucket = None
         if run_id and run_id in bucket_by_run_id:
             bucket = bucket_by_run_id[run_id]
-        elif not run_id and etype not in FLOW_TRIGGER_TYPES:
+        elif not run_id and etype not in FLOW_TRIGGER_TYPES and iid not in ("", "#0"):
             bucket = last_bucket_by_issue.get(iid)
 
         if bucket is None:
@@ -1885,13 +2486,14 @@ def _group_flow_event_buckets(repo_key: str, events: list[dict]) -> list[dict]:
                 "issue_id": iid,
                 "scene_id": ev_sid,
                 "trigger_event": trig_ev or "issue_opened",
-                "title": str(ev.get("title") or pl.get("title") or iid),
+                "title": str(ev.get("title") or pl.get("title") or iid or eff_run_id),
                 "actor": str(ev.get("actor") or ""),
                 "events": [],
             }
             runs_buckets.append(bucket)
             bucket_by_run_id[eff_run_id] = bucket
-            last_bucket_by_issue[iid] = bucket
+            if iid not in ("", "#0"):
+                last_bucket_by_issue[iid] = bucket
         else:
             if ev_sid and not bucket["scene_id"]:
                 bucket["scene_id"] = ev_sid
@@ -1906,24 +2508,63 @@ def _group_flow_event_buckets(repo_key: str, events: list[dict]) -> list[dict]:
 
 
 def _load_repo_flow_events_for_run(db, db_lock, repo_keys: list[str], run_id: str) -> dict | None:
-    """按 repo_keys 和 run_id 定位目标 Flow Run 桶（含全部关联事件）。"""
+    """按 repo_keys 和 run_id 有界定位目标 Flow Run 桶（支持无 issue_id 的跨仓 A2A Flow）。"""
     rid = str(run_id or "").strip()
     if not rid or not repo_keys:
         return None
     _ph = ",".join("?" * len(repo_keys))
+    hint_root_seq = 0
+    if rid.startswith("run_") and rid[4:].isdigit():
+        hint_root_seq = int(rid[4:])
+    else:
+        try:
+            _ensure_flow_state_tables(db, db_lock)
+            with db_lock:
+                c = db.cursor()
+                try:
+                    row = c.execute(
+                        "SELECT root_seq FROM flow_runs WHERE run_id=? LIMIT 1",
+                        (rid,),
+                    ).fetchone()
+                    if row and row[0]:
+                        hint_root_seq = int(row[0])
+                finally:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
     with db_lock:
         c = db.cursor()
-        c.execute(
-            f"SELECT seq, issue_id, event_type, agent_type, title, summary, status, "
-            f"created_at, actor, duration, repo_key, scene_id, completed_at, payload, source "
-            f"FROM events WHERE repo_key IN ({_ph}) AND issue_id NOT IN ('', '#0') "
-            f"AND event_type <> 'admin_action' ORDER BY seq ASC",
-            list(repo_keys),
-        )
-        rows = c.fetchall()
+        try:
+            if hint_root_seq > 0:
+                c.execute(
+                    f"SELECT seq, issue_id, event_type, agent_type, title, summary, status, "
+                    f"created_at, actor, duration, repo_key, scene_id, completed_at, payload, source "
+                    f"FROM events WHERE repo_key IN ({_ph}) AND seq >= ? "
+                    f"AND event_type <> 'admin_action' ORDER BY seq ASC LIMIT 500",
+                    (*repo_keys, hint_root_seq),
+                )
+                rows = c.fetchall()
+            else:
+                c.execute(
+                    f"SELECT seq, issue_id, event_type, agent_type, title, summary, status, "
+                    f"created_at, actor, duration, repo_key, scene_id, completed_at, payload, source "
+                    f"FROM events WHERE repo_key IN ({_ph}) "
+                    f"AND event_type <> 'admin_action' ORDER BY seq DESC LIMIT 500",
+                    tuple(repo_keys),
+                )
+                rows = list(reversed(c.fetchall()))
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
     events = [
         {
-            "seq": r[0], "issue_id": r[1], "event_type": r[2], "agent_type": r[3] or "",
+            "seq": r[0], "issue_id": r[1] or "", "event_type": r[2], "agent_type": r[3] or "",
             "title": r[4], "summary": r[5] or "", "status": r[6],
             "created_at": r[7] or "", "actor": r[8] or "", "duration": r[9],
             "repo_key": r[10] or repo_keys[0], "scene_id": r[11] or "",
@@ -1947,9 +2588,10 @@ def stop_flow_run(db, db_lock, repo_keys: list[str], run_id: str, *, actor: str 
 
     eff_run_id = bucket["run_id"]
     root_seq = int(bucket["root_seq"] or 0)
-    mark_flow_run_stopped(eff_run_id)
-    if root_seq:
-        mark_flow_run_stopped(f"run_{root_seq}")
+    rk_bucket = str(bucket.get("repo_key") or (repo_keys[0] if repo_keys else ""))
+    mark_flow_run_stopped(eff_run_id, actor=actor, repo_key=rk_bucket, root_seq=root_seq)
+    if root_seq and f"run_{root_seq}" != eff_run_id:
+        mark_flow_run_stopped(f"run_{root_seq}", actor=actor, repo_key=rk_bucket, root_seq=root_seq)
 
     seqs = [int(ev.get("seq") or 0) for ev, _ in bucket["events"] if ev.get("seq")]
     cancelled_tasks = 0
@@ -1984,55 +2626,67 @@ def stop_flow_run(db, db_lock, repo_keys: list[str], run_id: str, *, actor: str 
                 log.debug(f"[flow_stop] cancel_direct_task seq={seq}: {exc}")
 
         # 2. 更新数据库中的 agent_tasks 与 events 状态，并在根事件 payload 写入 flow_stopped 标记
+        now_iso = _flow_now_iso()
         with db_lock:
             c = db.cursor()
-            c.execute(
-                f"UPDATE agent_tasks SET status='cancelled' "
-                f"WHERE event_seq IN ({_sph}) AND status IN ('pending','queued','dispatched','running')",
-                seqs,
-            )
-            c.execute(
-                f"UPDATE events SET status='stopped', "
-                f"completed_at=COALESCE(NULLIF(completed_at, ''), datetime('now')), "
-                f"summary=CASE WHEN COALESCE(summary, '')='' THEN '工作流已手动终止' ELSE summary || '（已手动终止）' END "
-                f"WHERE seq IN ({_sph}) AND status IN ('running','pending','queued','dispatched','processing','active')",
-                seqs,
-            )
-            stopped_events = c.rowcount if c.rowcount and c.rowcount > 0 else 0
-
-            # 在根事件 payload 写入 flow_stopped=True，确保即使所有前置步骤已完成或尚未启动也能反映已中止状态
-            if root_seq:
-                c.execute("SELECT payload FROM events WHERE seq=?", (root_seq,))
-                pr = c.fetchone()
-                if pr is not None:
-                    pl_obj = _parse_ev_payload(pr[0])
-                    pl_obj["flow_stopped"] = True
-                    if actor:
-                        pl_obj["flow_stopped_by"] = actor
+            try:
+                c.execute(
+                    f"UPDATE agent_tasks SET status='cancelled' "
+                    f"WHERE event_seq IN ({_sph}) AND status IN ('pending','queued','dispatched','running')",
+                    seqs,
+                )
+                active_ev_rows = c.execute(
+                    f"SELECT seq, summary, completed_at FROM events "
+                    f"WHERE seq IN ({_sph}) AND status IN ('running','pending','queued','dispatched','processing','active')",
+                    seqs,
+                ).fetchall()
+                for ev_s, ev_sum, ev_comp in active_ev_rows or []:
+                    new_sum = f"{ev_sum}（已手动终止）" if (ev_sum or "").strip() else "工作流已手动终止"
+                    new_comp = ev_comp if (ev_comp or "").strip() else now_iso
                     c.execute(
-                        "UPDATE events SET payload=? WHERE seq=?",
-                        (_json.dumps(pl_obj, ensure_ascii=False), root_seq),
+                        "UPDATE events SET status='stopped', completed_at=?, summary=? WHERE seq=?",
+                        (new_comp, new_sum, ev_s),
                     )
+                    stopped_events += 1
 
-            # 若该 issue 无其他运行中事件，同步把 issue 状态收口为 stopped
-            iid = str(bucket.get("issue_id") or "").strip()
-            clean_num = iid.lstrip("#")
-            if clean_num.isdigit():
-                _rph = ",".join("?" * len(repo_keys))
-                _rem = c.execute(
-                    f"SELECT COUNT(1) FROM events WHERE repo_key IN ({_rph}) AND issue_id IN (?,?) "
-                    f"AND status IN ('running','pending','queued','dispatched')",
-                    (*repo_keys, clean_num, iid),
-                ).fetchone()
-                if not (_rem and _rem[0] > 0):
-                    c.execute(
-                        f"UPDATE issue SET status='stopped', completed_reason='user_stopped', "
-                        f"completed_at=datetime('now') "
-                        f"WHERE repo_key IN ({_rph}) AND issue_number=? "
-                        f"AND status NOT IN ('completed','cancelled','failed','stopped')",
-                        (*repo_keys, int(clean_num)),
-                    )
-            db.commit()
+                # 在根事件 payload 写入 flow_stopped=True，确保即使所有前置步骤已完成或尚未启动也能反映已中止状态
+                if root_seq:
+                    c.execute("SELECT payload FROM events WHERE seq=?", (root_seq,))
+                    pr = c.fetchone()
+                    if pr is not None:
+                        pl_obj = _parse_ev_payload(pr[0])
+                        pl_obj["flow_stopped"] = True
+                        if actor:
+                            pl_obj["flow_stopped_by"] = actor
+                        c.execute(
+                            "UPDATE events SET payload=? WHERE seq=?",
+                            (_json.dumps(pl_obj, ensure_ascii=False), root_seq),
+                        )
+
+                # 若该 issue 无其他运行中事件，同步把 issue 状态收口为 stopped
+                iid = str(bucket.get("issue_id") or "").strip()
+                clean_num = iid.lstrip("#")
+                if clean_num.isdigit():
+                    _rph = ",".join("?" * len(repo_keys))
+                    _rem = c.execute(
+                        f"SELECT COUNT(1) FROM events WHERE repo_key IN ({_rph}) AND issue_id IN (?,?) "
+                        f"AND status IN ('running','pending','queued','dispatched')",
+                        (*repo_keys, clean_num, iid),
+                    ).fetchone()
+                    if not (_rem and _rem[0] > 0):
+                        c.execute(
+                            f"UPDATE issue SET status='stopped', completed_reason='user_stopped', "
+                            f"completed_at=? "
+                            f"WHERE repo_key IN ({_rph}) AND issue_number=? "
+                            f"AND status NOT IN ('completed','cancelled','failed','stopped')",
+                            (now_iso, *repo_keys, int(clean_num)),
+                        )
+                db.commit()
+            finally:
+                try:
+                    c.close()
+                except Exception:
+                    pass
 
     log.info(
         f"[flow_stop] run={eff_run_id} repo={bucket.get('repo_key')} "
@@ -2323,7 +2977,8 @@ def load_flow_runs_for_repo(
             f"SELECT seq, repo_key, issue_id, event_type, source, agent_type, title, actor, "
             f"summary, payload, status, created_at, started_at, completed_at, duration, "
             f"result, structured_output, scene_id "
-            f"FROM events WHERE repo_key IN ({rph}) AND issue_id != '' AND issue_id != '#0' "
+            f"FROM events WHERE repo_key IN ({rph}) "
+            f"AND ((issue_id != '' AND issue_id != '#0') OR event_type = 'a2a_message' OR source IN ('flow', 'flow_resume', 'a2a')) "
             f"ORDER BY seq DESC LIMIT ?",
             (*rk_cands, max(50, int(limit or 200))),
         )
@@ -2593,6 +3248,10 @@ def build_flow_runs_from_events(
     # 1. 过滤有效 Flow 事件并按触发聚合成组（按 seq 升序遍历）
     runs_buckets = _group_flow_event_buckets(repo_key, events)
 
+    # 批量加载全部 Flow Run 的步骤产出，消除 N+1 查询
+    all_run_ids = [str(b.get("run_id") or "").strip() for b in runs_buckets if b.get("run_id")]
+    steps_batch_map = _load_flow_run_steps_batch(all_run_ids)
+
     # 2. 为每个 Flow Run 构建完整节点状态与进度
     results: list[dict] = []
     for b in runs_buckets:
@@ -2643,13 +3302,7 @@ def build_flow_runs_from_events(
         )
         run_id_str = str(b.get("run_id") or "")
         clean_issue_str = str(b.get("issue_id") or "").lstrip("#PRpr").strip()
-        try:
-            run_step_artifacts = _load_flow_run_steps(
-                rk, clean_issue_str, flow_run_id=run_id_str
-            )
-        except Exception as _lfe:
-            log.debug(f"load flow_run_steps failed run={run_id_str}: {_lfe}")
-            run_step_artifacts = {}
+        run_step_artifacts = steps_batch_map.get(run_id_str, {})
         node_label_map = {
             str(x.get("id") or ""): str(x.get("label") or x.get("id") or "")
             for x in fg_nodes

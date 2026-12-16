@@ -732,6 +732,25 @@ async def start_worker_tasks(app, include_sweep_tasks: bool = True,
     except Exception as e:
         log.warning(f"Reap stale runtimes loop start failed: {e}")
 
+    # Flow 扇出失败 Outbox 补偿扫描（30s）：指数退避重试未送达的下游步骤
+    try:
+        async def _flow_outbox_loop():
+            from src.domains.runtime.pipeline.flow_orchestrator import sweep_pending_flow_dispatches
+            await asyncio.sleep(20)
+            while True:
+                try:
+                    stats = await asyncio.to_thread(sweep_pending_flow_dispatches, 20)
+                    if stats.get("retried"):
+                        log.info(f"Flow outbox sweep: {stats}")
+                except Exception as exc:
+                    log.warning(f"Flow outbox sweep failed: {exc}")
+                await asyncio.sleep(30)
+
+        h["flow_outbox_task"] = asyncio.create_task(_flow_outbox_loop())
+        log.info("Flow outbox sweeper loop started (30s)")
+    except Exception as e:
+        log.warning(f"Flow outbox sweeper start failed: {e}")
+
     # 悬空 agent_tasks 回收（15min）——四进程模式独立 loop
     if include_sweep_tasks:
         try:
@@ -755,7 +774,7 @@ async def start_worker_tasks(app, include_sweep_tasks: bool = True,
 
 async def stop_worker_tasks(app, h: dict) -> None:
     """Worker 进程关闭。"""
-    for _k in ("probe_task", "reap_task",
+    for _k in ("probe_task", "reap_task", "flow_outbox_task",
                "sweep_tasks_task", "table_maintenance_task"):
         _t = h.get(_k)
         if _t:

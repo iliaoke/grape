@@ -1317,13 +1317,13 @@ if (_delivery_ctx or _pr_num) else "",
                     c = _pdb.cursor()
                     c.execute("SELECT status FROM agent_tasks WHERE id=?", (task_id,))
                     trow = c.fetchone()
-                if trow and trow[0] in ("failed", "cancelled"):
+                if trow and trow[0] in ("failed", "cancelled", "stopped"):
                     return f"task:{trow[0]}"
             with _pdl:
                 c = _pdb.cursor()
                 c.execute("SELECT status FROM events WHERE seq=?", (seq,))
                 erow = c.fetchone()
-            if erow and erow[0] in ("failed", "cancelled"):
+            if erow and erow[0] in ("failed", "cancelled", "stopped"):
                 return f"event:{erow[0]}"
         except Exception as _pe:
             log.debug(f"direct exec status probe failed (seq={seq}): {_pe}")
@@ -1847,6 +1847,27 @@ if (_delivery_ctx or _pr_num) else "",
             )
         except Exception as _fa_err:
             log.warning(f"Exec agent: flow post-completion failed seq={seq}: {_fa_err}")
+            try:
+                from src.domains.runtime.pipeline.flow_orchestrator import enqueue_flow_pending_dispatch
+                _ep = evt.get("payload") if isinstance(evt.get("payload"), dict) else {}
+                enqueue_flow_pending_dispatch(
+                    flow_run_id=str(_ep.get("flow_run_id") or (f"run_{seq}" if seq else "")),
+                    repo_key=repo_key or "",
+                    scene_id=_flow_scene_id or "",
+                    step_id=_flow_step_id or "",
+                    event_seq=int(seq or 0),
+                    payload={
+                        "issue_id": issue_id or "",
+                        "issue_num": str(_issue_num_from(issue_id) if issue_id else _ep.get("issue_number", "")),
+                        "pr_num": str(evt.get("_pr_sub_pr_number") or _ep.get("pr_number") or ""),
+                        "title": str(evt.get("title") or _ep.get("title") or ""),
+                        "account": str(evt.get("account") or ""),
+                        "repository": repository or repo_key or "",
+                    },
+                    error=str(_fa_err),
+                )
+            except Exception as _ob_err:
+                log.debug(f"Exec agent: flow outbox enqueue failed seq={seq}: {_ob_err}")
 
     # 执行完成 → 同步 agent 结果到任务会话（用户「去对话」可见 agent 澄清/报告）
     # 独立于 _post_result_to_issue：agent 可能自己用 curl 发了 Issue 评论，
@@ -1868,18 +1889,6 @@ if (_delivery_ctx or _pr_num) else "",
                     log.info(f"Exec agent: synced result to task conversation {_row[0]} (issue #{_issue_num})")
             except Exception as _e:
                 log.warning(f"Exec agent: sync to task conversation failed: {_e}")
-
-import os, threading, traceback
-
-"""本机 direct 执行器——从 event_pipeline.py 迁移（P0, Issue #596）。
-
-负责本机引擎的 Agent 执行（stream_devops_agent → 结果回写 → 事件更新）。
-迁移后 event_pipeline.py (B 进程) 只负责入队，不再直接执行；
-本模块由 C 进程的 local_claimer 认领后调用。
-
-设计文档：docs/weekly-09/grape-three-process-split-design.md §3
-"""
-
 
 def _mark_session_idle(repo_key: str) -> None:
     """R21.7.1：agent 完成后把会话置 idle（成功副作用，须在交付核实通过后调用）。
