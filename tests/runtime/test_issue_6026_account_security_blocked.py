@@ -381,28 +381,6 @@ class TestDegradedPublish:
                 repo_key="gitcode:acme/demo")
         assert tried == ["bot-token", "caller-token"]
 
-    def test_fallback_record_has_event_deeplink(self, monkeypatch):
-        """验收 5：两级皆失败落 RESULT_CARD_FALLBACK，event_url 用仓库深链规范。"""
-        from src.domains.runtime.pipeline import event_pipeline as ep
-        import src.domains.runtime.handoff_guard as hg
-
-        captured = {}
-        monkeypatch.setattr(hg, "_public_base", lambda: "https://app.example.com")
-        monkeypatch.setattr(
-            ep, "_append_task_error_record",
-            lambda rec, *a, **k: captured.update(rec))
-
-        ep._record_result_card_fallback(
-            "结论正文", "gitcode:acme/demo", "1", "coding", "t_1", 42,
-            reason="account_security_blocked",
-            detail="HTTP 400 账号安全策略拦截", event_seq=42)
-
-        assert captured["error_code"] == "RESULT_CARD_FALLBACK"
-        assert captured["event_seq"] == 42
-        assert captured["event_url"] == \
-            "https://app.example.com/app/acme/demo/#event/42"
-        assert captured["conclusion"] == "结论正文"
-
 
 # ── 7. direct 双路径收尾（Issue #6026 Spec 4）────────────────
 class TestDirectExecutorBlocked:

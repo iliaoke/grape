@@ -153,12 +153,10 @@ def _task_row(task_id="t_6139a", event_seq=700):
 def _patch_side_channels(monkeypatch, owner_uid, *, owner_queued=True,
                          group_queued=1):
     """隔离归属解析 / 链接 / 节点名，只保留通知调用本身可断言。"""
-    import src.domains.runtime.handoff_guard as hg
     import src.domains.runtime.pipeline.event_pipeline as ep
 
     monkeypatch.setattr(im_notify, "_issue_owner",
                         lambda repo_key, issue_number: (owner_uid, "conv-1", "标题"))
-    monkeypatch.setattr(hg, "event_detail_url", lambda task: "https://web/app/o/r/#event/700")
     monkeypatch.setattr(ep, "get_agent_display_name", lambda name: name)
     sent: list = []
     grouped: list = []

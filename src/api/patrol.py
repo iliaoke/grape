@@ -1127,18 +1127,15 @@ def notify_handoff_findings(findings: list, now=None) -> int:
         return 0
     hook = handoff_notify_webhook()
     if not hook:
-        _observe_alert("no_channel")
         log.info(f"[patrol] handoff notify skipped: webhook 未配置 (new={len(findings)})")
         return 0
     interval = _meta_int(_HANDOFF_NOTIFY_INTERVAL_META,
                          _HANDOFF_NOTIFY_DEFAULT_MINUTES, minimum=0)
     if interval <= 0:
-        _observe_alert("deferred")
         return 0
     cur = now or datetime.now(timezone.utc)
     last = _parse_dt(_meta_value(_HANDOFF_NOTIFY_LAST_META))
     if last is not None and (cur - last).total_seconds() < interval * 60:
-        _observe_alert("deferred")
         log.info(f"[patrol] handoff notify deferred: {interval}min window not "
                  f"elapsed (new={len(findings)})")
         return 0
@@ -1159,14 +1156,12 @@ def notify_handoff_findings(findings: list, now=None) -> int:
         lines.append(f"... 其余 {len(findings) - max_items} 条见 GET /api/patrol/findings")
     lines.append("巡检补偿开启时链路会被自动补发；本通知用于定位「谁漏了交接」。")
     if not _post_webhook_text(hook, "\n".join(lines)):
-        _observe_alert("failed")
         return 0
     try:
         from src.domains.mgmt.user.db import set_meta_value
         set_meta_value(_HANDOFF_NOTIFY_LAST_META, cur.isoformat())
     except Exception as e:  # noqa: BLE001 - meta 落章失败不影响告警已送达的事实
         log.warning(f"[patrol] handoff notify stamp failed: {e}")
-    _observe_alert("sent")
     log.info(f"[patrol] handoff notify sent: {len(findings)} findings")
     return 1
 
@@ -1237,7 +1232,7 @@ def notify_patrol_findings(findings: list, known: set | None = None,
             seq = int(seqs.get(tid) or f.get("event_seq") or 0)
             if seq > 0:
                 try:
-                    from src.domains.runtime.handoff_guard import event_detail_url
+                    from src.kernel.config import event_detail_url
                     retry_url = event_detail_url(
                         {"repo_key": repo_key, "event_seq": seq})
                 except Exception:  # noqa: BLE001
@@ -1260,17 +1255,6 @@ def notify_patrol_findings(findings: list, known: set | None = None,
         except Exception as e:  # noqa: BLE001 - 单条通知失败不中断其余
             log.warning(f"[patrol] stalled notify failed task={f.get('task_id')}: {e}")
     return sent
-
-
-def _observe_alert(result: str) -> str:
-    """记一次告警投递结果（A13 可巡检）；指标故障绝不影响巡检主流程。"""
-    try:
-        from src.kernel.handoff_metrics import observe_alert
-
-        return observe_alert(result)
-    except Exception as e:  # noqa: BLE001 - 指标失败不影响巡检
-        log.debug(f"[patrol] handoff alert metric skipped: {e}")
-        return result
 
 
 def _fetch_result_texts(task_ids: list, chunk: int = 500) -> dict:
@@ -2213,31 +2197,7 @@ async def patrol_loop():
             # 都跑补偿批处理（ClaimHandler rowcount + 幂等键兜住不双发，但重复
             # 扫描/日志/DB 压力与设计意图不符）。
             if claim_patrol_leader(_hostname(), rc["interval_seconds"]):
-                # claiming 孤儿回收是无条件卫生操作（补偿总闸关闭也要回收，
-                # 否则孤儿滞留 claiming——开关重开后前无人捞）。原实现埋在
-                # compensate_open_findings 里被开关门控，实测开关关闭时孤儿不回收。
-                try:
-                    from src.api.patrol_compensate import reclaim_stale_claimings
-                    # D23 收尾（S42/R16）：reclaim 也是持 db_lock 的表扫描同步段，
-                    # 与 run_patrol_once 同款经 to_thread 卸载出事件循环。
-                    await asyncio.to_thread(reclaim_stale_claimings)
-                except Exception as e:
-                    log.warning(f"[patrol] claiming recycle failed: {e}")
-                if rc["compensate_enabled"]:
-                    # Phase 2（D20 责任链）：补偿执行者独立模块，懒加载（开关关=零 import 开销）
-                    try:
-                        from src.api.patrol_compensate import compensate_open_findings
-                        counts = await compensate_open_findings()
-                        if counts:
-                            log.info(f"[patrol] compensate round: {counts}")
-                    except Exception as e:
-                        log.warning(f"[patrol] compensate round failed: {e}")
-                # D23（实现后审计）：run_patrol_once 是持 db_lock 的同步全表扫描，
-                # 裸调会卡住整个事件循环——经 asyncio.to_thread 卸载（DB 车道竞争
-                # 仍在，但 API 事件循环不再被整轮冻结）。
-                # Issue #1667：排队 A2A 滞留兜底对账（终态旁路/竞态窗口的最终防线）。
-                # 无 repo 谓词 = 全仓 queued 扫描，但只派发「前序已不活跃」的行，
-                # 正常在途排队不受影响；持 db_lock 的同步段经 to_thread 卸载。
+                # 排队 A2A 滞留兜底对账
                 try:
                     from src.domains.runtime.pipeline.event_pipeline import reconcile_queued_a2a
                     _drained = await asyncio.to_thread(reconcile_queued_a2a)

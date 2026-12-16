@@ -555,11 +555,47 @@ def save_accounts(new_accounts: list):
 
 
 def get_domain_agent(evt_type: str, repo_key: str = "", user_id: int = 0) -> str:
+    return ""
+
+
+def _is_public_base(base: str) -> bool:
+    if not base or not base.startswith(("http://", "https://")):
+        return False
     try:
-        from src.api.routing import get_domain_agent as _db_route
-        return _db_route(evt_type)
+        from urllib.parse import urlsplit
+        return bool(urlsplit(base).netloc)
+    except Exception:
+        return False
+
+
+def get_public_base_url() -> str:
+    try:
+        from src.domains.mgmt.public import meta_value
+        base = str(meta_value("web_base_url") or "").strip().rstrip("/")
+        return base if _is_public_base(base) else ""
     except Exception:
         return ""
+
+
+def event_detail_url(task: dict) -> str:
+    seq = int((task or {}).get("event_seq") or 0)
+    if seq <= 0:
+        return ""
+    base = get_public_base_url()
+    if not base:
+        candidate = str((task or {}).get("server_url") or "").strip().rstrip("/")
+        base = candidate if _is_public_base(candidate) else ""
+    if not base:
+        return ""
+    owner, repo = "", ""
+    try:
+        from src.kernel.repo_key import split_owner_repo
+        owner, repo = split_owner_repo(str((task or {}).get("repo_key") or ""))
+    except Exception:
+        pass
+    if owner and repo:
+        return f"{base}/app/{owner}/{repo}/#event/{seq}"
+    return f"{base}/#event/{seq}"
 
 
 # ====== 登录白名单 ======

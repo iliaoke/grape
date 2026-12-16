@@ -86,7 +86,7 @@ def task_chat_url(repo_key: str, conv_id: str) -> str:
         owner, repo = split_owner_repo(repo_key)
         if not owner or not repo:
             return ""
-        from src.domains.runtime.handoff_guard import _public_base
+        from src.kernel.config import get_public_base_url as _public_base
 
         base = _public_base()
         if not base:
@@ -107,7 +107,7 @@ def task_conv_url(repo_key: str, issue_number) -> str:
         owner, repo = split_owner_repo(repo_key)
         if not owner or not repo:
             return ""
-        from src.domains.runtime.handoff_guard import _public_base
+        from src.kernel.config import get_public_base_url as _public_base
 
         base = _public_base()
         if not base:
@@ -162,7 +162,7 @@ def build_card(kind: str, *, text: str, repo_key: str = "", issue_number: int = 
             _full = from_repo_key(repo_key) or repo_key
         except Exception:  # noqa: BLE001 - 只影响标题展示
             _full = repo_key
-        from src.domains.runtime.handoff_guard import ESCALATE_AT as _esc
+        _esc = 2
         _times = int(attempt or 0) or _esc
         title = (f"⚠️ {_full} #{issue_number} 连续 {_times} 次未交接" if _full
                  else f"⚠️ 连续 {_times} 次未交接 · #{issue_number}")
@@ -1073,7 +1073,7 @@ def notify_channel_unavailable(state: dict, reason: str) -> bool:
             f"送达或排队补投。")
     retry_url = ""
     try:
-        from src.domains.runtime.handoff_guard import _public_base
+        from src.kernel.config import get_public_base_url as _public_base
 
         base = _public_base()
         if base:

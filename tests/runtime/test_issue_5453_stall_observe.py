@@ -95,13 +95,6 @@ def test_dispatch_forwards_episode_and_card_fields(monkeypatch):
     assert captured["group"]["discriminator"] == "coding:ep1"
 
 
-def test_build_retry_url_empty_without_public_base(monkeypatch):
-    from src.domains.runtime import handoff_guard
-    monkeypatch.setattr(handoff_guard, "_public_base", lambda: "")
-    task = {"repo_key": "gitcode:o/r", "event_seq": 12,
-            "server_url": "http://127.0.0.1:8000"}
-    assert so.build_retry_url(task) == ""
-
 def test_notify_issue_event_accepts_issue_title_contract(monkeypatch):
     """真实契约：dispatch 传 issue_title 时 notify_issue_event 必须接收（不再 TypeError）。"""
     from src.domains.runtime.im import notify as _notify

@@ -302,9 +302,4 @@ def record_dispatch_cancelled(seq: int, reason: str, *, target_agent: str = "",
         except Exception as exc:  # noqa: BLE001 - 兜底失败也留痕，保持 fail-open
             log.warning(f"A2A #6407: fallback update_event_status failed "
                         f"seq={_seq}: {exc}")
-    try:
-        from src.kernel.handoff_metrics import observe_dispatch_cancel
-        observe_dispatch_cancel("cancelled")
-    except Exception as exc:  # noqa: BLE001 - 埋点失败不阻断取消收敛
-        log.warning(f"A2A #6407: observe_dispatch_cancel failed seq={_seq}: {exc}")
     return record
