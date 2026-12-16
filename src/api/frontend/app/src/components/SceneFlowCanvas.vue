@@ -174,14 +174,27 @@ const nodeMap = computed(() => {
   return m
 })
 
+const dragPreview = ref(null)
+let dragRafId = 0
+
+function nodePos(node) {
+  const dp = dragPreview.value
+  if (dp && node && dp.nodeId === node.id) {
+    return { x: dp.x, y: dp.y }
+  }
+  return { x: (node && node.x) || 0, y: (node && node.y) || 0 }
+}
+
 function portOut(node) {
   const { w, h } = nodeDims(node)
-  return { x: (node.x || 0) + w, y: (node.y || 0) + h / 2 }
+  const pos = nodePos(node)
+  return { x: pos.x + w, y: pos.y + h / 2 }
 }
 
 function portIn(node) {
   const { h } = nodeDims(node)
-  return { x: node.x || 0, y: (node.y || 0) + h / 2 }
+  const pos = nodePos(node)
+  return { x: pos.x, y: pos.y + h / 2 }
 }
 
 const renderedEdges = computed(() => {
@@ -792,23 +805,48 @@ function onPointerMove(ev) {
   const scale = zoom.value || 1
   const nx = Math.max(16, Math.round(st.origX + (ev.clientX - st.startX) / scale))
   const ny = Math.max(16, Math.round(st.origY + (ev.clientY - st.startY) / scale))
-  const next = cloneGraph()
-  const target = next.nodes.find((n) => n.id === st.nodeId)
-  if (target) {
-    target.x = nx
-    target.y = ny
-    commitGraph(next)
+  st.latestX = nx
+  st.latestY = ny
+  if (!dragRafId) {
+    dragRafId = window.requestAnimationFrame(() => {
+      dragRafId = 0
+      if (!dragState.value) return
+      dragPreview.value = {
+        nodeId: dragState.value.nodeId,
+        x: dragState.value.latestX,
+        y: dragState.value.latestY,
+      }
+    })
   }
 }
 
 function onPointerUp() {
+  if (dragRafId) {
+    window.cancelAnimationFrame(dragRafId)
+    dragRafId = 0
+  }
+  const st = dragState.value
   dragState.value = null
   panState.value = null
+  dragPreview.value = null
   window.removeEventListener('pointermove', onPointerMove)
   window.removeEventListener('pointerup', onPointerUp)
+  if (st && (st.latestX !== undefined || st.latestY !== undefined)) {
+    const next = cloneGraph()
+    const target = next.nodes.find((n) => n.id === st.nodeId)
+    if (target) {
+      target.x = st.latestX !== undefined ? st.latestX : st.origX
+      target.y = st.latestY !== undefined ? st.latestY : st.origY
+      commitGraph(next)
+    }
+  }
 }
 
 onBeforeUnmount(() => {
+  if (dragRafId) {
+    window.cancelAnimationFrame(dragRafId)
+    dragRafId = 0
+  }
   window.removeEventListener('pointermove', onPointerMove)
   window.removeEventListener('pointerup', onPointerUp)
 })
@@ -1036,8 +1074,8 @@ onBeforeUnmount(() => {
                 },
               ]"
               :style="{
-                left: (node.x || 0) + 'px',
-                top: (node.y || 0) + 'px',
+                left: nodePos(node).x + 'px',
+                top: nodePos(node).y + 'px',
                 width: nodeDims(node).w + 'px',
               }"
               @pointerdown="onNodePointerDown($event, node)"
