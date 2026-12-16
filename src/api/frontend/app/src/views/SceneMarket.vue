@@ -8,7 +8,6 @@
         <div class="seg-bar sm__seg">
           <a class="ac">🏪 {{ tt('scenes_tab') }}</a>
           <a @click="G.app.nav('skills')">⚙ {{ tt('skills_tab') }}</a>
-          <a v-if="showPlugins" @click="G.app.nav('plugins')">🧩 {{ tt('plugins_tab') }}</a>
         </div>
         <div class="sm__intro">
           <div class="sm__intro-line">
@@ -263,48 +262,13 @@
             </div>
           </template>
 
-        <!-- 执行流程 -->
-        <template v-if="detailSkills.length">
+        <!-- 执行流程（只读 Flow 画布） -->
+        <template v-if="detailFlowGraph && (detailFlowGraph.nodes || []).length">
           <div class="cd-h sm__sech">
             <h2>{{ tt('execution_flow') }}</h2>
           </div>
           <div class="sm__flow-wrap">
-            <div class="sm__flow-grid">
-              <template v-for="(sk, i) in detailSkills" :key="'f' + i">
-                <div :class="['sm__fcard', { 'sm__fcard--del': sk.skill_deleted }]">
-                  <div
-                    class="sm__fcard-top"
-                    :style="{ background: sk.skill_deleted ? 'var(--r)' : agentMeta(sk).color }"
-                  ></div>
-                  <div class="sm__fcard-h">
-                    <span class="sm__fnum" :style="numStyle(sk)">{{ i + 1 }}</span>
-                    <span class="sm__flabel"
-                      >{{ agentMeta(sk).icon }} {{ agentMeta(sk).label }}</span
-                    >
-                    <span v-if="sk.skill_deleted" class="sm__fdel">⚠ {{ td('deleted') }}</span>
-                  </div>
-                  <div class="sm__fdesc" :title="sk.role_desc || ''">{{ sk.role_desc || '' }}</div>
-                  <div class="sm__fsep"></div>
-                  <div class="sm__fbox">
-                    <div class="sm__flbl">{{ td('label_skill') }}</div>
-                    <span v-if="sk.skill_deleted" class="sm__fval sm__fval--del">{{
-                      skillName(sk)
-                    }}</span>
-                    <span
-                      v-else
-                      class="sm__fval sm__fval--skill"
-                      @click="G.app.nav('skill', sk.skill_id || '')"
-                      >{{ skillName(sk) }}</span
-                    >
-                  </div>
-                  <div class="sm__feng">
-                    <div class="sm__flbl">{{ td('label_engine') }}</div>
-                    <span class="sm__feng-pill">{{ td('broadcast') }}</span>
-                  </div>
-                </div>
-                <span v-if="i < detailSkills.length - 1" class="sm__farrow">→</span>
-              </template>
-            </div>
+            <SceneFlowCanvas :model-value="detailFlowGraph" :editing="false" />
           </div>
         </template>
 
@@ -628,19 +592,17 @@
 <script setup>
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import SceneCard from './SceneCard.vue'
+import SceneFlowCanvas from '@/components/SceneFlowCanvas.vue'
 import AGButton from '@/components/ui/AGButton.vue'
 import AGModal from '@/components/ui/AGModal.vue'
 import AGInput from '@/components/ui/AGInput.vue'
 import AGSelect from '@/components/ui/AGSelect.vue'
 import SceneApplyGuideDialog from './SceneApplyGuideDialog.vue'
 import { buildGuide } from './scene-apply-guide'
-import { pluginsEnabled } from '@/lib/features'
 import { nextSceneName as pickSceneName } from '@/lib/scene-name'
 import { plainTextSummary } from '../lib/plainTextSummary.js'
 
 const G = globalThis
-// Issue #3395：插件市场前端入口开关（服务端注入 window.__FEATURES__，默认开）
-const showPlugins = pluginsEnabled()
 
 // ── I18N helpers（老壳 skills.* 命名空间为主）──
 // 陷阱：t(key) 找不到返回 key 本身（truthy），|| 兜底不生效——必须与完整 key 比对
@@ -957,6 +919,37 @@ const isOfficial = computed(
   () => (detail.value && detail.value.scope) === 'official' || !detail.value
 )
 const detailSkills = computed(() => (detail.value && detail.value.skills) || [])
+const detailFlowGraph = computed(() => {
+  const d = detail.value
+  if (!d) return null
+  if (d.flow_graph && Array.isArray(d.flow_graph.nodes) && d.flow_graph.nodes.length) {
+    return d.flow_graph
+  }
+  const sks = detailSkills.value
+  if (!sks.length) return null
+  const nodes = [
+    { id: 'trig_issue', kind: 'trigger', event_type: 'issue_opened', label: '收到 Issue', x: 40, y: 120 },
+  ]
+  const edges = []
+  let prev = 'trig_issue'
+  sks.forEach((sk, i) => {
+    const id = 'step_' + (sk.node_id || sk.role || i)
+    nodes.push({
+      id,
+      kind: 'agent_step',
+      label: (sk.role_label || sk.role || '项目主 Agent'),
+      skill: sk.skill || sk.skill_name || '',
+      skill_display_name: skillName(sk),
+      capabilities: ['workspace'],
+      enabled: true,
+      x: 300 + i * 280,
+      y: 110,
+    })
+    edges.push({ id: `e_${prev}_${id}`, from: prev, to: id, label: '上下文' })
+    prev = id
+  })
+  return { version: 1, mode: 'flow', main_agent: { name: '项目主 Agent' }, nodes, edges }
+})
 
 // ── Issue #6577：详情页签 / 场景介绍 / 赞踩 / 实践 / 留言 ──
 const detailTab = ref('ov')

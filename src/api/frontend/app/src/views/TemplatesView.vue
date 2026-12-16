@@ -478,7 +478,13 @@ const PIPELINE_STAGES = {
   harmony: ['require', 'issue_ops', 'coding', 'pr_review', 'deploy'],
 }
 function pipelineStages(x) {
-  const keys = PIPELINE_STAGES[x.scene_id || 'default'] || PIPELINE_STAGES.default
+  const fgNodes = (x && x.flow_graph && Array.isArray(x.flow_graph.nodes))
+    ? x.flow_graph.nodes.filter((n) => n && n.kind === 'agent_step' && n.enabled !== false)
+    : []
+  if (fgNodes.length) {
+    return fgNodes.map((n) => n.label || n.name || n.id || 'Agent')
+  }
+  const keys = PIPELINE_STAGES[(x && x.scene_id) || 'default'] || PIPELINE_STAGES.default
   return keys.map((k) => G.I18N.t('templates.stage.' + k))
 }
 

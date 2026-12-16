@@ -1004,16 +1004,22 @@ async function loadRepoScenes() {
     const repo = currentRepo()
     const d = await G.API.get('/scenes?repo=' + encodeURIComponent(repo))
     if (G.window._currentView !== 'knowledge') return
-    repoScenes.value = (d.scenes || []).map((s) => ({
-      id: String(s.id || s.scene_id || ''),
-      name: s.display_name || s.name || '',
-      desc: s.description || '',
-      category: '',
-      pipeline: (s.nodes || [])
-        .filter((n) => n.enabled !== false)
-        .map((n) => n.tag || n.id || '')
-        .join(' → '),
-    }))
+    repoScenes.value = (d.scenes || []).map((s) => {
+      const fgNodes = (s.pipeline && s.pipeline.flow_graph && Array.isArray(s.pipeline.flow_graph.nodes))
+        ? s.pipeline.flow_graph.nodes.filter((n) => n && n.kind === 'agent_step' && n.enabled !== false)
+        : []
+      const pipelineStr = fgNodes
+        .map((n) => n.label || n.name || n.id || '')
+        .filter(Boolean)
+        .join(' → ')
+      return {
+        id: String(s.id || s.scene_id || ''),
+        name: s.display_name || s.name || '',
+        desc: s.description || '',
+        category: '',
+        pipeline: pipelineStr,
+      }
+    })
   } catch (e) {
     repoScenes.value = []
   }
