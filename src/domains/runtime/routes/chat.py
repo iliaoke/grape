@@ -2,7 +2,7 @@
 
 import json, asyncio, tempfile, os, threading, time
 
-from src.kernel.config import WORKSPACE_DIR, CHAT_CWD_BASE, log
+from src.kernel.config import log
 
 from src.kernel.prompt_builder import build_general_chat_prompt, resolve_task_server_env
 
@@ -57,7 +57,7 @@ from fastapi.responses import StreamingResponse
 
 from pydantic import BaseModel
 
-from src.api.deps import get_current_user_or_api_key, require_no_session_token
+from src.api.deps import require_no_session_token
 
 
 from src.domains.mgmt import public as mgmt_public

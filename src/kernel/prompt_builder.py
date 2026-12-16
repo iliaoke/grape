@@ -1,6 +1,6 @@
 """Prompt 构建：角色定义、事件 prompt、飞书 prompt"""
 
-import json, os, re, sys, threading, time, urllib.error, urllib.request
+import json, os, sys, threading, time, urllib.error, urllib.request
 
 from src.kernel.config import SKILLS_DIR, resolve_official_skill_path
 # 能力端口：kernel 不 import src.domains，域实现在装配层 src/api/contracts_wiring.py 绑定。
@@ -1016,8 +1016,6 @@ def build_scene_recommender_prompt(evt, repo_key: str) -> str:
 
 from src.kernel.service_diagnostics import (
     SERVICE_BASE_ENV_KEYS as _SERVICE_BASE_ENV_KEYS,
-    format_base_url_candidates,
-    service_for_endpoint,
 )
 
 def _vcs_card(repo_key: str):
