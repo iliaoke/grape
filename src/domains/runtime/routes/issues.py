@@ -37,6 +37,7 @@ from src.api.deps import (get_current_user_or_api_key, get_user_or_none,
 from src.api.pipeline_constants import DISPATCHABLE_AGENTS as _DEV_OPS_AGENTS
 
 from src.kernel.config import log
+from src.kernel.event_payload_view import payload_view_from_json
 from src.kernel.issue_ident import (
     native_issue_number, normalize_issue_ident, is_actionable_issue_number,
     is_synthetic_card_ident, synthetic_card_kind,
@@ -751,7 +752,10 @@ def _issue_stage_map(repo_keys: list[str], numbers: list[str] = None) -> dict:
                     "allow_scene_override": r[9] or 0,
                 }
     except Exception as e:
-        log.warning(f"issues: load issue_state failed: {e}")
+        if "no such table" in str(e).lower():
+            log.debug(f"issues: legacy issue_state table absent, skip fallback: {e}")
+        else:
+            log.warning(f"issues: load issue_state failed: {e}")
     return out
 
 def _repo_key_priority_order(repo_keys: list[str]) -> tuple:
@@ -974,7 +978,7 @@ def _group_events_by_issue(repo_keys: list[str], numbers: "list[str] | None" = N
             c.execute(
                 f"SELECT seq, issue_id, event_type, agent_type, title, actor, summary, status, "
                 f"created_at, entity_type, runtime, skill, result, completed_at, repo_key, "
-                f"exit_code, {_fi_select}, started_at "
+                f"exit_code, {_fi_select}, started_at, payload "
                 f"FROM events WHERE repo_key IN ({placeholders}) AND issue_id!=''{_num_clause} ORDER BY seq ASC",
                 repo_keys + _num_params)
             rows = c.fetchall()
@@ -1021,6 +1025,7 @@ def _group_events_by_issue(repo_keys: list[str], numbers: "list[str] | None" = N
             # Issue #4902 复审（规则 7）：保留原始 result，供终态推导使用；
             # summary 是展示标题，不能代替 result 判定 timeout/stalled。
             "result": (r[12] or "") if len(r) > 12 else "",
+            "payload": payload_view_from_json(r[18], seq=r[0]) if len(r) > 18 and r[18] else {},
         }
         # Issue #4902：事件级终态语义（finish_reason/terminal/stalled）——
         # 读取时按既有信号推导，存量任务无需回填；failed 的 failure_info 由
@@ -1151,6 +1156,17 @@ def _assemble_issue(repo_keys: list[str], number: str, stage_map: dict, status_m
     # 原样透传——对 IK* 裸强转 int 会抛 ValueError（2026-11-10 :3001 实测 500）。
     # Issue #3055：数字→int（#995/#2072 契约），平台 ident 原样 str
     _native_num = native_issue_number(number)
+    _flow_step_label = ""
+    if isinstance(latest, dict):
+        _l_pl = latest.get("payload")
+        if isinstance(_l_pl, str) and _l_pl.strip():
+            try:
+                import json as _json
+                _l_pl = _json.loads(_l_pl)
+            except Exception:
+                _l_pl = {}
+        if isinstance(_l_pl, dict):
+            _flow_step_label = str(_l_pl.get("flow_step_label") or _l_pl.get("step_label") or "").strip()
     return {
         "number": _native_num,
         # 组织下派详情需要 repo_key/org_id；深链直达详情不再依赖列表上下文。
@@ -1176,6 +1192,7 @@ def _assemble_issue(repo_keys: list[str], number: str, stage_map: dict, status_m
         "status": _task_status,
         "owner_agent": stage.get("owner_agent") or "vod",
         "scene_id": stage.get("scene_id", ""),
+        "flow_step_label": _flow_step_label,
         "assignee": stage.get("assignee", ""),
         "creator": stage.get("created_by", ""),
         "is_subtask_mode": stage.get("is_subtask_mode") or 0,
@@ -2472,6 +2489,77 @@ def admin_confirm_issue_done(issue_id: int, user: dict = Depends(require_no_sess
             "confirmed_by": "admin", "synced_tasks": _synced_tasks,
             "issue_closed": _issue_closed}
 
+@router.delete(
+    "/{issue_id}",
+    operation_id="issues_delete",
+    summary="Delete local requirement card",
+    description="Deletes a local requirement card from the Issues Center (does not delete the remote VCS issue). Running requirements must be stopped or finished first.",
+)
+async def delete_issue(issue_id: int, user: dict = Depends(require_no_session_token)):
+    """手动删除需求中心卡片（仅清理本地需求记录，不影响远端代码仓 Issue）。"""
+    from src.api.deps import check_repo_access
+    from src.kernel.session_manager import db_lock
+
+    with db_lock:
+        c = _rt_db.cursor()
+        row = c.execute(
+            "SELECT id, user_id, status, repo_key, issue_number FROM issue WHERE id=?",
+            (issue_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail={"code": 404, "message": "需求不存在"})
+
+    _id, _owner_uid, _status, _repo_key, _issue_number = row
+    if _owner_uid and _owner_uid != user["id"]:
+        if _repo_key:
+            check_repo_access(user, _repo_key)
+        else:
+            raise HTTPException(status_code=403, detail={"code": 403, "message": "无权删除该需求卡片"})
+    elif _repo_key:
+        check_repo_access(user, _repo_key)
+
+    _issue_ref = f"#{_issue_number}" if _issue_number else ""
+    _has_active_ev = False
+    if _repo_key and _issue_ref:
+        with db_lock:
+            _active_row = _rt_db.cursor().execute(
+                "SELECT COUNT(1) FROM events WHERE repo_key=? AND issue_id IN (?, ?) "
+                "AND status IN ('pending','queued','dispatched','running','takeover')",
+                (_repo_key, _issue_ref, str(_issue_number)),
+            ).fetchone()
+            _has_active_ev = bool(_active_row and _active_row[0] > 0)
+        if _has_active_ev:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": 409, "message": "该需求仍有运行中的工作流节点，请先中止后再删除"},
+            )
+    elif _status == "processing":
+        raise HTTPException(
+            status_code=409,
+            detail={"code": 409, "message": "该需求正在执行中，请先中止或等待完成后再删除"},
+        )
+
+    with db_lock:
+        c = _rt_db.cursor()
+        if _repo_key and _issue_number:
+            c.execute(
+                "DELETE FROM issue WHERE repo_key=? AND issue_number=?",
+                (_repo_key, _issue_number),
+            )
+            try:
+                c.execute(
+                    "DELETE FROM issue_state WHERE repo_key=? AND issue_id IN (?, ?)",
+                    (_repo_key, _issue_ref, str(_issue_number)),
+                )
+            except Exception:
+                pass
+        else:
+            c.execute("DELETE FROM issue WHERE id=?", (issue_id,))
+        _rt_db.commit()
+
+    return {"ok": True, "deleted_id": issue_id, "issue_number": _issue_number or 0}
+
+
 @router.post("/{issue_id}/cancel", operation_id="issues_cancel", summary="Cancel issue (stop pipeline)", description="Developer cancels the requirement from any stage: terminates agents and stops the pipeline. Existence and ownership are checked separately: 404 only when the issue id does not exist; 403 when it exists but the caller is not its owner (system card user_id=0 stays cancellable by any user), `detail.message` states the missing permission (only the owner may cancel).")
 async def cancel_issue(issue_id: int, user: dict = Depends(require_no_session_token)):
     """开发者取消需求：任何阶段可取消，Agent 终止 + 流水线停止。"""
@@ -2479,9 +2567,9 @@ async def cancel_issue(issue_id: int, user: dict = Depends(require_no_session_to
 
     return cancel_issue_core(issue_id, user_id=user["id"])
 
-@router.post("/{issue_id}/resume", operation_id="issues_resume", summary="Resume cancelled or failed issue", description="Resumes a cancelled or failed requirement from its last completed stage.")
+@router.post("/{issue_id}/resume", operation_id="issues_resume", summary="Resume cancelled, stopped or failed issue", description="Resumes a cancelled, stopped, or failed requirement from its last Flow step or completed stage.")
 async def resume_issue(issue_id: int, user: dict = Depends(require_no_session_token)):
-    """恢复已取消或失败的需求：回到最后完成节点继续流转（Issue #4238 放开 failed）。"""
+    """恢复已取消、已中止或失败的需求：Flow 优先按断点续跑，兼容旧线性阶段。"""
     from src.api.session_store import get_issue_stage
     from src.kernel.session_manager import db, db_lock
     with db_lock:
@@ -2492,15 +2580,15 @@ async def resume_issue(issue_id: int, user: dict = Depends(require_no_session_to
         if not row:
             raise HTTPException(status_code=404, detail={"code": 404, "message": "需求不存在"})
         status, repo_key, issue_number = row[0], row[1], row[2]
-        if status not in ('cancelled', 'failed'):
-            raise HTTPException(status_code=400, detail={"code": 400, "message": "仅已取消或失败的需求可恢复"})
+        if status not in ('cancelled', 'failed', 'stopped'):
+            raise HTTPException(status_code=400, detail={"code": 400, "message": "仅已取消、已中止或失败的需求可恢复"})
         # Issue #1741：同一 repo_key+issue_number 多行全量幂等恢复（只改状态，不插入新卡，
         # 避免恢复后产生重复卡片）。
-        # Issue #4238：failed 与 cancelled 同走恢复入口，恢复后回到 processing 并重派。
+        # Issue #4238：failed / stopped 与 cancelled 同走恢复入口，恢复后回到 processing 并重派。
         if repo_key and issue_number:
             c.execute(
                 "UPDATE issue SET status='processing', completed_reason=NULL, completed_at=NULL "
-                "WHERE repo_key=? AND issue_number=? AND status IN ('cancelled','failed')",
+                "WHERE repo_key=? AND issue_number=? AND status IN ('cancelled','failed','stopped')",
                 (repo_key, issue_number))
         else:
             c.execute(
@@ -2509,71 +2597,99 @@ async def resume_issue(issue_id: int, user: dict = Depends(require_no_session_to
         _rt_db.commit()
     _issue_id = f"#{issue_number}" if issue_number else ""
     if _issue_id:
+        import json as _json
         from src.api.event_store import get_events
         _events = get_events(repo_key, issue_id=_issue_id, limit=50)
         _last_completed_agent = ""
+        _last_flow_run_id = ""
+        _last_flow_step_id = ""
+        _last_failed_step_id = ""
+        _last_completed_step_id = ""
         for _e in reversed(_events):
-            if _e.get("status") == "completed" and _e.get("agent_type"):
+            _ev_status = str(_e.get("status") or "").strip().lower()
+            if not _last_completed_agent and _ev_status == "completed" and _e.get("agent_type"):
                 _last_completed_agent = _e["agent_type"]
-                break
+            _raw_pl = _e.get("payload") or _e.get("payload_json")
+            _pl = {}
+            if isinstance(_raw_pl, dict):
+                _pl = _raw_pl
+            elif isinstance(_raw_pl, str) and _raw_pl.strip():
+                try:
+                    _parsed = _json.loads(_raw_pl)
+                    if isinstance(_parsed, dict):
+                        _pl = _parsed
+                except Exception:
+                    pass
+            _frid = str(_pl.get("flow_run_id") or "").strip()
+            _fsid = str(_pl.get("flow_step_id") or "").strip()
+            if _frid and not _last_flow_run_id:
+                _last_flow_run_id = _frid
+            if _fsid:
+                if not _last_flow_step_id:
+                    _last_flow_step_id = _fsid
+                if not _last_failed_step_id and _ev_status in ("failed", "cancelled", "stopped", "error", "timeout"):
+                    _last_failed_step_id = _fsid
+                if not _last_completed_step_id and _ev_status == "completed":
+                    _last_completed_step_id = _fsid
         from src.api.pipeline_config import get_pipeline_config
-        from src.api.session_store import get_issue_scene
+        from src.api.session_store import get_issue_scene, set_issue_stage
         _scene_tuple = get_issue_scene(repo_key, _issue_id)
         _scene_id = (_scene_tuple[0] if _scene_tuple and _scene_tuple[0] else "") or "default"
-        _pipe_cfg = get_pipeline_config(_scene_id, repo_key=repo_key)
-        _nodes = (_pipe_cfg or {}).get("nodes", [])
-        _resume_stage = ""
-        if _last_completed_agent:
-            for _n in _nodes:
-                if _n.get("id") == _last_completed_agent:
-                    _resume_stage = _n.get("next", "")
-                    break
-        if not _resume_stage:
-            _resume_stage = _nodes[0].get("id", "vod") if _nodes else "vod"
-        if _resume_stage and _resume_stage not in ("done", ""):
-            from src.api.session_store import set_issue_stage
-            set_issue_stage(repo_key, _issue_id, _resume_stage, "resume")
+        _pipe_cfg = get_pipeline_config(_scene_id, repo_key=repo_key) or {}
+        _fg = _pipe_cfg.get("flow_graph") if isinstance(_pipe_cfg.get("flow_graph"), dict) else None
+        _fg_steps = [
+            n for n in ((_fg or {}).get("nodes") or [])
+            if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("enabled") is not False and n.get("id")
+        ]
+        _fg_edges = (_fg or {}).get("edges") or []
+        _fg_step_ids = {str(n["id"]) for n in _fg_steps}
+
+        _target_flow_step = ""
+        if _fg_steps or _last_flow_run_id:
+            if _last_failed_step_id:
+                _target_flow_step = _last_failed_step_id
+            elif _last_completed_step_id and _fg_edges:
+                for _ed in _fg_edges:
+                    if isinstance(_ed, dict) and str(_ed.get("from") or "") == _last_completed_step_id:
+                        _to = str(_ed.get("to") or "")
+                        if _to in _fg_step_ids:
+                            _target_flow_step = _to
+                            break
+            if not _target_flow_step and _last_flow_step_id:
+                _target_flow_step = _last_flow_step_id
+            if not _target_flow_step and _fg_steps:
+                _target_flow_step = str(_fg_steps[0]["id"])
+
+        if _target_flow_step:
+            set_issue_stage(repo_key, _issue_id, _target_flow_step, "resume")
             try:
-                import urllib.request, json as _json
-                # Issue #1858：恢复续办走 A2A 控制面基址（含可选网关 /a2a 前缀）。
-                from src.kernel.prompt_builder import resolve_a2a_base
-                _a2a_base = resolve_a2a_base()
-                if not _a2a_base:
-                    raise RuntimeError("A2A base_url unresolved")
-                _a2a_url = _a2a_base.rstrip("/") + "/api/a2a"
-                _a2a_payload = _json.dumps({
-                    "agent": _resume_stage,
-                    "payload": {
-                        "repository": repo_key.replace("gitcode:", ""),
-                        "issue_number": issue_number,
-                        "context": f"resume from cancelled, last_completed={_last_completed_agent}, next={_resume_stage}",
-                    }
-                }).encode()
-                _req = urllib.request.Request(
-                    _a2a_url,
-                    data=_a2a_payload,
-                    headers={"Content-Type": "application/json"},
-                    method="POST")
-                # 同步 HTTP POST 不能在事件循环里裸跑（5s 超时会连带卡住整个进程）
-                await asyncio.to_thread(urllib.request.urlopen, _req, timeout=5)
-                log.info(f"Issue #{issue_id} resumed → re-dispatched to stage={_resume_stage}")
-            except Exception as _e:
-                from src.kernel.prompt_builder import format_base_url_candidates
-                try:
-                    _candidates = format_base_url_candidates("/api/a2a")
-                except Exception:
-                    _candidates = ""
-                log.warning(f"Issue #{issue_id} resume re-dispatch failed: {_e}; {_candidates}")
-            # Issue #5304：把终态期间收到的用户追补消息按 seq 去重补投给恢复目标 agent。
+                from src.domains.runtime.pipeline.flow_orchestrator import resume_flow_from_step
+                _repo_slug = repo_key.split(":", 1)[1] if ":" in (repo_key or "") else (repo_key or "")
+                _flow_res = await asyncio.to_thread(
+                    resume_flow_from_step,
+                    repo_key,
+                    _scene_id,
+                    _target_flow_step,
+                    issue_id=_issue_id,
+                    issue_num=str(issue_number),
+                    actor=user.get("username") or "",
+                    repository=_repo_slug,
+                    flow_run_id=_last_flow_run_id,
+                )
+                log.info(f"Issue #{issue_id} resumed via Flow → step={_target_flow_step} res={_flow_res}")
+            except Exception as _fe:
+                log.warning(f"Issue #{issue_id} Flow resume failed: {_fe}")
             try:
                 from src.domains.runtime.engine.terminal_replay import replay_terminal_comments
-                _replay = replay_terminal_comments(repo_key, _issue_id, _resume_stage, _scene_id)
+                _replay = replay_terminal_comments(repo_key, _issue_id, _target_flow_step, _scene_id)
                 if _replay.get("replayed"):
                     log.info(f"Issue #{issue_id} resumed → replayed "
-                             f"{_replay['replayed']} pending message(s) to {_resume_stage} "
+                             f"{_replay['replayed']} pending message(s) to {_target_flow_step} "
                              f"seq={_replay.get('replay_seq')}")
             except Exception as _rpe:
                 log.warning(f"Issue #{issue_id} resume pending-message replay failed: {_rpe}")
+        else:
+            log.warning(f"Issue #{issue_id} resume skipped dispatch: scene '{_scene_id}' has no enabled flow_graph agent_step")
     log.info(f"Issue #{issue_id} resumed by user")
     return {"ok": True, "issue_id": issue_id, "status": "processing"}
 
@@ -2700,8 +2816,23 @@ def get_issue_pipeline_by_id(issue_id: int, user: dict = Depends(require_no_sess
     _scene_id = (_scene_tuple[0] if _scene_tuple and _scene_tuple[0] else "") or "default"
     _stage_info = get_issue_stage(repo_key, issue_key) if issue_key else None
     _current_stage = (_stage_info or {}).get("stage", "") if _stage_info else ""
-    pipe_cfg = get_pipeline_config(_scene_id, repo_key=repo_key)
-    nodes = (pipe_cfg or {}).get("nodes", [])
+    pipe_cfg = get_pipeline_config(_scene_id, repo_key=repo_key) or {}
+    _fg_detail = pipe_cfg.get("flow_graph") if isinstance(pipe_cfg.get("flow_graph"), dict) else None
+    nodes = [
+        {
+            "id": str(n["id"]),
+            "tag": str((n.get("config") or {}).get("role") or n["id"]),
+            "name": str(n.get("label") or n.get("name") or n["id"]),
+            "label": str(n.get("label") or n.get("name") or n["id"]),
+            "enabled": True,
+            "skill": str((n.get("config") or {}).get("skill") or ""),
+            "skill_id": (n.get("config") or {}).get("skill_id") or 0,
+            "soul": str((n.get("config") or {}).get("soul") or ""),
+        }
+        for n in ((_fg_detail or {}).get("nodes") or [])
+        if isinstance(n, dict) and n.get("kind") == "agent_step"
+        and n.get("enabled") is not False and n.get("id")
+    ]
     events = []
     if issue_key:
         events = get_events(repo_key, issue_id=issue_key, limit=30, include_payload=True)
@@ -2759,6 +2890,16 @@ def get_issue_pipeline_by_id(issue_id: int, user: dict = Depends(require_no_sess
         _operator_scene_name = str(_carried_context.get("operator_scene_name") or "")
     _resolved_scene_name, _resolved_scene_name_source = resolve_scene_name(
         _scene_id, repo_key=repo_key, operator_name=_operator_scene_name)
+    from src.domains.runtime.pipeline.flow_orchestrator import (
+        NOISE_EVENT_TYPES,
+        load_flow_runs_for_issue,
+    )
+    flow_runs = load_flow_runs_for_issue(_rt_db, db_lock, repo_key, issue_key, limit=120) if issue_key else []
+    events = [
+        e for e in events
+        if str(e.get("event_type") or "").strip().lower() not in NOISE_EVENT_TYPES
+        and str(e.get("issue_id") or "").strip() not in ("", "#0")
+    ]
     _out = {
         "scene_id": _scene_id,
         "failed_node": _failed_node,
@@ -2768,6 +2909,8 @@ def get_issue_pipeline_by_id(issue_id: int, user: dict = Depends(require_no_sess
         "current_stage": _current_stage,
         "nodes": nodes,
         "events": events,
+        "flow_runs": flow_runs,
+        "flow_run": flow_runs[0] if flow_runs else None,
         # Issue #329: cross-pipeline continuation fields
         "carried_context": _carried_context,
         "source_issue_number": _source_issue_number,
@@ -2913,23 +3056,49 @@ async def handoff_issue(issue_id: int, body: IssueHandoffBody,
     _repository, _account = _a2a_identity(repo_key, user)
     # Issue #5443：尾句随目标场景 issue 节点所绑技能自适应，不再固定断言「确认 Spec」。
     _target_cfg = get_pipeline_config(target_scene_id, repo_key=repo_key) or {}
-    _handoff_instruction = resolve_issue_handoff_instruction(_target_cfg.get("nodes"))
+    _handoff_instruction = resolve_issue_handoff_instruction(_target_cfg.get("flow_graph"))
     _context = (f"用户在需求中心发起跨流水线移交（Issue #{issue_number}）："
                 f"目标场景 {target_scene_id}，{_handoff_instruction['instruction']}")
 
-    # 5) 服务内直调标准 /api/a2a 链路（jwt 分支内部再校验 managed_repos，双保险）
-    _res = await _dispatch_a2a("vod", {
-        "repository": _repository,
-        "account": _account,
-        "issue_number": issue_number,
-        "pr_number": "",
-        "context": _context,
-        "target_scene_id": target_scene_id,
-        "target_node": "vod",
-        "carried_context": _carried,
-        "target_assignee": "",
-        "engine_config": None,
-    }, user)
+    # 5) 严格走 Flow 入口步骤，不再兼容旧 /api/a2a 5 段链路
+    _target_fg = _target_cfg.get("flow_graph") if isinstance(_target_cfg.get("flow_graph"), dict) else None
+    _target_fg_nodes = (_target_fg or {}).get("nodes") or []
+    _target_fg_steps = [
+        n for n in _target_fg_nodes
+        if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("enabled") is not False and n.get("id")
+    ]
+    if not _target_fg_steps:
+        raise HTTPException(status_code=400, detail={"code": 400, "message": f"目标场景 {target_scene_id} 未配置有效的 Flow 执行步骤"})
+    _trigger_ids = {
+        str(n["id"]) for n in _target_fg_nodes
+        if isinstance(n, dict) and n.get("kind") == "trigger" and n.get("id")
+    }
+    _step_ids = {str(n["id"]) for n in _target_fg_steps}
+    _entry_step_id = ""
+    for _ed in ((_target_fg or {}).get("edges") or []):
+        if isinstance(_ed, dict) and str(_ed.get("from") or "") in _trigger_ids:
+            _to = str(_ed.get("to") or "")
+            if _to in _step_ids:
+                _entry_step_id = _to
+                break
+    if not _entry_step_id:
+        _entry_step_id = str(_target_fg_steps[0]["id"])
+    from src.api.session_store import set_issue_scene, set_issue_stage
+    from src.domains.runtime.pipeline.flow_orchestrator import resume_flow_from_step
+    _target_scene_name = _target_cfg.get("display_name") or _target_cfg.get("name") or target_scene_id
+    set_issue_scene(repo_key, f"#{issue_number}", target_scene_id, _target_scene_name)
+    set_issue_stage(repo_key, f"#{issue_number}", _entry_step_id, "handoff")
+    _res = await asyncio.to_thread(
+        resume_flow_from_step,
+        repo_key,
+        target_scene_id,
+        _entry_step_id,
+        issue_id=f"#{issue_number}",
+        issue_num=str(issue_number),
+        account=_account,
+        actor=user.get("username") or "",
+        repository=_repository,
+    )
 
     # 6) 记录幂等时间戳（真实入队/拦截都记，防连点）
     set_meta_value(_mk, str(_time.time()))
@@ -2972,7 +3141,6 @@ async def issue_terminal_disposition(issue_id: int, body: IssueTerminalDispositi
                                      user: dict = Depends(require_no_session_token)):
     """人工处置入口：指定新载体 / 改派 / 关闭（Issue #2816）。
 
-    终态载体单被 ``a2a_terminal_guard`` 短路后，自动循环不再推进；本入口提供
     显式人工出口，替代 B1/B11-fallback 空转。
     """
     from src.api.deps import check_repo_access
@@ -2980,13 +3148,31 @@ async def issue_terminal_disposition(issue_id: int, body: IssueTerminalDispositi
         clear_carrier_override, clear_manual_override, close_issue,
         record_disposition, resume_issue, set_carrier_override,
         set_manual_override, validate_disposition)
-    from src.api.a2a_terminal_guard import clear_cache
 
     repo_key, issue_number, _scene = _load_issue_repo_scene(issue_id)
     check_repo_access(user, repo_key)
 
+    # 读取场景 Flow 画布（若有），支持任意 Flow agent_step ID 的改派与断点续跑
+    _flow_steps: list[dict] = []
+    if _scene:
+        try:
+            from src.domains.mgmt.pipeline_config import get_pipeline_config
+            _sc_cfg = get_pipeline_config(_scene, repo_key=repo_key) or {}
+            _sc_fg = _sc_cfg.get("flow_graph") if isinstance(_sc_cfg.get("flow_graph"), dict) else None
+            _flow_steps = [
+                n for n in ((_sc_fg or {}).get("nodes") or [])
+                if isinstance(n, dict) and n.get("kind") == "agent_step"
+                and n.get("enabled") is not False and n.get("id")
+            ]
+        except Exception:
+            _flow_steps = []
+    _flow_step_ids = [str(n["id"]) for n in _flow_steps]
+
     action = (body.action or "").strip().lower()
-    _err = validate_disposition(action, body.carrier_pr, body.target_agent)
+    _err = validate_disposition(
+        action, body.carrier_pr, body.target_agent,
+        allowed_agents=_flow_step_ids or None,
+    )
     if _err:
         raise HTTPException(status_code=400, detail={"code": 400, "message": _err})
 
@@ -3022,8 +3208,26 @@ async def issue_terminal_disposition(issue_id: int, body: IssueTerminalDispositi
                         "如需结束本单请使用 close")})
 
     # validate_disposition 已校验 reassign 的 target_agent，这里不再二次校验。
-    _target_agent = ("coding" if action == "new_carrier"
-                     else (body.target_agent or "").strip().lower())
+    _raw_target = (body.target_agent or "").strip()
+    _target_agent = ("coding" if action == "new_carrier" else _raw_target.lower())
+    _flow_target_step = ""
+    if _flow_steps:
+        if action == "new_carrier":
+            for _n in _flow_steps:
+                _nid = str(_n["id"])
+                if "coding" in _nid.lower() or "dev" in _nid.lower():
+                    _flow_target_step = _nid
+                    break
+            if not _flow_target_step:
+                _flow_target_step = str(_flow_steps[0]["id"])
+            _target_agent = _flow_target_step
+        else:
+            for _n in _flow_steps:
+                _nid = str(_n["id"])
+                if _nid == _raw_target or _nid.lower() == _target_agent:
+                    _flow_target_step = _nid
+                    _target_agent = _nid
+                    break
     _carrier_pr = int(body.carrier_pr) if action == "new_carrier" else 0
     # 先恢复状态再落 meta/派发：恢复未命中（并发改写/状态已收敛）时不得写 stage，
     # 也不得留下「已人工越过」的持久标记后仍去 force 派发。
@@ -3049,14 +3253,23 @@ async def issue_terminal_disposition(issue_id: int, body: IssueTerminalDispositi
                 + "。请基于新载体/人工指定继续推进。"
                 + (f" 处置说明：{_reason}" if _reason else ""))
 
-    _res = await _dispatch_a2a(_target_agent, {
-        "repository": _repository,
-        "account": _account,
-        "issue_number": issue_number,
-        "pr_number": _carrier_pr if action == "new_carrier" else "",
-        "carrier_pr": _carrier_pr,
-        "context": _context,
-    }, user, force=True)
+    if not _flow_target_step or not _scene:
+        raise HTTPException(status_code=400, detail={
+            "code": 400,
+            "message": "当前场景未配置有效的 Flow 执行步骤，无法重新派发"})
+    from src.domains.runtime.pipeline.flow_orchestrator import resume_flow_from_step
+    _res = await asyncio.to_thread(
+        resume_flow_from_step,
+        repo_key,
+        _scene,
+        _flow_target_step,
+        issue_id=f"#{issue_number}",
+        issue_num=str(issue_number),
+        pr_num=str(_carrier_pr) if action == "new_carrier" else "",
+        account=_account,
+        actor=_by,
+        repository=_repository,
+    )
     record_disposition(repo_key, issue_number, action, {
         "by": _by, "carrier_pr": _carrier_pr,
         "target_agent": _target_agent, "reason": _reason,
@@ -4177,7 +4390,7 @@ def my_issues(status: str = Query("", pattern="^(active|processing|awaiting_inpu
         # 传参不报 422，语义上 ?statuses=blocked 在本列表维度恒空——真正的
         # blocked 视图请读 pipeline/detail 的 review_status。
         _allowed = {"active", "processing", "awaiting_input",
-                    "pending_review", "completed", "cancelled", "failed", "timeout_failed",
+                    "pending_review", "completed", "cancelled", "failed", "stopped", "timeout_failed",
                     "blocked"}
         _st_ok = [x for x in _st_list if x in _allowed]
     else:
@@ -4549,7 +4762,7 @@ def list_repo_issues(owner: str, repo: str,
     # （实测恒空 total=0），与契约「statuses 优先」及 PR 伪卡片口径都矛盾。
     statuses_set = set()
     if statuses:
-        _allowed = {"active", "processing", "awaiting_input", "pending_review", "completed", "cancelled", "failed"}
+        _allowed = {"active", "processing", "awaiting_input", "pending_review", "completed", "cancelled", "failed", "stopped"}
         statuses_set = {s.strip() for s in statuses.split(",") if s.strip()} & _allowed
         if not statuses_set:
             # Issue #926：全部为白名单外值时与 status 参数 pattern 校验（400）口径一致，
@@ -5252,6 +5465,27 @@ def get_issue_pipeline(owner: str, repo: str, number: str,
                              task_status=_biz_status)
     except Exception as _obs_e:
         log.warning(f"repo pipeline observability attach failed: {_obs_e}")
+    try:
+        from src.domains.runtime.pipeline.flow_orchestrator import (
+            NOISE_EVENT_TYPES,
+            load_flow_runs_for_issue,
+        )
+        _rk_primary = repo_keys[0] if repo_keys else ""
+        _flow_runs = load_flow_runs_for_issue(_rt_db, db_lock, _rk_primary, f"#{number}", limit=120) if _rk_primary else []
+        pipeline["flow_runs"] = _flow_runs
+        pipeline["flow_run"] = _flow_runs[0] if _flow_runs else None
+        if isinstance(pipeline.get("events"), list):
+            pipeline["events"] = [
+                e for e in pipeline["events"]
+                if str(e.get("event_type") or "").strip().lower() not in NOISE_EVENT_TYPES
+            ]
+        if isinstance(pipeline.get("segments"), list):
+            pipeline["segments"] = [
+                s for s in pipeline["segments"]
+                if str(s.get("event_type") or "").strip().lower() not in NOISE_EVENT_TYPES
+            ]
+    except Exception as _fr_e:
+        log.warning(f"repo pipeline flow_runs attach failed: {_fr_e}")
     return pipeline
 
 # ── Issue #627：已完成需求的生产续接（发布）子单 ──────────────────────────────
@@ -5612,8 +5846,14 @@ def _scene_agent_allowlist(repo_key: str, scene_id: str) -> set:
         cfg = get_pipeline_config(sid, repo_key=repo_key or "")
         if not cfg or cfg.get("fallback"):
             return set()
-        return {str((n or {}).get("id") or "").strip()
-                for n in cfg.get("nodes") or [] if (n or {}).get("id")}
+        _fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+        _allowed = {
+            str(_fn["id"]).strip()
+            for _fn in ((_fg or {}).get("nodes") or [])
+            if isinstance(_fn, dict) and _fn.get("kind") == "agent_step"
+            and _fn.get("enabled") is not False and _fn.get("id")
+        }
+        return _allowed
     except Exception as e:
         log.warning(f"[issue-655] scene agent allowlist resolve failed scene={sid}: {e}")
         return set()

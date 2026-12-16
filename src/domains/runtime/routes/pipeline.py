@@ -1,6 +1,6 @@
 """Pipeline 路由：Issue 工作流聚合展示"""
 import time
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from src.api.deps import require_no_session_token
 from src.api.time_utils import normalize_event_time
 from src.kernel.config import log
@@ -79,9 +79,6 @@ _rt_db = _DomainDbProxy()
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 
-AGENT_ORDER = ["vod", "issue", "coding", "qa", "sre"]
-AGENT_LABELS = ["VOD", "Issue", "Coding", "QA", "SRE"]
-
 # Issue #3444：状态映射收敛单一来源——直接复用 pipeline_status.EVENT_STATUS_MAP，
 # 消除本表缺 skipped/deduped（去重留痕）导致 issues_center status_num 回落 0(pending)
 # 的口径不一致；takeover→running 语义同值保留。
@@ -120,6 +117,102 @@ def _backfill_window_titles(repo_key: str, repo_keys: list, title_map: dict,
         repo_key, repo_keys, title_map, issue_ids, events_by_issue, window_size,
         db=_rt_db)
 
+
+
+@router.get(
+    "/flow-runs",
+    operation_id="pipeline_flow_runs_unified",
+    summary="Unified real-time Flow Runs & node status API",
+    description="Single authoritative endpoint for all UI views (Issues Center board/detail, Pipeline overview, Scene dashboard) to query real-time workflow overall status and per-node step_states.",
+)
+def get_unified_flow_runs(
+    repo_key: str = "",
+    issue_id: str = "",
+    task_id: int = 0,
+    scene_id: str = "",
+    run_id: str = "",
+    limit: int = 200,
+    user: dict = Depends(require_no_session_token),
+):
+    from src.api.deps import check_repo_access
+    from src.kernel.session_manager import db_lock
+    from src.kernel.repo_key import to_repo_key, from_repo_key
+    from src.domains.runtime.pipeline.flow_orchestrator import (
+        flow_status_to_issue_status,
+        load_flow_runs_for_issue,
+        load_flow_runs_for_repo,
+    )
+
+    rk = str(repo_key or "").strip()
+    iid = str(issue_id or "").strip()
+    _task_status = ""
+    _task_stage = ""
+    if task_id and int(task_id) > 0:
+        with db_lock:
+            row = _rt_db.execute(
+                "SELECT repo_key, issue_number, status, stage FROM issue WHERE id=?",
+                (int(task_id),),
+            ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail={"code": 404, "message": "需求不存在"})
+        rk = str(row[0] or "").strip()
+        iid = f"#{row[1]}" if row[1] else ""
+        _task_status = str(row[2] or "").strip()
+        _task_stage = str(row[3] or "").strip()
+
+    if not rk:
+        raise HTTPException(status_code=400, detail={"code": 400, "message": "缺少 repo_key 或 task_id"})
+
+    norm_rk = to_repo_key(rk) or rk
+    check_repo_access(user, norm_rk)
+
+    if iid:
+        flow_runs = load_flow_runs_for_issue(
+            _rt_db, db_lock, norm_rk, iid, limit=max(20, int(limit or 120))
+        )
+        if scene_id:
+            flow_runs = [fr for fr in flow_runs if str(fr.get("scene_id") or "") == str(scene_id)]
+        if run_id:
+            flow_runs = [fr for fr in flow_runs if str(fr.get("run_id") or "") == str(run_id)]
+    else:
+        flow_runs = load_flow_runs_for_repo(
+            _rt_db,
+            db_lock,
+            norm_rk,
+            scene_id=str(scene_id or "").strip(),
+            run_id=str(run_id or "").strip(),
+            limit=max(50, int(limit or 200)),
+        )
+
+    # 实时状态回写校准：若主表 status 漂移，立刻与最新 Flow Run 对齐
+    if task_id and flow_runs and _task_status != "cancelled":
+        _latest_st = flow_status_to_issue_status(str(flow_runs[0].get("status") or ""))
+        if _latest_st and _latest_st != _task_status and not (_task_status == "pending_review" and _latest_st == "completed"):
+            try:
+                with db_lock:
+                    _rt_db.execute(
+                        "UPDATE issue SET status=? WHERE id=? AND status != 'cancelled'",
+                        (_latest_st, int(task_id)),
+                    )
+                    _rt_db.commit()
+                _task_status = _latest_st
+            except Exception:
+                pass
+
+    review_status = "pending_review" if _task_status == "pending_review" or _task_stage == "pending_review" else ""
+    return {
+        "repo": from_repo_key(norm_rk),
+        "repo_key": norm_rk,
+        "flow_runs": flow_runs,
+        "flow_run": flow_runs[0] if flow_runs else None,
+        "active_count": len([fr for fr in flow_runs if fr.get("status") in ("running", "pending", "awaiting_approval")]),
+        "today_count": len(flow_runs),
+        "failed_count": len([fr for fr in flow_runs if fr.get("status") == "failed"]),
+        "scene_id": str(scene_id or "").strip(),
+        "review_status": review_status,
+        "issue_task_status": _task_status,
+        "issue_stage": _task_stage,
+    }
 
 
 def _get_latest_assignee(issue_events: list) -> str:
@@ -310,7 +403,13 @@ def _get_issue_pipeline(repo_key: str, issue_id: str, events: list,
         _pipe_cfg = get_pipeline_config(_scene_id, repo_key=repo_key)
         if pipe_cfg_cache is not None:
             pipe_cfg_cache[_scene_id] = _pipe_cfg
-    _scene_nodes = (_pipe_cfg or {}).get("nodes", []) or [{"id": a, "tag": a} for a in AGENT_ORDER]
+    _fg = (_pipe_cfg or {}).get("flow_graph") if isinstance((_pipe_cfg or {}).get("flow_graph"), dict) else None
+    _fg_nodes = [
+        {"id": str(n.get("id") or ""), "tag": str(n.get("id") or ""), "label": n.get("label") or n.get("name") or n.get("id") or ""}
+        for n in ((_fg or {}).get("nodes") or [])
+        if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("enabled") is not False and n.get("id")
+    ]
+    _scene_nodes = _fg_nodes
 
     _nodes, stage_statuses = compute_node_statuses(
         _scene_nodes, issue_events, _stage, repo_key=repo_key, issue_id=issue_id)
@@ -545,16 +644,6 @@ def _pipeline_event_pred(alias: str):
     return sql, (*skip_types, *skip_statuses)
 
 
-def _agent_rank_case(alias: str) -> str:
-    """阶段先后序号 = `AGENT_ORDER` 位置（与 compute_node_statuses 的节点顺序同源）。
-
-    只用执行段 tag；未知 agent 落 NULL，使「更靠后」比较为假——宁可保留失败，
-    也不凭无法确定的顺序把真实失败清零。
-    """
-    whens = " ".join(f"WHEN '{a}' THEN {i}" for i, a in enumerate(AGENT_ORDER))
-    return f"CASE {alias}.agent_type {whens} ELSE NULL END"
-
-
 def _pipeline_window(repo_keys: list, scene_filter: str, need: int):
     """Issue #1077-P：把「要构建哪几条流水线」下推到 SQL。
 
@@ -626,44 +715,25 @@ def _pipeline_window(repo_keys: list, scene_filter: str, need: int):
 
             (*repo_keys, *_scene_params))
         total = c.fetchone()[0]
-        # ③ 失败集合：存在一条 status='failed' 的参与聚合事件，它既是该阶段的最新
-        # 事件，又没有被「更靠后阶段」节点的「最新」进入事件越过。阶段先后按
-        # AGENT_ORDER 判定，与 compute_node_statuses/passed_failure_indices 同口径：
-        # - 仅凭 seq 全局比较会把「后段失败后回退前置阶段重跑」（qa failed 之后
-        #   coding running）误判为已越过；
-        # - e2 必须同时是该 agent 的最新参与聚合事件，否则后段节点被更晚的
-        #   cancelled/pending 覆盖时，历史 running 会冒充「已进入」而在
-        #   passed_failure_indices 里判成未越过，导致菜单 failed_count 与流水线
-        #   Failed 结论分叉（coding failed / sre running / sre cancelled）。
-        # 审计/元数据、系统留痕、去重留痕都不算推进证据。
-        # 不用窗口函数：ROW_NUMBER 是 MySQL 8.0 才有的，5.7 直接 1064，
-        # 而这整块一旦抛错就退化成「全仓构建」的 fallback（见调用方 except），
-        # 场景页会静默显示所有场景的流水线。NOT EXISTS 语义等价，SQLite/MySQL 5.7 都能跑。
+        # ③ 失败集合（纯 Flow 口径）：存在一条 status='failed' 的参与聚合事件，
+        # 且同一 Issue 上不存在更新的 running/completed/takeover 事件覆盖该失败。
         _pred_e, _pred_e_params = _pipeline_event_pred("e")
         _pred_e2, _pred_e2_params = _pipeline_event_pred("e2")
         _pred_e3, _pred_e3_params = _pipeline_event_pred("e3")
         _pred_e4, _pred_e4_params = _pipeline_event_pred("e4")
-        _rank_e = _agent_rank_case("e")
-        _rank_e2 = _agent_rank_case("e2")
-        # 「新进入」= running/completed/failed/takeover（takeover 映射为 running）。
-        _entered = "'running','completed','failed','takeover'"
+        _advanced = "'running','completed','takeover'"
         c.execute(
             f"SELECT DISTINCT e.issue_id FROM events e {_join} "
             f"WHERE e.repo_key IN ({_ph}){_exclude_clause} AND e.agent_type != ''"
             f"{_scene_clause} AND e.status = 'failed' AND {_pred_e}"
-            # 本条失败仍是该阶段的最新参与聚合事件：同阶段重跑的新事件会覆盖失败，
-            # 被覆盖的旧失败不再代表该阶段状态。
             f" AND NOT EXISTS (SELECT 1 FROM events e3"
             f"                 WHERE e3.repo_key = e.repo_key AND e3.issue_id = e.issue_id"
             f"                   AND e3.agent_type = e.agent_type AND e3.seq > e.seq"
             f"                   AND {_pred_e3})"
-            # 只有更靠后阶段的「最新」进入事件才越过前置失败，且回退前置阶段的重跑不算。
             f" AND NOT EXISTS (SELECT 1 FROM events e2"
             f"                 WHERE e2.repo_key = e.repo_key AND e2.issue_id = e.issue_id"
-            f"                   AND e2.seq > e.seq AND e2.status IN ({_entered})"
-            f"                   AND {_rank_e2} > {_rank_e} AND {_pred_e2}"
-            # e2 必须是该后段 agent 的最新参与聚合事件：被更晚的 cancelled/pending
-            # 覆盖后，历史 running 不再是该节点的当前状态，不能当作越过证据。
+            f"                   AND e2.seq > e.seq AND e2.status IN ({_advanced})"
+            f"                   AND {_pred_e2}"
             f"                   AND NOT EXISTS (SELECT 1 FROM events e4"
             f"                                   WHERE e4.repo_key = e2.repo_key"
             f"                                     AND e4.issue_id = e2.issue_id"
@@ -756,7 +826,8 @@ def get_pipeline(owner: str, repo: str,
                                else "'' AS failed_node")
                 c.execute(
                     "SELECT seq, issue_id, event_type, agent_type, title, summary, status, "
-                    "created_at, actor, duration, repo_key, scene_id, completed_at, " + _failed_col + " "
+                    "created_at, actor, duration, repo_key, scene_id, completed_at, " + _failed_col + ", "
+                    "payload, started_at, result "
                     f"FROM events WHERE {_where} ORDER BY seq ASC", _params)
                 rows = c.fetchall()
             except Exception as e:
@@ -775,11 +846,14 @@ def get_pipeline(owner: str, repo: str,
 
     events = [
         {"seq": r[0], "issue_id": r[1], "event_type": r[2], "agent_type": r[3] or "", "title": r[4],
-         "status": r[6], "created_at": normalize_event_time(r[7]), "actor": r[8] or "", "payload": "",
+         "summary": r[5] or "", "status": r[6], "created_at": normalize_event_time(r[7]),
+         "actor": r[8] or "", "payload": r[14] if len(r) > 14 else "",
          "duration": r[9], "repo_key": r[10] if len(r) > 10 else repo_key,
          "scene_id": r[11] if len(r) > 11 else "",
          "completed_at": normalize_event_time(r[12]) if len(r) > 12 else "",
-         "failed_node": (r[13] or "") if len(r) > 13 else ""}
+         "failed_node": (r[13] or "") if len(r) > 13 else "",
+         "started_at": normalize_event_time(r[15]) if len(r) > 15 else "",
+         "result": (r[16] or "") if len(r) > 16 else ""}
         for r in rows
     ]
 
@@ -952,22 +1026,113 @@ def get_pipeline(owner: str, repo: str,
     if events:
         _actual_repo_key = events[0].get("repo_key", repo_key) or repo_key
 
+    from src.domains.runtime.pipeline.flow_orchestrator import (
+        build_flow_runs_from_events,
+        load_flow_runtime_overlays,
+    )
+    _ev_seqs = [int(e.get("seq") or 0) for e in events if e.get("seq")]
+    _running_seqs, _task_status_map, _task_id_map, _pending_approvals = load_flow_runtime_overlays(
+        db, db_lock, _repo_keys, seqs=_ev_seqs or None
+    )
+    for _e in events:
+        _sq = int(_e.get("seq") or 0)
+        if _sq and not _e.get("task_id") and _sq in _task_id_map:
+            _e["task_id"] = _task_id_map[_sq]
+
+    flow_runs = build_flow_runs_from_events(
+        repo_key,
+        events,
+        running_seqs=_running_seqs,
+        task_status_map=_task_status_map,
+        pending_approvals=_pending_approvals,
+    )
+    if _scene_filter:
+        flow_runs = [fr for fr in flow_runs if str(fr.get("scene_id") or "") == _scene_filter]
+
     from src.kernel.repo_key import from_repo_key
     return {
         "repo": from_repo_key(_actual_repo_key),
         "repo_key": _actual_repo_key,
+        "flow_runs": flow_runs,
         "active": active,
         "history": history,
         "history_total": history_total,
         "history_limit": history_limit,
         "history_offset": _offset,
         "history_has_more": _has_more,
-        "active_count": 1 if active and active["result"] in ("Processing", "Pending") else 0,
-        "today_count": (_issues_total if _pushdown_ok and _issues_total is not None else len(pipelines)),
-        "failed_count": (len(_failed_ids) if _pushdown_ok and _failed_ids is not None
-                         else len([p for p in pipelines if p["result"] == "Failed"])),
+        "active_count": len([fr for fr in flow_runs if fr.get("status") in ("running", "pending", "awaiting_approval")]) if flow_runs else (1 if active and active["result"] in ("Processing", "Pending") else 0),
+        "today_count": len(flow_runs) if flow_runs else (_issues_total if _pushdown_ok and _issues_total is not None else len(pipelines)),
+        "failed_count": len([fr for fr in flow_runs if fr.get("status") == "failed"]) if flow_runs else (len(_failed_ids) if _pushdown_ok and _failed_ids is not None else len([p for p in pipelines if p["result"] == "Failed"])),
         "scene_id": _scene_filter,
         "pipeline_config": pipeline_config,
         "tasks_without_events": tasks_without_events,
         "has_tasks_without_events": len(tasks_without_events) > 0,
     }
+
+
+def _resolve_pipeline_repo_keys(owner: str, repo: str, repo_key_q: str, user: dict) -> tuple[str, list[str]]:
+    from src.kernel.repo_key import to_repo_key, repo_key_candidates
+    from src.api.deps import check_repo_access
+    _owner_repo = f"{owner}/{repo}"
+    _rk_in = str(repo_key_q or "").strip()
+    _rk_bare = _rk_in.split(":", 1)[1] if ":" in _rk_in else ""
+    _rk_scoped = bool(_rk_bare) and _rk_bare.lower() == _owner_repo.lower()
+    repo_key = _rk_in if _rk_scoped else to_repo_key(_owner_repo)
+    check_repo_access(user, repo_key)
+    repo_keys = [repo_key] if _rk_scoped else repo_key_candidates(_owner_repo)
+    return repo_key, repo_keys
+
+
+@router.post(
+    "/{owner}/{repo}/flow-runs/{run_id}/stop",
+    operation_id="pipeline_flow_run_stop",
+    summary="Stop a running workflow",
+    description="Immediately terminate an active workflow run: cancel queued/running agent tasks, kill local subprocesses, mark active events stopped, and prevent downstream fan-out.",
+)
+def stop_pipeline_flow_run(
+    owner: str,
+    repo: str,
+    run_id: str,
+    repo_key_q: str = Query("", alias="repo_key", max_length=256),
+    user: dict = Depends(require_no_session_token),
+):
+    from fastapi import HTTPException
+    from src.kernel.session_manager import db_lock
+    from src.domains.runtime.pipeline.flow_orchestrator import stop_flow_run
+
+    _, _repo_keys = _resolve_pipeline_repo_keys(owner, repo, repo_key_q, user)
+    actor = str((user or {}).get("username") or (user or {}).get("name") or (user or {}).get("id") or "")
+    res = stop_flow_run(_rt_db, db_lock, _repo_keys, run_id, actor=actor)
+    if res is None:
+        raise HTTPException(status_code=404, detail={"code": 404, "message": "工作流记录不存在"})
+    return res
+
+
+@router.delete(
+    "/{owner}/{repo}/flow-runs/{run_id}",
+    operation_id="pipeline_flow_run_delete",
+    summary="Delete a workflow run record",
+    description="Delete a finished (completed, stopped, or failed) workflow run and its associated events/tasks. Running or pending workflows must be stopped first.",
+)
+def delete_pipeline_flow_run(
+    owner: str,
+    repo: str,
+    run_id: str,
+    repo_key_q: str = Query("", alias="repo_key", max_length=256),
+    user: dict = Depends(require_no_session_token),
+):
+    from fastapi import HTTPException
+    from src.kernel.session_manager import db_lock
+    from src.domains.runtime.pipeline.flow_orchestrator import delete_flow_run
+
+    _, _repo_keys = _resolve_pipeline_repo_keys(owner, repo, repo_key_q, user)
+    actor = str((user or {}).get("username") or (user or {}).get("name") or (user or {}).get("id") or "")
+    res = delete_flow_run(_rt_db, db_lock, _repo_keys, run_id, actor=actor)
+    if res is None:
+        raise HTTPException(status_code=404, detail={"code": 404, "message": "工作流记录不存在"})
+    if res.get("ok") is False:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": 409, "message": res.get("message") or "工作流尚未结束，无法删除"},
+        )
+    return res

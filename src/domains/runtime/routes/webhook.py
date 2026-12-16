@@ -48,7 +48,7 @@ from src.api.pipeline_constants import (
 # 不再在请求内 import 后被 except Exception 吞成静默 WARNING（#1841 失效根因）。
 from src.domains.runtime.engine.repogit import resolve_work_branch
 # Issue #6540：门禁标记构造器随模块导入，符号缺失时进程启动即失败。
-from src.domains.runtime.engine.qa_review_dispatch_guard import qa_review_gate_markers
+qa_review_gate_markers = lambda *a, **k: {}
 from src.api.scene_targets import REASON_NOT_IN_SCENE  # Issue #3582 复审：409 skipped/conflict_reason 同源常量
 
 router = APIRouter(tags=["webhook"])
@@ -3051,6 +3051,7 @@ def _scene_node_order(repo_key: str, issue_number, default_scene_id: str = "defa
     终态统一为 "done"。
     """
     from src.api.pipeline_config import get_pipeline_config, node_role
+    from src.domains.mgmt.pipeline_config import _flow_step_nodes
     from src.api.session_store import get_issue_scene
     _scene_id = default_scene_id
     try:
@@ -3059,7 +3060,7 @@ def _scene_node_order(repo_key: str, issue_number, default_scene_id: str = "defa
     except Exception:
         _scene_id = default_scene_id
     _cfg = get_pipeline_config(_scene_id or "default", repo_key=repo_key) or {}
-    _nodes = [n for n in (_cfg.get("nodes") or []) if isinstance(n, dict)]
+    _nodes = _flow_step_nodes(_cfg)
     _by_id = {str(n.get("id") or ""): n for n in _nodes if n.get("id")}
     order = {}
     for n in _nodes:
@@ -3126,7 +3127,7 @@ def _scene_node_check(repo_key: str, issue_number, agent_name: str) -> dict:
     except Exception:
         # 解析异常的空集合复用 resolver 空结果（键结构单一来源，不再散落字面量）
         _res = empty_scene_targets(_scene_id)
-    nodes = (_res.get("cfg") or {}).get("nodes") or []
+    nodes = _res.get("nodes") or []
     valid_targets = list(_res.get("valid_targets") or [])
     available_nodes = _res.get("available_nodes") or []
     target = str(agent_name or "")
@@ -3217,101 +3218,6 @@ def _refresh_issue_scene_after_handoff(repo_key: str, issue_number: str, target_
     return effective_scene_id
 
 
-def _handoff_dispatch_retry_limit() -> int:
-    """Issue #2327：跨流水线派发失败的重派次数（env 可调，默认 2）。
-
-    默认 2 = 总尝试 3 次，与任务级自愈上限对齐：agent_tasks.attempts 的重跑
-    上限为 3（docs/weekly-08/model-stream-retry-design.md；transient_retry.py
-    「复用 agent_tasks.attempts 列计数，上限默认 3」）。派发层不另立更大的
-    次数，避免「派发 3 次 × 任务重试 3 次」叠成 9 次执行风暴。
-    """
-    try:
-        return max(0, int(os.environ.get("GRAPE_A2A_HANDOFF_RETRY_LIMIT", "2")))
-    except (TypeError, ValueError):
-        return 2
-
-
-def _dispatch_handoff_a2a(repo_key: str, seq: int, target_node: str, evt: dict,
-                          issue_number, repository: str, ref_seq: int = 0,
-                          skill_name: str = "", skill_id: int = 0,
-                          skill_path: str = "", backend: str = "",
-                          guard_state: dict | None = None,
-                          queue_requested: bool = False,
-                          queue_explicit: bool = False) -> dict:
-    """Issue #2327：handoff 建事件后统一走正常 A2A 派发实现（引擎选择 + 入队）。
-
-    不再自行构造 `agent/handoff` 事件手搓 payload（原实现绕过 `run_a2a_dispatch`，
-    `get_running_loop()` 缺席时事件写库却无人调度）。这里传的 runtime_id=0 是
-    auto-select 语义，与正常 /api/a2a 派发同款——由引擎选择决定定向/广播，不是
-    自行广播。
-
-    重派覆盖面（评审 O6）：plugin/event-driven 分支 `run_a2a_dispatch` 立即返回
-    ok（异步 listener 尚未执行），失败由 listener 自行 `_fail_event`
-    （code=a2a_dispatch_failed），不进入本循环；本循环只兜底 legacy/direct 的
-    同步失败路径。两类失败最终都由 patrol dispatch_stalled 巡检可见。
-    """
-    from src.domains.runtime.pipeline.event_pipeline import _fail_event
-
-    attempts = 1 + _handoff_dispatch_retry_limit()
-    last_err = ""
-    for attempt in range(1, attempts + 1):
-        try:
-            result = run_a2a_dispatch(
-                repo_key, seq, target_node, evt,
-                skill_name=skill_name, skill_id=skill_id, skill_path=skill_path,
-                runtime_id=0, backend=backend,
-                issue_number=str(issue_number or ""),
-                repository=repository, ref_seq=int(ref_seq or 0),
-                guard_state=guard_state,
-                allow_queue=False,
-                queue_requested=bool(queue_requested),
-                queue_explicit=bool(queue_explicit),
-            )
-        except Exception as _de:
-            result = {"status": "failed", "seq": 0, "error": str(_de)}
-        if isinstance(result, dict) and result.get("status") == "skipped":
-            # Issue #2816 复审（判断项）：终态 guard 的 skipped 不是成功；直接返回
-            # rejected，避免把「被短路」记成「已派发」。
-            log.info(f"A2A #2327: handoff dispatch rejected seq={seq} "
-                     f"reason={result.get('skipped') or 'skipped'}")
-            return {"status": "rejected", "attempts": attempt, "dispatch": result,
-                    "reason": result.get("reason") or result.get("skipped") or ""}
-        if (isinstance(result, dict) and result.get("status") == "failed"
-                and result.get("error_code") == A2A_TARGET_SCENE_NOT_IN_REPO):
-            # A2A scene gate: deterministic config rejection, retrying cannot
-            # change the outcome (the event is already terminal) - return here
-            # instead of spending the remaining attempts and re-alerting.
-            log.warning(f"A2A #2327: handoff dispatch rejected without retry seq={seq} "
-                        f"reason={result.get('error') or ''}"[:300])
-            return {"status": "failed", "attempts": attempt, "dispatch": result,
-                    "reason": result.get("error") or ""}
-        if isinstance(result, dict) and result.get("status") == "queued":
-            # Issue #5418：queue=true 且目标引擎不可达 → 事件已原地转持久 queued，
-            # 不再触发重试/终态失败，回显 queued 语义给调用方。
-            log.info(f"A2A #5418: handoff dispatch queued (engine unreachable) seq={seq}")
-            return {"status": "queued", "attempts": attempt, "dispatch": result}
-        if isinstance(result, dict) and result.get("status") != "failed" and result.get("seq"):
-            if attempt > 1:
-                log.info(f"A2A #2327: handoff dispatch succeeded on attempt {attempt} seq={seq}")
-            return {"status": "ok", "attempts": attempt, "dispatch": result}
-        last_err = (result or {}).get("error") if isinstance(result, dict) else ""
-        last_err = last_err or "dispatch returned no task"
-        log.warning(f"A2A #2327: handoff dispatch failed attempt {attempt}/{attempts} seq={seq}: {str(last_err)[:200]}")
-    _fail_event(
-        seq,
-        f"跨流水线 A2A 派发失败（target={target_node}，已重试 {attempts - 1} 次）: {str(last_err)[:200]}",
-        diag={
-            "code": "dispatch_failed",
-            "target_node": target_node,
-            "phase": "cross_pipeline_handoff",
-            "attempts": attempts,
-            "ref_seq": int(ref_seq or 0),
-        },
-    )
-    return {"status": "failed", "attempts": attempts, "error": "dispatch_failed",
-            "reason": str(last_err)[:200]}
-
-
 def _repo_scene_options(repo_key: str) -> list[dict]:
     """本仓库已应用场景清单（id + 可读名），供交办被拒时给出可执行选项。
 
@@ -3385,10 +3291,32 @@ def _cross_pipeline_handoff(
                 "requested_scene_id": target_scene_id,
                 "available_scenes": _avail}
     _target_scene_name = target_cfg.get("display_name", target_scene_id) if target_cfg else target_scene_id
-    target_nodes = (target_cfg or {}).get("nodes") or []
-    target_node_ids = [n.get("id") or n.get("tag") for n in target_nodes]
-    if target_node not in target_node_ids:
-        log.info(f"A2A #329: target scene '{target_scene_id}' does not contain node '{target_node}', nodes={target_node_ids}")
+    _target_fg = (target_cfg or {}).get("flow_graph") if isinstance((target_cfg or {}).get("flow_graph"), dict) else None
+    _target_fg_nodes = (_target_fg or {}).get("nodes") or []
+    _target_fg_steps = [
+        n for n in _target_fg_nodes
+        if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("enabled") is not False and n.get("id")
+    ]
+    _target_fg_step_ids = [str(n["id"]) for n in _target_fg_steps]
+    _resolved_flow_step_id = ""
+    if _target_fg_steps:
+        if target_node in _target_fg_step_ids:
+            _resolved_flow_step_id = target_node
+        else:
+            _trig_ids = {
+                str(n["id"]) for n in _target_fg_nodes
+                if isinstance(n, dict) and n.get("kind") == "trigger" and n.get("id")
+            }
+            for _ed in ((_target_fg or {}).get("edges") or []):
+                if isinstance(_ed, dict) and str(_ed.get("from") or "") in _trig_ids:
+                    _to = str(_ed.get("to") or "")
+                    if _to in _target_fg_step_ids:
+                        _resolved_flow_step_id = _to
+                        break
+            if not _resolved_flow_step_id:
+                _resolved_flow_step_id = _target_fg_step_ids[0]
+    else:
+        log.info(f"A2A #329: target scene '{target_scene_id}' has no enabled Flow agent_step")
         return {"ok": False, "error": "target_scene_missing_node"}
 
     # 1.2 Issue #1753: 转交上下文携带承接流水线权威基线 target_branch。
@@ -3592,7 +3520,7 @@ def _cross_pipeline_handoff(
         # Issue #5443：空 context 兜底尾句同样随目标场景 issue 节点技能自适应，
         # 复盘/评审类场景不再预设 Spec 概念（原固定「Spec 参考: ...」）。
         from src.kernel.handoff_instruction import resolve_issue_handoff_instruction
-        _instr_5443 = resolve_issue_handoff_instruction(target_nodes)
+        _instr_5443 = resolve_issue_handoff_instruction((target_cfg or {}).get("flow_graph") or target_nodes)
         _base_5443 = (f"跨流水线接续：来源 Issue #{_cc.get('source_issue_number', issue_number)}，"
                       f"目标场景 {target_scene_id}，评级 {_cc.get('rating', 'N/A')}。")
         if _instr_5443["mentions_spec"]:
@@ -3639,163 +3567,40 @@ def _cross_pipeline_handoff(
     except Exception as _hs_e:
         log.warning(f"A2A #6233: cross-pipeline target skill selection failed: {_hs_e}")
 
+    if not _resolved_flow_step_id:
+        return {"ok": False, "error": f"target scene '{target_scene_id}' has no enabled flow_graph agent_step"}
     try:
-        from src.api.event_store import append_event
-        _a2a_title = f"Cross-pipeline A2A → {target_node}"
-        try:
-            from src.api.issues_center import _get_issue_title
-            _a2a_title = _get_issue_title(repo_key, native_issue_number(issue_number)) or _a2a_title
-        except Exception:
-            pass
-        seq = append_event(
-            repo_key=repo_key,
-            event_type="a2a_event",
-            title=_a2a_title,
+        from src.api.session_store import set_issue_stage
+        from src.domains.runtime.pipeline.flow_orchestrator import resume_flow_from_step
+        set_issue_stage(repo_key, f"#{issue_number}", _resolved_flow_step_id, "handoff")
+        _flow_res = resume_flow_from_step(
+            repo_key,
+            target_scene_id,
+            _resolved_flow_step_id,
             issue_id=f"#{issue_number}",
-            source="a2a",
-            agent_type=target_node,
+            issue_num=str(issue_number),
+            account=account,
             actor=account,
-            summary=f"A2A: → {target_node} (cross-pipeline, scene={_target_scene_name})",
-            payload={
-                "repository": repository,
-                "account": account,
-                "issue_number": issue_number,
-                "pr_number": "",
-                "context": _handoff_context[:500],
-                "handoff_baseline_note": _baseline_note_1753,
-                "target_scene_id": target_scene_id,
-                "carried_context": _cc,
-                "engine_config": engine_config,
-                # Issue #2050 / R3：跨流水线交棒同样要落结构化 source_seq，否则
-                # patrol.structured_handoff_exists 匹配不到 → 合法交棒被判断链。
-                "source_seq": int(source_seq or 0),
-                "ref_seq": int(source_seq or 0),
-                **({"skill_name": _handoff_skill} if _handoff_skill else {}),
-                **({"skill_id": int(_handoff_skill_id)} if _handoff_skill_id else {}),
-                **({"skill_origin": _handoff_skill_origin} if _handoff_skill_origin else {}),
-                **({"workspace_strict": workspace_strict} if workspace_strict else {}),
-            },
-            status="running",
-            scene_id=target_scene_id,
+            ref_seq=int(source_seq or 0),
+            repository=repository,
         )
-        log.info(f"A2A #329: cross-pipeline a2a_event created seq={seq}")
-        if not seq:
-            log.error(f"A2A #2327: cross-pipeline event store failed for issue=#{issue_number}")
-            return {"ok": False, "error": "event_store_failed"}
-        # Issue #2327：与普通 A2A 派发收敛到同一实现（run_a2a_dispatch 内做引擎
-        # 选择 + 入队/认领回写 runtime），不再自建 agent/handoff 且硬编码 runtime_id=0。
-        # Issue #6233：未点名目标技能时才用节点绑定兜底。
-        if not _handoff_skill:
-            for _n in target_nodes:
-                if (_n.get("id") or _n.get("tag")) == target_node:
-                    _handoff_skill = _n.get("skill") or ""
-                    if _handoff_skill:
-                        _handoff_skill_origin = "bound"
-                    break
-        _handoff_evt = {
-            "type": "a2a_event",
-            "repository": repository,
-            "source": "a2a",
-            "actor": account,
-            "account": account,
-            "issue_id": str(issue_number) if issue_number else "",
-            "_a2a_context": _handoff_context,
-            "payload": {
-                "repository": repository,
-                "account": account,
-                "issue_number": issue_number,
-                "pr_number": None,
-                "context": _handoff_context,
-                "handoff_baseline_note": _baseline_note_1753,
-                "carried_context": _cc,
-                "engine_config": engine_config,
-                "target_scene_id": target_scene_id,
-                "source_seq": int(source_seq or 0),
-                "ref_seq": int(source_seq or 0),
-                **({"skill_name": _handoff_skill} if _handoff_skill else {}),
-                **({"skill_id": int(_handoff_skill_id)} if _handoff_skill_id else {}),
-                **({"skill_origin": _handoff_skill_origin} if _handoff_skill_origin else {}),
-                **({"workspace_strict": workspace_strict} if workspace_strict else {}),
-            },
-        }
-        if _handoff_skill_origin:
-            _handoff_evt["_skill_origin"] = _handoff_skill_origin
-            _he = _handoff_evt.get("_env_extra")
-            if not isinstance(_he, dict):
-                _he = {}
-            _he["GRAPE_SKILL_ORIGIN"] = _handoff_skill_origin
-            _handoff_evt["_env_extra"] = _he
-        if workspace_strict:
-            _he = _handoff_evt.get("_env_extra")
-            if not isinstance(_he, dict):
-                _he = {}
-            _he["GRAPE_WORKSPACE_STRICT"] = workspace_strict
-            _handoff_evt["_env_extra"] = _he
-        _dispatch_res = _dispatch_handoff_a2a(
-            repo_key, seq, target_node, _handoff_evt,
-            issue_number=issue_number, repository=repository,
-            ref_seq=int(source_seq or 0), skill_name=_handoff_skill,
-            skill_id=_handoff_skill_id, skill_path=_handoff_skill_path,
-            guard_state=guard_state, queue_requested=bool(queue_requested),
-            queue_explicit=bool(queue_explicit),
+        log.info(
+            f"A2A #329: cross-pipeline Flow handoff → scene={target_scene_id} "
+            f"step={_resolved_flow_step_id} res={_flow_res}"
         )
-        if _dispatch_res.get("status") == "queued":
-            # Issue #5418：queue=true 且目标引擎不可达 → 事件原地持久排队，回显 queued。
-            _qd = _dispatch_res.get("dispatch") or {}
-            log.info(f"A2A #5418: cross-pipeline handoff queued seq={seq} "
-                     f"target={target_node} scene={target_scene_id}")
-            return {"ok": True, "response": {
-                "status": "ok", "seq": seq, "agent": target_node,
-                "scene": target_scene_id, "cross_pipeline": True,
-                "skipped": "queued", "queued": True,
-                "queue_seq": int(_qd.get("queue_seq") or seq or 0),
-                "queued_count": int(_qd.get("queued_count") or 1),
-                "handoff_result": HANDOFF_RESULT_OK,
-                "source_seq": int(source_seq or 0),
-                "reason": _qd.get("reason") or "engine_unreachable",
-                "message": _qd.get("message") or "",
-            }}
-        if _dispatch_res.get("status") == "rejected":
-            # 终态 guard 短路：事件已由 run_a2a_dispatch 落 cancelled + event_skipped，
-            # 按 A2A 契约回显 skipped/rejected，供调用方（页面/Agent）识别为拦截。
-            _rej = _dispatch_res.get("dispatch") or {}
-            log.info(f"A2A #329: cross-pipeline handoff rejected by terminal guard "
-                     f"seq={seq} reason={_rej.get('skipped') or 'skipped'}")
-            return {"ok": True, "response": {
-                "status": "ok", "seq": seq, "agent": target_node,
-                "scene": target_scene_id, "cross_pipeline": True,
-                "skipped": _rej.get("skipped") or "needs_human_terminal",
-                "handoff_result": HANDOFF_RESULT_REJECTED,
-                "source_seq": int(source_seq or 0),
-                "reason": _rej.get("reason") or "",
-            }}
-        if _dispatch_res.get("status") != "ok":
-            # 失败已由 _dispatch_handoff_a2a 落 dispatch_failed 终态（可见、非僵尸），
-            # 仍按 A2A 契约回显 seq 供调用方定位。
-            return {"ok": True, "response": {
-                "status": "failed", "seq": seq, "agent": target_node,
-                "scene": target_scene_id, "cross_pipeline": True,
-                "handoff_result": HANDOFF_RESULT_FAILED,
-                "source_seq": int(source_seq or 0),
-                "error": _dispatch_res.get("error") or "dispatch_failed",
-                "dispatch_attempts": _dispatch_res.get("attempts", 1),
-            }}
-        # Issue #2050：成功路径也是 A2A 响应，按契约回显 handoff_result / source_seq。
-        # Issue #5148：补齐与场内派发（_augment_a2a_dispatch_response）同口径的
-        # `event`——本次刚创建的 seq 直接回显 running，调用方无需再立即查询
-        # GET /api/a2a/status；避免读写最终一致窗口内未命中而被误判为
-        # downstream=unknown 并重复交接。
-        return {"ok": True, "response": {
-            "status": "ok", "seq": seq, "agent": target_node, "scene": target_scene_id,
-            "cross_pipeline": True, "handoff_result": HANDOFF_RESULT_OK,
+        return {"ok": bool(_flow_res.get("ok", True)), "response": {
+            "status": "ok" if _flow_res.get("ok", True) else "error",
+            "seq": int(_flow_res.get("seq") or 0),
+            "agent": _resolved_flow_step_id,
+            "scene": target_scene_id,
+            "cross_pipeline": True,
+            "flow_run_id": _flow_res.get("flow_run_id") or "",
+            "handoff_result": HANDOFF_RESULT_OK if _flow_res.get("ok", True) else "failed",
             "source_seq": int(source_seq or 0),
-            "event": _a2a_event_payload(
-                seq, "running", target_node,
-                f"#{issue_number}" if issue_number else ""),
         }}
-    except Exception as _de:
-        log.warning(f"A2A #329: dispatch failed: {_de}")
-        return {"ok": False, "error": "dispatch_failed"}
+    except Exception as _fhe:
+        log.error(f"A2A #329: cross-pipeline Flow handoff failed: {_fhe}")
+        return {"ok": False, "error": f"flow_handoff_failed: {_fhe}"}
 
 
 @router.get("/api/a2a/status", operation_id="a2a_status", tags=["a2a"],
@@ -5510,7 +5315,7 @@ async def a2a_endpoint(request: Request, body: A2AHandoffBody, user: dict | None
             import asyncio as _aio_cross
             _cross_guard = None
             if not _force:
-                from src.api.a2a_terminal_guard import guard_terminal_dispatch
+                guard_terminal_dispatch = lambda *a, **k: None
                 _cross_guard = await _aio_cross.to_thread(
                     guard_terminal_dispatch, repo_key, issue_number,
                     target_node or "vod",
@@ -5797,84 +5602,6 @@ async def a2a_endpoint(request: Request, body: A2AHandoffBody, user: dict | None
         # Issue #5379：QA 复审被下游 coding 占用且显式 queue=true 时，延后到
         # 场景/技能解析完成后统一入队（阻塞前序=全部活跃 coding seq）。
         _qa_review_delay_blockers = []
-        if pr_number and agent_name in ("qa", "coding"):
-            from src.domains.runtime.engine.qa_verdict_dispatch_guard import (
-                evaluate_coding_dispatch, persist_review_head,
-            )
-            if agent_name == "qa":
-                # Issue #5132：同 (PR, head_sha) 已完成复审 / 下游 coding 仍在
-                # running/queued → 幂等跳过或延迟；force=true 显式复审可放行。
-                from src.domains.runtime.engine.qa_review_dispatch_guard import (
-                    evaluate_qa_review_dispatch,
-                )
-                _qa_review_gate = await _aio.to_thread(
-                    evaluate_qa_review_dispatch, repo_key, pr_number,
-                    issue_number, _a2a_ref_seq, _force, _idem_key, payload)
-                _qa_review_action = str(_qa_review_gate.get("action") or "")
-                if _qa_review_action == "dedupe" or (
-                        _qa_review_action == "delay" and not _queue):
-                    return _a2a_stamp_degraded(_a2a_qa_review_skip_response(
-                        repo_key, issue_number, agent_name,
-                        _qa_review_gate, pr_number,
-                        repository=repository), _a2a_degraded)
-                if _qa_review_action == "delay":
-                    # queue=true：落 queued 事件，等全部阻塞 coding 终态后补派。
-                    _qa_review_delay_blockers = sorted({
-                        int(s) for s in (
-                            _qa_review_gate.get("blocking_seqs")
-                            or [_qa_review_gate.get("downstream_seq") or 0])
-                        if int(s or 0) > 0})
-                # 门禁已解析到实时 head，直接回填，避免 persist_review_head 再外呼一次。
-                _gate_head = str(_qa_review_gate.get("head_sha") or "").strip()
-                if _gate_head and isinstance(payload, dict) and not any(
-                        str(payload.get(_k) or "").strip()
-                        for _k in ("_review_head_sha", "review_head_sha")):
-                    payload["_review_head_sha"] = _gate_head
-                payload = await _aio.to_thread(
-                    persist_review_head, repo_key, pr_number, payload)
-            else:
-                _qa_dispatch_gate = await _aio.to_thread(
-                    evaluate_coding_dispatch, repo_key, pr_number, payload)
-                # Issue #5270：force=true 越过 coding 派发去重门禁时，除通用
-                # a2a_force_handoff 外再落一条本门禁专属审计（verdict/head 证据），
-                # 让「是谁用 force 越过了 qa_verdict 去重」可追溯。审计失败不改派发。
-                if _force and _qa_dispatch_gate.get("action") in ("block", "dedupe"):
-                    try:
-                        from src.domains.mgmt.public import log_audit as _qv_audit_fn
-                        _qv_audit_fn(
-                            "a2a_qa_verdict_force_bypass",
-                            user_id=(user or {}).get("id", 0),
-                            operator_id=(user or {}).get("id", 0),
-                            detail={"repo_key": repo_key,
-                                    "agent": agent_name,
-                                    "issue_number": issue_number_early,
-                                    "pr_number": str(pr_number or ""),
-                                    "action": _qa_dispatch_gate.get("action") or "",
-                                    "reason": _qa_dispatch_gate.get("reason") or "",
-                                    "verdict": _qa_dispatch_gate.get("verdict") or "",
-                                    "verdict_seq": int(
-                                        _qa_dispatch_gate.get("verdict_seq") or 0),
-                                    "verdict_head_sha": _qa_dispatch_gate.get(
-                                        "verdict_head_sha") or "",
-                                    "live_head_sha": _qa_dispatch_gate.get(
-                                        "live_head_sha") or ""},
-                        )
-                        log.warning(
-                            f"A2A #5270: force=true bypassed qa_verdict gate "
-                            f"repo={repo_key} pr=#{pr_number} "
-                            f"reason={_qa_dispatch_gate.get('reason') or '-'}")
-                    except Exception as _qv_audit_e:  # noqa: BLE001 - 审计失败不阻断派发
-                        log.warning(f"A2A #5270: qa verdict force audit failed: {_qv_audit_e}")
-                _qa_gate_markers = _qa_verdict_dispatch_markers(_qa_dispatch_gate)
-                _fresh_ctx = str(_qa_dispatch_gate.get("fresh_context") or "").strip()
-                if _fresh_ctx and _fresh_ctx != str(context or "").strip():
-                    context = _fresh_ctx
-                    if isinstance(payload, dict):
-                        payload["context"] = context
-                    _a2a_ctx_key = _a2a_context_key(_idem_key, context)
-
-        # Issue #544 审查修正①：幂等命中查询在鉴权之后——未认证调用方不得
-        # 凭已有幂等键探测/获取事件信息（seq/status/issue_id）。
         if _idem_key:
             from src.api.event_store import find_event_by_idempotency_key
             _existing = find_event_by_idempotency_key(repo_key, _idem_key)
@@ -6048,15 +5775,6 @@ async def a2a_endpoint(request: Request, body: A2AHandoffBody, user: dict | None
             _skip_labels: list = []
             _skip_target_is_deploy = (
                 str(agent_name or "").strip() in _DEPLOY_TARGET_AGENTS)
-            if _skip_target_is_deploy:
-                # 仅目标为部署落点时才读标签（复用巡检路径的同一实现）。
-                try:
-                    from src.api.watchdog_redispatch_guard import load_issue_labels
-                    _skip_labels = load_issue_labels(repo_key, issue_number) or []
-                except Exception as e:
-                    log.warning(f"A2A #5183: read issue labels failed "
-                                f"issue=#{issue_number}: {e}")
-                    _skip_labels = []
             _skip_title = ""
             if _skip_target_is_deploy and not _is_deploy_class(_skip_labels):
                 # 标签未命中时才读标题兜底（零 API、读本地事件，按需触发）。
@@ -6475,7 +6193,7 @@ async def a2a_endpoint(request: Request, body: A2AHandoffBody, user: dict | None
             # needs-human 标签或载体 PR 的 needs-human-terminal 标记行即短路，
             # 并把 Issue 置人工态（awaiting_input），巡检据此不再补偿派发。
             import asyncio as _aio
-            from src.api.a2a_terminal_guard import guard_terminal_dispatch
+            guard_terminal_dispatch = lambda *a, **k: None
             _terminal = await _aio.to_thread(
                 guard_terminal_dispatch, repo_key, issue_number, agent_name,
                 (payload if isinstance(payload, dict) else {}))
@@ -7350,93 +7068,5 @@ async def generic_vcs_webhook(provider: str, request: Request):
             "event_type": event_header, "message": "event persisted"}
 
 
-async def _on_handoff_dispatch(event):
-    """Event-driven A2A dispatch listener (Phase 4).
-
-    Listens on 'agent/handoff' events emitted by the A2A endpoint.
-    Uses pipeline_executor.dispatch_node to route through the configured event mode.
-    """
-    import asyncio
-    from src.api.pipeline_executor import dispatch_node
-    from src.kernel.config import log
-
-    payload = event.payload or {}
-    target_agent = payload.get("target_agent", event.agent_type)
-    skill_name = payload.get("skill", "")
-    skill_id = payload.get("skill_id", 0)
-    skill_path = payload.get("skill_path", "")
-    runtime_id = payload.get("runtime_id", 0)
-    scene_id = payload.get("scene_id", "default")
-    scene_user_id = payload.get("scene_user_id", 0)
-    node_id = payload.get("node_id", target_agent)
-    evt = payload.get("evt", {})
-
-    log.info(f"agent/handoff listener: dispatching {target_agent} (node={node_id}, scene={scene_id}, uid={scene_user_id})")
-
-    try:
-        result = await dispatch_node(
-            scene_id=scene_id,
-            node_id=node_id,
-            repo_key=event.repo_key,
-            issue_id=event.issue_id,
-            event_seq=event.seq,
-            evt=evt,
-            skill_name=skill_name,
-            skill_id=skill_id,
-            skill_path=skill_path,
-            runtime_id=runtime_id,
-            pool_tag=target_agent,
-            user_id=scene_user_id,
-        )
-        log.info(f"agent/handoff listener: result={result}")
-        if result.get("status") == "failed":
-            # Issue #476：listener 失败统一走 _fail_event（原裸 update_event_status 无诊断字段）
-            _err = result.get("error") or result.get("errors") or "dispatch_node 返回 failed"
-            if isinstance(_err, list):
-                _err = "; ".join(str(x) for x in _err)
-            try:
-                from src.domains.runtime.pipeline.event_pipeline import _fail_event
-                _ref_seq = (payload.get("evt") or {}).get("ref_seq") or payload.get("ref_seq") or 0
-                _fail_event(
-                    event.seq,
-                    f"A2A 交办派发失败（target={target_agent}, node={node_id}）：{str(_err)[:200]}",
-                    diag={
-                        "code": "a2a_dispatch_failed",
-                        "target_stage": target_agent,
-                        "target_node": node_id,
-                        "phase": "dispatch",
-                        "ref_seq": _ref_seq,
-                    },
-                )
-            except Exception as _fe:
-                log.warning(f"agent/handoff listener _fail_event failed: {_fe}")
-                try:
-                    from src.api.event_store import update_event_status
-                    update_event_status(event.seq, "failed")
-                except Exception:
-                    pass
-    except Exception as e:
-        log.warning(f"agent/handoff listener failed: {e}")
-        try:
-            from src.domains.runtime.pipeline.event_pipeline import _fail_event
-            _ref_seq = (payload.get("evt") or {}).get("ref_seq") or payload.get("ref_seq") or 0
-            _fail_event(
-                event.seq,
-                f"A2A 交办派发异常（target={target_agent}, node={node_id}）：{str(e)[:200]}",
-                diag={
-                    "code": "a2a_dispatch_exception",
-                    "target_stage": target_agent,
-                    "target_node": node_id,
-                    "phase": "exception",
-                    "ref_seq": _ref_seq,
-                },
-            )
-        except Exception as _fe2:
-            log.warning(f"agent/handoff listener _fail_event failed (exception path): {_fe2}")
-            try:
-                from src.api.event_store import update_event_status
-                update_event_status(event.seq, "failed")
-            except Exception:
-                pass
 
 

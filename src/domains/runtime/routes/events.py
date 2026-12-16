@@ -676,9 +676,8 @@ def get_event_detail(seq: int, user: dict = Depends(get_current_user_or_api_key)
         payload = dict(payload)
         payload["attachments"] = canonical_attachments(payload["attachments"])
 
-    # Issue #4366：处理记录从 append-only 子表读（<=256KB/<=500 条），并与旧列合并
-    from src.domains.runtime.event_store import get_agent_logs
-    agent_logs, _agent_logs_truncated = get_agent_logs(seq)
+    # 统一日志单一事实源：执行日志统一走 /api/task-logs/{task_id}/messages，事件详情不再查询旧 agent_logs
+    agent_logs, _agent_logs_truncated = [], False
 
     result = {
         "seq": row[0],
@@ -1109,6 +1108,28 @@ def get_event_detail(seq: int, user: dict = Depends(get_current_user_or_api_key)
             "blocked": False, "reason_code": "", "requires_reason": True,
         }
 
+    # 附带所属 Flow Run 的全部节点运行状态与结果，供 #event 页面展示每个 Agent 的状况与结论
+    result["flow_run"] = None
+    try:
+        _fr_repo = result.get("repo_key") or ""
+        _fr_issue = str(result.get("issue_id") or "").strip()
+        if _fr_repo and _fr_issue and _fr_issue != "#0":
+            from src.domains.runtime.pipeline.flow_orchestrator import load_flow_runs_for_issue
+            _runs = load_flow_runs_for_issue(db, db_lock, _fr_repo, _fr_issue, limit=120)
+            if _runs:
+                _cur_run_id = str(payload.get("flow_run_id") or "") if isinstance(payload, dict) else ""
+                _matched = None
+                for _fr in _runs:
+                    if _cur_run_id and str(_fr.get("run_id") or "") == _cur_run_id:
+                        _matched = _fr
+                        break
+                    _st_map = _fr.get("step_states") or {}
+                    if any(int((_st or {}).get("seq") or 0) == int(result["seq"]) for _st in _st_map.values()):
+                        _matched = _fr
+                        break
+                result["flow_run"] = _matched or _runs[0]
+    except Exception as _fr_e:  # noqa: BLE001 - 展示增强，不得影响事件详情读取
+        log.debug(f"event detail flow_run assemble skipped seq={seq}: {_fr_e!r}")
     return result
 
 
@@ -1295,14 +1316,6 @@ def terminate_event(seq: int, user: dict = Depends(require_no_session_token)):
                     try:
                         from datetime import datetime, timezone
                         from src.api.event_store import update_event_complete
-                        from src.api.event_archive import finalize_event_archive
-                        from src.domains.mgmt.public import get_task_token as _get_task_token
-                        finalize_event_archive(
-                            _task.get("repo_key", ""), _task["event_seq"], "cancelled",
-                            exit_code=-1,
-                            tokens=[_get_task_token(_task)],
-                            issue_num_hint=_task.get("issue_id") or "",
-                        )
                         update_event_complete(
                             _task["event_seq"], "cancelled", exit_code=-1,
                             completed_at=datetime.now(timezone.utc).isoformat(),
@@ -2190,7 +2203,7 @@ def _redispatch_prompt_from_event(evt: dict, old: dict) -> tuple[str, str]:
     if _soul:
         _rebuilt_evt["_soul"] = _soul
         _rebuilt_evt["_soul_name"] = _soul_name
-    _skill_arg = _skill or ("" if _soul else _agent_type)
+    _skill_arg = _skill or ""
     try:
         from src.kernel.prompt_builder import build_devops_agent_prompt
         _prompt = build_devops_agent_prompt(
@@ -2350,8 +2363,7 @@ def _rebuild_refreshed_prompt(evt: dict, old: dict, skill: str, skill_id: int,
         if soul:
             _evt["_soul"] = soul
             _evt["_soul_name"] = soul_name
-        _skills_arg = ([skill] if skill
-                       else ([] if soul else [old.get("agent_type") or ""]))
+        _skills_arg = [skill] if skill else []
         return build_devops_agent_prompt(
             _evt, [], "", _skills_arg,
             skill_path=skill, runtime_id=int(old.get("runtime_id") or 0),
@@ -2601,6 +2613,55 @@ def _redispatch_event(*, seq: int, local_only: bool = False, user: dict,
         raise
     except Exception as _e4088:
         log.warning(f"[redispatch] comment dispatch guard check failed (allow-through): {_e4088}")
+
+    # 1.2）Flow 节点事件断点续跑：保留已完成上游上下文，直接从当前失败节点按画布最新配置续跑
+    try:
+        _fl_pl = evt.get("payload") or {}
+        if isinstance(_fl_pl, str):
+            try:
+                _fl_pl = _json.loads(_fl_pl)
+            except Exception:
+                _fl_pl = {}
+        _fl_step_id = str((_fl_pl or {}).get("flow_step_id") or "").strip()
+        _fl_scene_id = str((_fl_pl or {}).get("scene_id") or "").strip()
+        if _fl_step_id and _fl_scene_id and _tko_repo_key:
+            from src.domains.runtime.pipeline.flow_orchestrator import resume_flow_from_step
+            _res_fl = resume_flow_from_step(
+                _tko_repo_key,
+                _fl_scene_id,
+                _fl_step_id,
+                issue_id=_tko_issue_raw,
+                issue_num=str((_fl_pl or {}).get("issue_number") or _tko_issue_raw),
+                pr_num=str((_fl_pl or {}).get("pr_number") or ""),
+                title=str((_fl_pl or {}).get("title") or evt.get("title") or ""),
+                actor=str((user or {}).get("username") or evt.get("actor") or ""),
+                ref_seq=seq,
+                repository=_tko_repo_key,
+            )
+            if _res_fl.get("ok"):
+                try:
+                    import time as _t_fl
+                    set_meta_value(f"redispatch:{seq}", str(_t_fl.time()))
+                except Exception:
+                    pass
+                _new_fl_seq = int(_res_fl.get("new_seq") or seq)
+                _mark_event_redispatched(seq, _new_fl_seq, "flow_resume")
+                _disp_tid = ((_res_fl.get("dispatch") or {}).get("task_id") or "")
+                return _redispatch_success(
+                    _disp_tid,
+                    _new_fl_seq,
+                    resumed_from_step=_fl_step_id,
+                    resumed_step_label=_res_fl.get("step_label") or _fl_step_id,
+                )
+            raise HTTPException(
+                status_code=400,
+                detail=str(_res_fl.get("error") or f"Flow 节点 {_fl_step_id} 重派失败"),
+            )
+    except HTTPException:
+        raise
+    except Exception as _fl_err:
+        log.error(f"[redispatch] seq={seq} flow resume failed: {_fl_err}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Flow 重派失败: {_fl_err}")
 
     # 1.5）onboarding 主事件重派 → 任务级自愈（Issue #46 重构后兼容）：
     #     历史 onboarding_exp/onboarding_explore 事件仍可能被 redispatch；onboarding 后端已改为「按模板创建标准任务」，
@@ -3549,6 +3610,8 @@ class KnowledgeBody(BaseModel):
 class A2ARedoBody(BaseModel):
     agent: str = ""
     exclude_event_seq: int = 0
+    step_id: str = ""
+    flow_run_id: str = ""
 
 
 @router.get("/{seq}/a2a-redo/scene", operation_id="events_a2a_redo_scene", summary="A2A redo scene info", description="Returns scene pipeline nodes for a completed event, used by the A2A redo modal: which agents are in-scene (selectable) and the default preselected next agent.")
@@ -3562,119 +3625,106 @@ def a2a_redo_scene(seq: int, user: dict = Depends(require_no_session_token)):
     agents_in_scene: list = []
     next_agent = ""
     upstream_agents: list = []
+    is_flow = False
+    flow_steps: list = []
+    _scene_id = evt.get("scene_id") or "default"
     if issue_id and not issue_id.startswith("pr_"):
-        try:
-            from src.domains.runtime.routes.webhook import _scene_node_check
-            _ck = _scene_node_check(repo_key, issue_id, evt.get("agent_type") or "")
-            agents_in_scene = [n.get("id") for n in (_ck.get("nodes") or []) if n.get("id")]
-            _cur = evt.get("agent_type") or ""
-            for _n in (_ck.get("nodes") or []):
-                if _n.get("id") == _cur and _n.get("next"):
-                    _nx = _n.get("next")
-                    if _nx in ("vod", "issue", "coding", "qa", "sre"):
-                        next_agent = _nx
-                    break
-        except Exception as e:
-            log.warning(f"[a2a-redo] scene check failed: {e}")
-        # 上游提示（2026-10-12）：该 Issue 已 completed 过的 agent 集合——
-        # 补发给它们 = 重跑已完成的阶段（防手误，仅提示不拦截；合法回退仍放行）
+        # 上游提示：该 Issue 已 completed 过的节点集合（不再限制为旧 5 角色）
         try:
             from src.kernel.session_manager import db_lock
             db = _rt_db
             with db_lock:
                 _c = db.cursor()
                 _c.execute(
-                    "SELECT DISTINCT agent_type FROM events WHERE repo_key=? AND issue_id=? AND status='completed' AND agent_type IN ('vod','issue','coding','qa','sre')",
+                    "SELECT DISTINCT agent_type FROM events WHERE repo_key=? AND issue_id=? AND status='completed' AND agent_type IS NOT NULL AND agent_type != ''",
                     (repo_key, f"#{issue_id}"))
                 upstream_agents = [r[0] for r in _c.fetchall()]
         except Exception as e:
             log.warning(f"[a2a-redo] upstream check failed: {e}")
-    return {"scene_id": evt.get("scene_id") or "default", "agents_in_scene": agents_in_scene, "next_agent": next_agent, "upstream_agents": upstream_agents}
+        # 优先读取场景 Flow 画布
+        try:
+            from src.domains.mgmt.public import get_pipeline_config
+            _cfg = get_pipeline_config(_scene_id, repo_key=repo_key) or {}
+            _fg = _cfg.get("flow_graph") if isinstance(_cfg.get("flow_graph"), dict) else None
+            _fg_nodes = [
+                n for n in ((_fg or {}).get("nodes") or [])
+                if isinstance(n, dict) and n.get("kind") == "agent_step"
+                and n.get("enabled") is not False and n.get("id")
+            ]
+            if _fg_nodes:
+                is_flow = True
+                _done_set = set(upstream_agents)
+                agents_in_scene = [str(n["id"]) for n in _fg_nodes]
+                flow_steps = [
+                    {
+                        "id": str(n["id"]),
+                        "label": str(n.get("label") or n.get("name") or n["id"]),
+                        "done": str(n["id"]) in _done_set,
+                    }
+                    for n in _fg_nodes
+                ]
+                _cur = evt.get("agent_type") or ""
+                _step_set = set(agents_in_scene)
+                for _ed in ((_fg or {}).get("edges") or []):
+                    if isinstance(_ed, dict) and str(_ed.get("from") or "") == _cur:
+                        _to = str(_ed.get("to") or "")
+                        if _to in _step_set:
+                            next_agent = _to
+                            break
+        except Exception as e:
+            log.warning(f"[a2a-redo] flow scene check failed: {e}")
+    return {
+        "scene_id": _scene_id,
+        "is_flow": is_flow,
+        "flow_steps": flow_steps,
+        "agents_in_scene": agents_in_scene,
+        "next_agent": next_agent,
+        "upstream_agents": upstream_agents,
+    }
 
 
-@router.post("/{seq}/a2a-redo", operation_id="events_a2a_redo", summary="A2A redo (manual handoff)", description="Manually re-sends a downstream A2A handoff for a completed or cancelled event whose agent did not actually hand off. Does NOT touch the original event/task (unlike redispatch); simply creates a new a2a_event via the standard A2A path.")
+@router.post("/{seq}/a2a-redo", operation_id="events_a2a_redo", summary="A2A redo (manual handoff)", description="Manually re-dispatches a Flow step for a completed, cancelled, failed, or stopped event via resume_flow_from_step.")
 async def a2a_redo_event(seq: int, body: A2ARedoBody, user: dict = Depends(require_no_session_token)):
-    """A2A 重新派发（a2a-redo-button-design.md weekly-06）。
-
-    场景：Agent 实际未 A2A 交办但事件已 completed，用户无补救手段。
-    语义：仅新增一条 a2a_event（复用 POST /api/a2a 的完整链路含场景/去重校验），
-    不回写原事件、不重置 task —— 与 redispatch 完全独立。
-
-    幂等：同 seq+agent 30s 内重复补发拒绝；同 issue+agent 已有未终态 A2A 事件
-    由 /api/a2a 的 duplicate_a2a 检查拦截（透传给前端）。
-    """
+    """Flow 下游节点手动补发（统一走 resume_flow_from_step，不再走旧 5 阶段 A2A 链路）。"""
     _capture_plugin_main_loop()
     import time as _time
-    agent_name = (body.agent or "").strip()
-    if agent_name not in ("vod", "issue", "coding", "qa", "sre"):
-        raise HTTPException(status_code=400, detail={"code": 400, "message": "无效的目标 Agent"})
+    step_id = (body.step_id or body.agent or "").strip()
+    if not step_id:
+        raise HTTPException(status_code=400, detail={"code": 400, "message": "缺少目标 Flow 步骤 ID（step_id）"})
 
     _guard_trace_target(seq)
-    # 1) 事件存在 + （已完成 / 已取消）+ 真实 Issue（PR 订阅伪 Issue 不允许 A2A）
-    # Issue #5248：级联取消后已完成节点需轻量交棒——cancelled 源事件不再一律 409；
-    # 仍保留归属校验与幂等（见步骤 2/3），只补发 a2a_event，不重跑原节点。
     evt = _load_event(seq)
-    if evt.get("status") not in ("completed", "cancelled"):
-        raise HTTPException(status_code=409, detail={"code": 409, "message": "仅已完成或已取消事件可补发 A2A（运行中防双跑，失败请用重新派发）"})
-    issue_id = (evt.get("issue_id") or "").lstrip("#")
-    if not issue_id or issue_id.startswith("pr_"):
-        raise HTTPException(status_code=400, detail={"code": 400, "message": "事件无关联 Issue，无法 A2A 补发"})
-
+    if evt.get("status") not in ("completed", "cancelled", "failed", "stopped"):
+        raise HTTPException(status_code=409, detail={"code": 409, "message": "仅已结束或已中止事件可重新派发下游节点"})
+    repo_key = evt.get("repo_key", "") or ""
     from src.api.deps import check_repo_access
-    check_repo_access(user, evt.get("repo_key", "") or "")
-
-    # 3) 幂等：30s 内同 seq+agent 已补发过则拒绝（同 redispatch:{seq} 模式）
+    check_repo_access(user, repo_key)
     from src.domains.mgmt.public import get_meta_value, set_meta_value
-    _mk = f"a2a-redo:{seq}:{agent_name}"
+    _mk = f"a2a-redo:{seq}:step:{step_id}"
     _last = get_meta_value(_mk) or ""
-    if _last and (_time.time() - float(_last or 0)) < 30:
-        raise HTTPException(status_code=409, detail={"code": 409, "message": "已补发过该 Agent，请 30s 后再试"})
     try:
-        if _last and _time.time() - float(_last) < 30:
-            raise HTTPException(status_code=409, detail={"code": 409, "message": "已补发过该 Agent，请 30s 后再试"})
+        if _last and (_time.time() - float(_last)) < 30:
+            raise HTTPException(status_code=409, detail={"code": 409, "message": "已派发过该 Flow 节点，请 30s 后再试"})
     except ValueError:
         pass
-
-    repo_key = evt.get("repo_key", "") or ""
+    issue_id = (evt.get("issue_id") or "").lstrip("#")
     repository = repo_key.split(":", 1)[1] if ":" in repo_key else repo_key
-    actor = evt.get("actor") or ""
-    if not actor:
-        actor = repository.split("/", 1)[0]
-    _redo_user = dict(user or {})
-    _redo_user["auth_type"] = "jwt"
-    from src.domains.runtime.routes.webhook import a2a_endpoint, A2AHandoffBody
-    _exclude_seq = int(body.exclude_event_seq or 0)
-    if not _exclude_seq:
-        # 缺省自排除源事件自身；显式传入优先。
-        _exclude_seq = int(seq or 0)
-    _a2a_body = A2AHandoffBody(agent=agent_name, payload={
-        "repository": repository,
-        "account": actor,
-        "issue_number": issue_id,
-        "pr_number": "",
-        # Issue #5168：显式携带被补发源事件 seq 与结构化补发标记，由 /api/a2a
-        # 补发分支解析源事件并继承 pr_number/issue_number、回填 source_seq/ref_seq。
-        "source_event_seq": int(seq or 0),
-        "compensated_by": f"manual:{user.get('username', '')}",
-        "exclude_event_seq": _exclude_seq,
-        # D5 评审修正③：手工路径必传 compensated_by=manual+操作用户（不给默认值，防审计底线被稀释）；
-        # 结构化标记见上方 compensated_by，context 文案仅保留人工说明。
-        "context": f"用户手动补发 A2A[compensated_by=manual:{user.get('username', '')}]：原事件 seq={seq}（{evt.get('agent_type') or 'agent'}）已完成但未交办下游，请基于该事件结论继续处理。",
-    })
-    _res = await a2a_endpoint(None, _a2a_body, _redo_user)  # type: ignore[arg-type]  # jwt 分支不读 request
-    if not isinstance(_res, dict):
-        import json as _rjson
-        _raw = getattr(_res, "body", b"") or b""
-        if isinstance(_raw, memoryview):
-            _raw = _raw.tobytes()
-        try:
-            _res = _rjson.loads(bytes(_raw).decode("utf-8"))
-        except Exception:
-            _res = {"status": "error", "message": "A2A 返回解析失败"}
-
-    # 5) 记录幂等时间戳（仅真实入队/拦截都记，防连点）
+    actor = (user or {}).get("username") or evt.get("actor") or (repository.split("/", 1)[0] if "/" in repository else "")
+    from src.domains.runtime.pipeline.flow_orchestrator import resume_flow_from_step
+    _res = resume_flow_from_step(
+        repo_key,
+        evt.get("scene_id") or "",
+        step_id,
+        issue_id=f"#{issue_id}" if issue_id else "",
+        issue_num=issue_id,
+        title=evt.get("title") or "",
+        actor=actor,
+        ref_seq=int(seq or 0),
+        repository=repository,
+        flow_run_id=(body.flow_run_id or "").strip(),
+    )
     set_meta_value(_mk, str(_time.time()))
-    log.info(f"[a2a-redo] seq={seq} → agent={agent_name} by={user.get('username', '')}: {_res}")
+    log.info(f"[a2a-redo] flow seq={seq} → step={step_id} by={user.get('username', '')}: {_res}")
     return _res
 
 
@@ -3892,8 +3942,8 @@ async def _run_conversation(evt: dict, user_message: str, username: str, conv_ta
             row = c.fetchone()
         oc_session_id = row[0] or "" if row else ""
 
-    from src.kernel.prompt_builder import build_conversation_prompt
-    prompt, _inj_ids = build_conversation_prompt(evt, user_message, _list_thread(anchor_seq), agent_type, issue_num)
+    from src.kernel.prompt_builder import build_event_chat_prompt
+    prompt, _inj_ids = build_event_chat_prompt(evt, user_message, _list_thread(anchor_seq), agent_type, issue_num)
 
     from src.kernel.repo_key import from_repo_key
     from src.kernel.repo import Repo
@@ -4093,7 +4143,7 @@ def delete_event_knowledge(seq: int, scope: str, user: dict = Depends(require_no
         os.remove(file_path)
 
     try:
-        from src.kernel.storage import get_storage
+        from src.domains.runtime.storage import get_storage
         storage = get_storage()
         if storage is not None:
             from src.domains.mgmt import public as _mgmt_public_obs
@@ -4387,7 +4437,7 @@ def _execute_conv_task(task_id: str, loop):
         from src.kernel.repo_key import from_repo_key
         from src.api.knowledge import _issue_num_from
         from src.domains.runtime.pipeline.event_pipeline import get_agent_workdir
-        from src.kernel.prompt_builder import build_conversation_prompt
+        from src.kernel.prompt_builder import build_event_chat_prompt
         from src.api.session_store import get_or_create_issue_session
         issue_num = _issue_num_from(issue_id)
         issue_sess_id = ""
@@ -4407,7 +4457,7 @@ def _execute_conv_task(task_id: str, loop):
         ws = get_agent_workdir(repo_key, agent_type, issue_id)
         import os
         os.makedirs(ws, exist_ok=True)
-        prompt, injected_ids = build_conversation_prompt(evt, message, _list_thread(anchor_seq), agent_type, issue_num)
+        prompt, injected_ids = build_event_chat_prompt(evt, message, _list_thread(anchor_seq), agent_type, issue_num)
         from src.kernel.repo_key import from_repo_key
         from src.kernel.repo import Repo
         bot_token = Repo(repo_key).bot_token
@@ -4464,7 +4514,7 @@ def _execute_conv_task(task_id: str, loop):
             _is_401 = is_auth_401_error(_err_lower)
             if _is_401:
                 try:
-                    from src.kernel.token_service import detect_and_mark_expired
+                    from src.kernel.token_resolver import detect_and_mark_expired
                     _conv_error_code = detect_and_mark_expired(repo_key) or ""
                     if _conv_error_code:
                         log.warning(f"Event dialogue: token expired (error_code={_conv_error_code}), repo={repo_key}")

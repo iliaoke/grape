@@ -581,109 +581,6 @@ def _complete_external_node_report(body: TaskSelfCompleteBody, user: dict) -> di
     }
 
 
-_VALID_NEXT_HOPS = ("vod", "issue", "coding", "qa", "sre")
-
-
-def _dispatch_next_hop(task: dict, next_hop: str, *, source: str = "tasks_complete") -> dict:
-    """Issue #5248：自报完成 / 级联取消后「轻量交棒」到指定下游 agent。
-
-    - 只创建并派发一条 a2a_event，**不重置任务状态、不重跑本节点**；
-    - 幂等键复用 ``_create_auto_advance_a2a`` 的 ``auto:{task_key}:{hop}``：与场景
-      自动推进同一维度去重，重复自报/重试不会重复落产物；
-    - 显式 next_hop 允许偏离场景默认 next（补救路径），下游 skill 仍由场景选择。
-    返回 ``{ok, seq, next_hop, reason}``，失败不抛异常（交棒失败不能把自报变成 500）。
-    """
-    hop = str(next_hop or "").strip()
-    if hop not in _VALID_NEXT_HOPS:
-        return {"ok": False, "seq": 0, "next_hop": hop, "reason": "invalid_next_hop"}
-    repo_key = task.get("repo_key") or ""
-    issue_id = task.get("issue_id") or ""
-    if not repo_key or not issue_id:
-        return {"ok": False, "seq": 0, "next_hop": hop, "reason": "missing_task_context"}
-    try:
-        from src.api.session_store import get_issue_scene
-        _scene = get_issue_scene(repo_key, issue_id)
-        scene_id = ((_scene[0] if _scene else "") or "default")
-    except Exception:
-        scene_id = "default"
-    transition = None
-    try:
-        from src.api.pipeline_config import get_pipeline_transition
-        transition = get_pipeline_transition(
-            scene_id, task.get("agent_type") or "", repo_key=repo_key)
-    except Exception as e:  # noqa: BLE001 - 场景解析失败按显式 next_hop 兜底
-        log.warning(f"next_hop: resolve transition failed issue={issue_id}: {e}")
-    if not isinstance(transition, dict):
-        transition = {}
-    # 显式 next_hop 优先：场景 next 不是它时，用最小 transition 保证下游可达。
-    if str(transition.get("next_role") or "") != hop:
-        transition = {
-            "node": transition.get("node") or {"id": task.get("agent_type") or ""},
-            "next_node": {"id": hop},
-            "next_role": hop,
-            "handoff": "a2a",
-            "terminal": False,
-        }
-    dispatch_task = dict(task)
-    try:
-        from src.kernel.repo_key import from_repo_key
-        _repo = from_repo_key(repo_key) or ""
-        if _repo and not dispatch_task.get("account"):
-            dispatch_task["account"] = _repo.split("/", 1)[0]
-    except Exception:
-        pass
-    try:
-        from src.domains.runtime.engine.service import _create_auto_advance_a2a
-        seq = _create_auto_advance_a2a(
-            dispatch_task, hop, scene_id, transition,
-            payload_extra={"lightweight_handoff": True, "handoff_source": source})
-    except Exception as e:  # noqa: BLE001 - 交棒失败只回传，不改自报结果
-        log.warning(f"next_hop: dispatch failed issue={issue_id} hop={hop}: {e}")
-        return {"ok": False, "seq": 0, "next_hop": hop, "reason": f"dispatch_error:{type(e).__name__}"}
-    if seq is None:
-        seq = 0
-    if seq < 0:
-        # append_event 撞幂等键 → 已有同一 task+hop 的 a2a_event，轻量交棒幂等命中，
-        # 不重复落事件/产物（这才是「产物不重复」的保证）。
-        log.info(f"next_hop: idempotent hit issue={issue_id} hop={hop} "
-                 f"existing_seq={abs(int(seq))}")
-        return {"ok": True, "seq": abs(int(seq)), "next_hop": hop, "reason": "",
-                "deduplicated": True}
-    if not seq:
-        return {"ok": False, "seq": 0, "next_hop": hop, "reason": "dispatch_failed"}
-    log.info(f"next_hop: lightweight handoff issue={issue_id} {task.get('agent_type')}"
-             f"→{hop} seq={seq} source={source}")
-    return {"ok": True, "seq": int(seq), "next_hop": hop, "reason": ""}
-
-
-def _handoff_alert(task: dict) -> dict | None:
-    """自报完成时的交接校验（handoff guard）。
-
-    缺交接时返回引导块（三条出口命令 + 引导语）；达标或判定不了返回 None。
-    任何异常都吞掉：交接提示绝不能把一次正常的自报完成变成 500。
-    """
-    try:
-        from src.domains.runtime.handoff_guard import STATUS_MISSING, check_task_handoff
-        from src.kernel.handoff_metrics import observe_check
-
-        rep = check_task_handoff(task)
-        observe_check(rep.get("status"))
-        if rep.get("status") == STATUS_MISSING:
-            log.warning(
-                f"handoff missing: task={task.get('id')} repo={task.get('repo_key')} "
-                f"issue={task.get('issue_id')} node={rep.get('node')} "
-                f"target={rep.get('target_agent')}")
-            return rep
-        return None
-    except Exception as e:  # noqa: BLE001 - 交接提示绝不把自报完成变成 500
-        try:
-            from src.kernel.handoff_metrics import observe_check
-
-            observe_check("error")
-        except Exception as e2:  # noqa: BLE001 - 指标失败不影响自报完成
-            log.debug(f"handoff metric skipped task={task.get('id')}: {e2}")
-        log.warning(f"handoff check skipped task={task.get('id')}: {e}")
-        return None
 
 
 @router.get("/preflight", operation_id="tasks_preflight",
@@ -802,19 +699,6 @@ def _self_complete_task_impl(body: TaskSelfCompleteBody, user: dict):
                 raise
             log.warning(f"tasks complete: cascade resume failed task={task_id}: {_cre}")
         if not _resumed.get("ok"):
-            # Issue #5248：任务被级联取消，但本节点工作其实已完成且显式携带
-            # next_hop → 走「轻量交棒」：只派发下游 a2a_event，不复活/不重跑本节点、
-            # 不重复落产物；否则维持既有幂等（用户主动取消不得被自动复活）。
-            _work_done = bool(
-                _self_reported or body.result_text or body.actions
-                or body.artifacts or body.conclusion or body.issue_summary
-                or str(_gate_task.get("result_text") or "").strip())
-            if str(body.next_hop or "").strip() and _work_done:
-                _hop = _dispatch_next_hop(
-                    _gate_task, body.next_hop, source="tasks_complete_cancelled")
-                return {"ok": True, "task_id": task_id, "status": _status,
-                        "already": True, "recoverable_from_cascade": False,
-                        "lightweight_handoff": _hop}
             return {"ok": True, "task_id": task_id, "status": _status, "already": True,
                     "recoverable_from_cascade": False}
         _status = _resumed.get("status") or "queued"
@@ -839,11 +723,7 @@ def _self_complete_task_impl(body: TaskSelfCompleteBody, user: dict):
         _gate_warnings.append(
             f"artifacts_missing(未拦截): {', '.join(_gate.get('missing'))}")
 
-    # 交接校验（handoff guard）：自报完成时判定「交接三出口」（a2a / pending_review /
-    # awaiting_input）。判定本身只读；缺交接时的引导/告警处理在下方闸门块（写
-    # agent_tasks.errors 计数 + 第二条命中发通知，不改终态、不改 issue、不派发）。
-    _handoff = _handoff_alert(_gate_task)
-    _handoff_kv = {"handoff": _handoff} if _handoff else {}
+    _handoff_kv = {}
 
     # 结构化产出：始终组装为结构化 JSON——结构化字段缺失时用叙述 result_text 回填 conclusion/issue_summary，
     # 保证 event.json archive.seg.output 有结论/动作/产出（issue-219：仅传叙述文本会丢结构化归档，
@@ -897,62 +777,14 @@ def _self_complete_task_impl(body: TaskSelfCompleteBody, user: dict):
         return {"ok": True, "task_id": task_id, "status": _status, "overwritten": True,
                 "artifacts_warnings": _gate_warnings}
 
-    # 交接闸门（A14 兼容口径）：既有字段 `ok`/`self_reported` 语义一律不翻转。
-    # - 版本门内的客户端（≥ finish 闸门门槛）：第一次缺交接**不接受自报**
-    #   （不写 self_reported、任务保持 running），用新增字段 `handoff_required=true`
-    #   表达，让 agent 在同一会话里补动作；
-    # - 老客户端：维持原行为（自报照常落库，handoff 块仅作提示），由流结束那一关兜底；
-    # - 第二次命中（再自报一次或流结束）：给 Issue 归属人发固定告警，然后放行收尾。
-    # 告警标记在**通知成功之后**才落库（通知失败 → 下一次仍可告警）。
-    if _handoff and _handoff.get("status") == "missing" \
-            and _status not in _svc.TASK_TERMINAL_STATUSES:
-        _miss = {"attempt": 0, "should_alert": False, "alerted": False, "notified": False}
-        _gate_on = False
-        try:
-            from src.domains.runtime import handoff_guard as _hg
-            _gate_on = _hg.gate_active(getattr(body, "client_version", ""))
-            _miss.update(_hg.register_missing_handoff(_gate_task) or {})
-            if _miss.get("should_alert"):
-                if _hg.notify_missing_handoff(
-                        _gate_task, dict(_handoff, attempt=_miss.get("attempt") or 0)):
-                    _hg.mark_alerted(_gate_task, _miss.get("attempt") or 0)
-                    _miss["notified"] = True
-                try:
-                    from src.kernel.handoff_metrics import observe_alert
-
-                    observe_alert("sent" if _miss["notified"] else "deferred")
-                except Exception as e:  # noqa: BLE001 - 指标失败不影响自报
-                    log.debug(f"handoff alert metric skipped task={task_id}: {e}")
-        except Exception as _he:  # noqa: BLE001 - 闸门失败绝不把一次自报变成 500
-            log.warning(f"handoff gate failed task={task_id}: {_he}")
-        if _gate_on and not _miss.get("should_alert") and not _miss.get("alerted"):
-            _handoff = dict(_handoff, handoff_required=True,
-                            attempt=_miss.get("attempt") or 0)
-            return {"ok": True, "task_id": task_id, "status": _status,
-                    "self_reported": False, "pending_finalize": True,
-                    "handoff_required": True,
-                    "attempt": _miss.get("attempt") or 0,
-                    "artifacts_warnings": _gate_warnings, "handoff": _handoff}
-        # 已升级（或老客户端放行）：继续走正常完成路径，响应带 handoff 块与 escalated 标记
-        if _miss.get("alerted") or _miss.get("notified"):
-            _handoff = dict(_handoff or {},
-                            escalated=True, notified=bool(_miss.get("notified")))
-        _handoff_kv = {"handoff": _handoff}
-
     # 单信号（C，stream-end-finalize-single-signal-design.md）：
     # 自报 = 记录权威结构化结论（产物而非闸门）；终态由引擎流结束(finalize_by_stream_end)定案。
     # 若流结束已先定案（completed/failed）→ 宽限窗内幂等补挂/受控提升。
     _first = _svc.set_task_signal(task_id, "self_reported", result_text)
     _enriched = _svc.enrich_task_on_late_report(task_id, result_text)
-    # Issue #5248：自报成功即按 next_hop 轻量交棒（只建 a2a_event，不重跑本节点）；
-    # 仅在首次自报/迟报补挂成功时派发，重复自报由 a2a 幂等键兜底不重复落产物。
-    _hop_kv = {}
-    if str(body.next_hop or "").strip() and (_first or _enriched in ("attached", "promoted")):
-        _hop_kv = {"next_hop": _dispatch_next_hop(
-            _gate_task, body.next_hop, source="tasks_complete")}
     if _enriched in ("attached", "promoted"):
         return {"ok": True, "task_id": task_id, "status": "completed", "enriched": _enriched,
-                "artifacts_warnings": _gate_warnings, **_handoff_kv, **_hop_kv}
+                "artifacts_warnings": _gate_warnings, **_handoff_kv}
     _cur = _svc.get_task(task_id) or {}
     _cur_status = _cur.get("status") or "queued"
     # Issue #4412（QA 第二轮）：自报终态清单收敛到 TASK_TERMINAL_STATUSES 单源
@@ -967,7 +799,7 @@ def _self_complete_task_impl(body: TaskSelfCompleteBody, user: dict):
                 "artifacts_warnings": _gate_warnings, **_handoff_kv}
     return {"ok": True, "task_id": task_id, "status": _cur_status, "self_reported": True,
             "pending_finalize": _cur.get("stream_ended") != 1,
-            "artifacts_warnings": _gate_warnings, **_handoff_kv, **_hop_kv}
+            "artifacts_warnings": _gate_warnings, **_handoff_kv}
 
 
 @router.post("/{task_id}/token/renew", operation_id="tasks_token_renew", summary="Renew task session token (Agent runtime)", description="Rotates the task-level tk_ session token and writes the new value back to agent_tasks.env_extra snapshot. Accepts a valid session token, or an expired-but-unrotated session token (possession proves the session) so an execution that outlived its TTL can self-heal; user/API-key callers need repo ownership. Does not change task state or rerun the node.")
