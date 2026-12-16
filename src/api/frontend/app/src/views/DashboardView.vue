@@ -49,81 +49,18 @@
           ⚠️ {{ sceneEngineHealth.error }}
           <a @click="retrySceneEngineHealth">{{ t('retry') }}</a>
         </div>
-        <div class="ap-grid">
-          <template v-for="(node, i) in editNodes" :key="node.id">
-            <div :class="['ap-nd', { off: node.enabled === false }]">
-              <div class="ap-nd-top" :style="{ background: agentColor(node.id) }"></div>
-              <div class="ap-nd-head">
-                <span
-                  class="ap-nd-num"
-                  :style="{ background: agentColor(node.id) + '22', color: agentColor(node.id) }"
-                  >{{ i + 1 }}</span
-                >
-                <span class="ap-nd-name">{{ agentIcon(node.id) }} {{ agentLabel(node.id) }}</span>
-                <span v-if="nodeSoulActive(node)" class="dbv-soul-badge soul-badge-btn"
-                  :title="nodeSoulTitle(node)" @click.stop="openSoulModal(node.id)"
-                  >Soul</span
-                >
-                <span
-                  v-if="canToggle(node.id)"
-                  class="ap-nd-toggle"
-                  :style="{ color: node.enabled === false ? 'var(--g)' : 'var(--r)' }"
-                  @click.stop="toggleAgent(node.id)"
-                  >{{ node.enabled === false ? '✓' : '✕' }}</span
-                >
-              </div>
-              <div v-if="node.enabled !== false" class="ap-nd-desc">{{ agentDesc(node.id) }}</div>
-              <div v-else class="ap-nd-off-lbl">{{ t('not_needed_in_scene') }}</div>
-              <div class="ap-nd-hr"></div>
-              <div class="ap-nd-skillbox">
-                <div class="ap-nd-lbl">{{ t('label_skill') }}</div>
-                <template v-if="node.enabled !== false">
-                  <button
-                    type="button"
-                    class="ap-nd-engbtn dbv-skillbtn"
-                    :class="{ 'is-unset': !(node.skill_display_name || node.skill) && !soulText(node) }"
-                    :title="nodeSoulTitle(node)"
-                    @click.stop="openSkillModal(node.id)"
-                  >
-                    <span class="dbv-skillbtn-t">{{
-                      nodeSkillDisplay(node)
-                    }}</span>
-                  </button>
-                  <span v-if="node.is_user_skill" class="dbv-skill-badge">{{
-                    t('dv2.skill_user_badge', { owner: node.skill_owner || '-' })
-                  }}</span>
-                </template>
-                <span v-else class="ap-nd-none">{{ t('agent_disabled') }}</span>
-              </div>
-              <div class="ap-nd-engbox">
-                <div class="ap-nd-lbl">{{ t('label_engine') }}</div>
-                <template v-if="node.enabled !== false">
-                  <div v-html="engineBadgeHtml(node)"></div>
-                  <!-- Issue #3508：引擎健康双指标（健康分 / 物理可达性 + 可读原因） -->
-                  <div v-html="engineHealthChipHtml(node)"></div>
-                  <button class="ap-nd-engbtn" @click.stop="openEngineModal(node.id)">
-                    {{ t('select_engine') }}
-                  </button>
-                </template>
-                <span v-else class="ap-nd-none">none</span>
-              </div>
-            </div>
-            <span v-if="i < editNodes.length - 1" class="ap-arr">→</span>
-          </template>
-        </div>
-      </div>
-      <!-- PR 订阅 -->
-      <div class="det-card-wrap dbv-prsub">
-        <div style="flex: 1; min-width: 0">
-          <div class="dbv-prsub-t">PR 订阅</div>
-          <div class="dbv-prsub-d">
-            开启后，QA Agent 将自动审查所有目标分支匹配本场景工作分支的 Pull
-            Request，审查结果以评论形式回帖到对应 PR
-          </div>
-        </div>
-        <span class="dbv-switch" :class="{ on: createPrSub }" @click="createPrSub = !createPrSub"
-          ><span class="dbv-knob"></span
-        ></span>
+        <SceneFlowCanvas
+          v-if="editFlowGraph"
+          :model-value="editFlowGraph"
+          :editing="true"
+          :engine-label="flowEngineLabel"
+          :role-color="agentColor"
+          :role-label="agentLabel"
+          @update:model-value="onFlowGraphUpdate"
+          @pick-main-engine="onFlowPickMainEngine"
+          @pick-skill="onFlowPickSkill"
+          @pick-soul="onFlowPickSoul"
+        />
       </div>
       <!-- 高级选项 -->
       <div class="det-card-wrap">
@@ -345,7 +282,7 @@
         <div class="det-card-wrap">
           <div class="dbv-sechead">
             <h2>{{ t('execution_flow') }}</h2>
-            <div style="display: flex; gap: 8px">
+            <div style="display: flex; gap: 8px; align-items: center">
               <template v-if="flowEditing">
                 <button class="ap-btn" @click="saveSceneEdit()">{{ t('save') }}</button>
                 <button class="ap-btn" @click="cancelSceneEdit()">{{ t('cancel') }}</button>
@@ -359,166 +296,18 @@
               </button>
             </div>
           </div>
-          <div class="ap-grid">
-            <template
-              v-for="(node, i) in flowEditing ? editNodes : viewNodes"
-              :key="node.id + '-' + i"
-            >
-              <!-- off 判定用 === false：老场景 nodes 无 enabled 字段（null=启用），!node.enabled 会误判成全灰 -->
-              <div
-                :class="[
-                  'ap-nd',
-                  { off: node.enabled === false, 'scope-bad': !!scopeViolationOf(node) },
-                ]"
-              >
-                <div
-                  class="ap-nd-top"
-                  :style="{ background: agentColor(node.tag || node.id) }"
-                ></div>
-                <div class="ap-nd-head">
-                  <span
-                    class="ap-nd-num"
-                    :style="{
-                      background: agentColor(node.tag || node.id) + '22',
-                      color: agentColor(node.tag || node.id),
-                    }"
-                    >{{ i + 1 }}</span
-                  >
-                  <span class="ap-nd-name"
-                    >{{ agentIcon(node.tag || node.id) }}
-                    {{ agentLabel(node.tag || node.id) }}</span
-                  >
-                  <span v-if="nodeSoulActive(node)" class="dbv-soul-badge"
-                    :class="{ 'soul-badge-btn': flowEditing }" :title="nodeSoulTitle(node)"
-                    @click.stop="flowEditing && openSoulModal(node.id)">Soul</span
-                  >
-                  <span
-                    v-if="flowEditing && canToggle(node.id)"
-                    class="ap-nd-toggle"
-                    :style="{ color: node.enabled === false ? 'var(--g)' : 'var(--r)' }"
-                    @click.stop="toggleAgent(node.id)"
-                    >{{ node.enabled === false ? '✓' : '✕' }}</span
-                  >
-                </div>
-                <div v-if="node.enabled !== false" class="ap-nd-desc">
-                  {{ agentDesc(node.tag || node.id) }}
-                </div>
-                <div v-else class="ap-nd-off-lbl">{{ t('not_needed_in_scene') }}</div>
-                <div v-if="scopeViolationOf(node)" class="ap-nd-violation">
-                  {{ scopeViolationHint(scopeViolationOf(node)) }}
-                </div>
-                <div class="ap-nd-hr"></div>
-                <div class="ap-nd-skillbox">
-                  <div class="ap-nd-lbl">{{ t('label_skill') }}</div>
-                  <!-- enabled=null（老场景未存该字段）视为启用，与 off 判定一致 -->
-                  <template v-if="node.enabled !== false">
-                    <button
-                      v-if="flowEditing"
-                      type="button"
-                      class="ap-nd-engbtn dbv-skillbtn"
-                      :class="{ 'is-unset': !(node.skill_display_name || node.skill) && !soulText(node) }"
-                      :title="nodeSoulTitle(node)"
-                      @click.stop="openSkillModal(node.id)"
-                    >
-                      <span class="dbv-skillbtn-t">{{
-                        nodeSkillDisplay(node)
-                      }}</span>
-                    </button>
-                    <span v-else-if="nodeSkill(node)" class="dbv-skillname">{{
-                      nodeSkill(node)
-                    }}</span>
-                    <span v-else class="ap-nd-none">none</span>
-                    <span v-if="node.is_user_skill" class="dbv-skill-badge">{{
-                      t('dv2.skill_user_badge', { owner: node.skill_owner || '-' })
-                    }}</span>
-                  </template>
-                  <span v-else class="ap-nd-none">{{
-                    flowEditing ? t('agent_disabled') : 'none'
-                  }}</span>
-                </div>
-                <!-- #3355 / #5461：节点插件行——编辑态可配置插件，标签 ✕ 直删 -->
-                <div class="ap-nd-plugbox">
-                  <div class="ap-nd-lbl">{{ t('label_plugins') }}</div>
-                  <template v-if="node.enabled !== false">
-                    <button
-                      v-if="flowEditing"
-                      type="button"
-                      class="ap-nd-engbtn dbv-skillbtn"
-                      :class="{ 'is-unset': !nodePlugins(node).length }"
-                      @click.stop="openPluginModal(node.id)"
-                    >
-                      <span class="dbv-skillbtn-t">{{
-                        nodePlugins(node).length
-                          ? t('dv2.plugin_configure_count', { count: nodePlugins(node).length })
-                          : t('dv2.plugin_configure')
-                      }}</span>
-                    </button>
-                    <div v-if="nodePlugins(node).length" class="ap-nd-plugtags">
-                      <span
-                        v-for="pn in nodePlugins(node)"
-                        :key="pn"
-                        class="ap-nd-plugtag"
-                        :class="{ 'is-pending': (node.plugin_pending || []).includes(pn) }"
-                        :title="pn"
-                        >🧩 {{ pluginLabel(pn) }}
-                        <span
-                          v-if="(node.plugin_pending || []).includes(pn)"
-                          class="ap-nd-plugpending"
-                          >{{ t('dv2.plugin_pending_badge') }}</span
-                        >
-                        <span
-                          v-if="flowEditing"
-                          class="ap-nd-plugdel"
-                          :title="t('dv2.plugin_remove')"
-                          @click.stop="removeNodePlugin(node, pn)"
-                          >✕</span
-                        ></span
-                      >
-                    </div>
-                  </template>
-                  <span v-else class="ap-nd-none">none</span>
-                </div>
-                <div class="ap-nd-engbox">
-                  <div class="ap-nd-lbl">{{ t('label_engine') }}</div>
-                  <template v-if="node.enabled !== false">
-                    <!-- 已选引擎数量/命中徽章（基础功能，保留） -->
-                    <div v-html="engineBadgeHtml(node)"></div>
-                    <!-- 健康分/可达性芯片已按用户要求移除（太丑），健康去「引擎」页看 -->
-                    <button
-                      v-if="flowEditing"
-                      class="ap-nd-engbtn"
-                      @click.stop="openEngineModal(node.id)"
-                    >
-                      {{ t('select_engine') }}
-                    </button>
-                  </template>
-                  <span v-else class="ap-nd-none">none</span>
-                </div>
-              </div>
-              <span v-if="i < (flowEditing ? editNodes : viewNodes).length - 1" class="ap-arr"
-                >→</span
-              >
-            </template>
-            <div
-              v-if="!(flowEditing ? editNodes : viewNodes).length"
-              style="padding: 20px; text-align: center; color: var(--t3)"
-            >
-              无 Agent 节点
-            </div>
-          </div>
-        </div>
-        <!-- PR 订阅 -->
-        <div class="det-card-wrap dbv-prsub">
-          <div style="flex: 1; min-width: 0">
-            <div class="dbv-prsub-t">PR 订阅</div>
-            <div class="dbv-prsub-d">
-              开启后，QA Agent 将自动审查所有目标分支匹配本场景工作分支的 Pull
-              Request，审查结果以评论形式回帖到对应 PR
-            </div>
-          </div>
-          <span class="dbv-switch" :class="{ on: detailPrSub }" @click="togglePrSubscription()"
-            ><span class="dbv-knob"></span
-          ></span>
+          <SceneFlowCanvas
+            v-if="flowEditing ? editFlowGraph : viewFlowGraph"
+            :model-value="flowEditing ? editFlowGraph : viewFlowGraph"
+            :editing="flowEditing"
+            :engine-label="flowEngineLabel"
+              :role-color="agentColor"
+            :role-label="agentLabel"
+            @update:model-value="onFlowGraphUpdate"
+            @pick-main-engine="onFlowPickMainEngine"
+            @pick-skill="onFlowPickSkill"
+              @pick-soul="onFlowPickSoul"
+          />
         </div>
         <!-- 高级选项 -->
         <div class="det-card-wrap">
@@ -718,14 +507,14 @@
               </tr>
               <tr
                 v-for="p in scenePipePage"
-                :key="p.issue_id"
+                :key="p.run_id || p.issue_id"
                 class="dbv-piperow"
                 @click="jumpFromScenePipeline(p)"
               >
                 <td>
                   <b>{{ p.issue_id || '?' }}</b>
                   <span
-                    v-if="p.executing"
+                    v-if="p.status === 'running' || p.executing"
                     class="tg tg-c"
                     style="color: var(--on-accent); background: var(--g-fill)"
                     >⚡</span
@@ -742,25 +531,36 @@
                 </td>
                 <td>{{ pipeDuration(p) }}</td>
                 <td>
-                  <span
-                    v-for="(at, j) in ['vod', 'issue', 'coding', 'qa', 'sre']"
-                    :key="at"
-                    :class="['tg', ['tg-v', 'tg-i', 'tg-c', 'tg-q', 'tg-s'][j]]"
-                    :style="pipeAgentStyle(p, j)"
-                    @click.stop="pipeAgentClick(p, j)"
-                    >{{ at.charAt(0).toUpperCase() }}</span
-                  >
+                  <template v-if="p._flow_steps && p._flow_steps.length">
+                    <span
+                      v-for="st in p._flow_steps"
+                      :key="st.id"
+                      class="tg"
+                      :style="flowStepBadgeStyle(st)"
+                      :title="st.label + ' · ' + flowStepStatusText(st)"
+                      @click.stop="st.seq && app().nav('event', st.seq)"
+                      >{{ st.label }}</span
+                    >
+                  </template>
+                  <span v-else style="font-size: 11px; color: var(--t3)">—</span>
                 </td>
                 <td>
                   <span
                     :style="{
                       fontSize: '11px',
-                      color: p.stage === 'done' ? 'var(--g)' : 'var(--t3)',
+                      color:
+                        p.status === 'completed'
+                          ? 'var(--g)'
+                          : p.status === 'failed'
+                            ? 'var(--r)'
+                            : p.status === 'running' || p.status === 'awaiting_approval'
+                              ? 'var(--a)'
+                              : 'var(--t3)',
                     }"
-                    >{{ stageLabel(p.stage) }}</span
+                    >{{ p.current_step_label || stageLabel(p.stage) }}</span
                   >
                 </td>
-                <td>{{ p.current_owner || '—' }}</td>
+                <td>{{ p.actor || p.current_owner || '—' }}</td>
               </tr>
             </table>
             <div v-if="pipeTotalPages > 1" class="dbv-pipepager">
@@ -785,60 +585,87 @@
       </template>
     </template>
 
-    <!-- ═══ 场景中心主页 ═══ -->
+    <!-- ═══ 场景中心主页：全屏 Flow 大画布 ═══ -->
     <template v-else>
-      <!-- host banner -->
       <div v-if="hostBanner" :class="['dbv-hostbanner', { error: hostBanner.error }]">
         ⚠️ {{ hostBanner.text }}
         <button @click="repairHost()">{{ hostBanner.btn }}</button>
       </div>
-      <!-- Hero -->
-      <div class="ap-hero">
-        <div class="ap-hero-row">
-          <div class="ap-hero-icon">■</div>
-          <div style="flex: 1">
-            <div class="ap-hero-title">
-              {{ dashOwner }}/{{ dashName }}
-              <span class="dbv-rolepill">{{
-                role === 'Maintainer' ? t('hero_maintainer') : t('hero_member')
-              }}</span>
-            </div>
-            <div class="ap-hero-sub">
-              {{ role === 'Maintainer' ? t('hero_maintainer') : t('hero_member') }} ·
-              {{ webhookLabel }}
-            </div>
-          </div>
-          <div class="ap-stats">
-            <div class="ap-stat">
-              <div class="v" style="color: #34c759">{{ metrics.active_agents || 0 }}</div>
-              <div class="l">{{ t('stat_active') }}</div>
-            </div>
-            <div class="ap-stat">
-              <div class="v" style="color: var(--r)">{{ metrics.failed_events || 0 }}</div>
-              <div class="l">{{ t('stat_failed') }}</div>
-            </div>
-            <div class="ap-stat">
-              <div class="v" style="color: #0071e3">{{ metrics.total_issues || 0 }}</div>
-              <div class="l">{{ t('stat_total') }}</div>
-            </div>
-          </div>
+
+      <!-- 极简画布顶栏 -->
+      <div class="dbv-canvas-topbar">
+        <div class="dbv-canvas-top-l">
+          <span class="dbv-canvas-repo">{{ dashOwner }}/{{ dashName }}</span>
+          <select
+            v-if="scenes.length"
+            v-model="homeSelectedSceneId"
+            class="dbv-canvas-sel"
+            @change="onHomeSceneSelectChange()"
+          >
+            <option v-for="s in scenes" :key="s.id" :value="s.id">
+              {{ s.display_name || s.name }}
+            </option>
+          </select>
+          <span v-else class="dbv-canvas-tag">默认 Flow 画布</span>
+          <span class="dbv-canvas-stat">
+            运行中 <b>{{ metrics.active_agents || 0 }}</b> · 任务 <b>{{ metrics.total_issues || 0 }}</b>
+          </span>
         </div>
-      </div>
-      <!-- 场景中心介绍 -->
-      <div class="apple-card dbv-marketcard">
-        <div class="dbv-marketrow">
-          <div style="font-size: 32px; flex-shrink: 0">🏪</div>
-          <div style="flex: 1; min-width: 0">
-            <div class="dbv-market-t">{{ t('market_intro_title') }}</div>
-            <div class="dbv-market-d">{{ t('market_intro_desc') }}</div>
-          </div>
-          <button class="ap-btn" @click="G.app.nav('scene-market')">
-            {{ t('goto_market') }} →
+        <div class="dbv-canvas-top-r">
+          <button
+            v-if="homeActiveScene"
+            type="button"
+            class="ap-btn"
+            @click="G.app.nav('scene-detail-local', homeActiveScene.id)"
+          >
+            高级设置
           </button>
+          <button
+            type="button"
+            class="ap-btn"
+            @click="homeManageOpen = !homeManageOpen"
+          >
+            {{ homeManageOpen ? '收起场景列表' : `场景管理 (${sceneTotal || scenes.length})` }}
+          </button>
+          <button type="button" class="ap-btn" @click="enterCreateMode()">＋ 新建画布</button>
         </div>
       </div>
-      <!-- 场景列表 -->
-      <template v-if="scenes.length">
+
+      <!-- 全屏可编辑 Flow 画布主体 -->
+      <div class="dbv-canvas-full">
+        <SceneFlowCanvas
+          :model-value="homeDraftGraph || defaultHomeFlowGraph"
+          :editing="true"
+          :fullscreen="true"
+          :show-save="true"
+          :saving="homeFlowSaving"
+          :dirty="homeFlowDirty"
+          :engine-label="flowEngineLabel"
+          :role-color="agentColor"
+          :role-label="agentLabel"
+          @update:model-value="onHomeFlowUpdate"
+          @save="saveHomeFlowCanvas"
+          @pick-main-engine="onFlowPickMainEngine"
+          @pick-skill="onFlowPickSkill"
+          @pick-soul="onFlowPickSoul"
+        />
+      </div>
+
+      <!-- 可折叠的场景管理与市场面板（默认收起） -->
+      <template v-if="homeManageOpen">
+        <div class="apple-card dbv-marketcard" style="margin-top: 16px">
+          <div class="dbv-marketrow">
+            <div style="font-size: 32px; flex-shrink: 0">🏪</div>
+            <div style="flex: 1; min-width: 0">
+              <div class="dbv-market-t">{{ t('market_intro_title') }}</div>
+              <div class="dbv-market-d">{{ t('market_intro_desc') }}</div>
+            </div>
+            <button class="ap-btn" @click="G.app.nav('scene-market')">
+              {{ t('goto_market') }} →
+            </button>
+          </div>
+        </div>
+        <template v-if="scenes.length">
         <div class="apple-card dbv-scenecard">
           <div class="cd-h dbv-scenehead">
             <h2>
@@ -858,9 +685,6 @@
                   ✕
                 </button>
               </div>
-              <button class="ap-btn" @click="openSceneRecommendModal()">
-                {{ t('scene_recommend_rules') }}
-              </button>
               <button
                 class="ap-btn"
                 :disabled="!(dashOwner && dashName)"
@@ -903,10 +727,7 @@
                 </div>
               </div>
               <div class="scn-row-chain">
-                <template v-for="(n, i) in sceneChain(s)" :key="i">
-                  <span v-if="i > 0" class="scn-arr">→</span>
-                  <span class="scn-tag" :style="chainTagStyle(n)">{{ chainTagLabel(n) }}</span>
-                </template>
+                <span class="scn-tag">{{ sceneFlowSummary(s) }}</span>
               </div>
               <div class="scn-row-right">
                 <button
@@ -934,7 +755,6 @@
                     />
                   </svg>
                 </button>
-                <span v-if="s.pr_subscription_enabled" class="dbv-pr-badge">已开启 PR 订阅</span>
                 <span class="scn-branch-tag">🌿 {{ s.work_branch || 'main' }}</span>
               </div>
             </div>
@@ -968,18 +788,6 @@
           <button class="ap-btn" @click="clearSceneSearch()">{{ t('scene_search_clear') }}</button>
         </div>
         <template v-else>
-          <div class="apple-card dbv-marketcard">
-            <div class="dbv-marketrow">
-              <div style="font-size: 32px; flex-shrink: 0">🏪</div>
-              <div style="flex: 1; min-width: 0">
-                <div class="dbv-market-t">{{ t('market_intro_title') }}</div>
-                <div class="dbv-market-d">{{ t('market_intro_desc') }}</div>
-              </div>
-              <button class="ap-btn" @click="G.app.nav('scene-market')">
-                {{ t('goto_market') }} →
-              </button>
-            </div>
-          </div>
           <div class="dbv-emptycard">
             <div class="dbv-empty-ic">📋</div>
             <div class="dbv-empty-t">{{ t('no_scene_title') }}</div>
@@ -987,6 +795,7 @@
             <button class="ap-btn" @click="enterCreateMode()">➕ {{ t('no_scene_create') }}</button>
           </div>
         </template>
+      </template>
       </template>
     </template>
 
@@ -1101,97 +910,6 @@
       </div>
     </div>
 
-    <!-- ═══ Issue #5461：插件选择弹窗（对标技能弹窗：分组 + 搜索 + 确定才落草稿） ═══ -->
-    <div v-if="pluginPanel.open" class="rtv-modal-ov" @click.self="closePluginModal()">
-      <div class="dbv-skillmodal">
-        <div class="skm-head">
-          <div class="skm-kicker">{{ t('dv2.plugin_kicker') }}</div>
-          <h3 class="skm-title">{{ t('dv2.plugin_select_title') }}</h3>
-          <div class="skm-sub">
-            <span class="skm-agent">{{ agentLabel(pluginPanel.agentType) }}</span>
-            <span class="skm-dash">—</span>
-            <span class="skm-count">{{ pluginPanel.selected.length }}</span>
-            <span class="skm-unit">{{ t('dv2.plugin_unit') }}</span>
-          </div>
-        </div>
-        <div class="skm-search">
-          <input
-            v-model="pluginPanel.q"
-            class="skm-input"
-            :placeholder="t('dv2.plugin_search_placeholder')"
-          />
-          <span v-if="pluginPanel.q" class="skm-qclear" @click="pluginPanel.q = ''">✕</span>
-        </div>
-        <div class="skm-well">
-          <div class="skm-list">
-            <template v-if="pluginGroups.length">
-              <template v-for="g in pluginGroups" :key="g.key">
-                <div class="skm-group">
-                  <span class="skm-glabel">{{ g.label }}</span>
-                  <i class="skm-gline"></i>
-                  <span class="skm-gcount">{{ String(g.items.length).padStart(2, '0') }}</span>
-                </div>
-                <div v-if="g.key === 'user'" class="skm-risk">
-                  {{ t('dv2.plugin_user_risk') }}
-                </div>
-                <button
-                  v-for="(p, pi) in g.items"
-                  :key="pluginKeyOf(p)"
-                  type="button"
-                  class="skm-row"
-                  :class="{ on: pluginIsSelected(p) }"
-                  @click="togglePluginPick(p)"
-                >
-                  <span class="skm-num">{{ String(pi + 1).padStart(2, '0') }}</span>
-                  <span class="skm-body">
-                    <span class="skm-line1">
-                      <span class="skm-name">{{ p.display_name || p.plugin_name }}</span>
-                      <span
-                        v-if="p.display_name && p.display_name !== p.plugin_name"
-                        class="skm-alias"
-                        >{{ p.plugin_name }}</span
-                      >
-                      <span v-if="p.installed" class="skm-badge">{{
-                        t('dv2.plugin_installed_badge')
-                      }}</span>
-                      <span v-if="p.scope === 'user'" class="skm-badge">{{
-                        t('dv2.plugin_user_badge', { owner: p.owner_id || '-' })
-                      }}</span>
-                    </span>
-                    <span v-if="p.description" class="skm-desc">{{ p.description }}</span>
-                  </span>
-                  <span class="skm-tick"></span>
-                </button>
-              </template>
-            </template>
-            <div v-else class="skm-empty">{{ t('dv2.plugin_no_match') }}</div>
-          </div>
-        </div>
-        <div class="skm-foot">
-          <button type="button" class="skm-ghost" @click="closePluginModal()">
-            {{ t('cancel') }}
-          </button>
-          <button type="button" class="skm-cta" @click="confirmPluginPick()">
-            {{ t('confirm') }}
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 个人插件绑定二次确认（Issue #5461） -->
-    <div v-if="pluginConfirm.open" class="rtv-modal-ov" @click.self="cancelPersonalPlugin()">
-      <div class="dbv-copymodal">
-        <h3>{{ t('dv2.plugin_user_confirm_title') }}</h3>
-        <p class="dbv-copy-hint">
-          {{ t('dv2.plugin_user_confirm_hint', { names: pluginConfirm.names }) }}
-        </p>
-        <div class="dbv-copy-btns">
-          <button class="ap-btn" @click="cancelPersonalPlugin()">{{ t('cancel') }}</button>
-          <button class="ap-btn" @click="confirmPersonalPlugin()">{{ t('confirm') }}</button>
-        </div>
-      </div>
-    </div>
-
     <!-- ═══ 引擎选择弹窗 ═══ -->
     <div v-if="engineModal.open" class="rtv-modal-ov" @click.self="closeEngineModal()">
       <div class="dbv-engmodal">
@@ -1286,20 +1004,6 @@
                       <div class="dbv-prevname">
                         {{ p.engine.alias || p.engine.name }}
                         <span v-if="p.engine.alias" class="dbv-prevalias">({{ p.engine.name }})</span>
-                        <span
-                          v-for="tg in plainTags(p.engine)"
-                          :key="'pt' + tg"
-                          class="dbv-engtag"
-                          :style="{ background: ENG_TAG_COLORS[tg] || '#999' }"
-                          >{{ tg === 'all' ? 'All' : tg.charAt(0).toUpperCase() + tg.slice(1) }}</span
-                        >
-                        <span
-                          v-for="st in p.engine.scene_tags || []"
-                          :key="'ps' + st"
-                          class="dbv-engtag"
-                          :style="{ background: ENG_SCENE_COLORS[st] || '#10b981' }"
-                          >{{ engSceneDisplayName(st) }}</span
-                        >
                         <span
                           class="dbv-engtag"
                           :style="{ background: SCOPE_COLORS_ALL[p.engine.scope] || '#999' }"
@@ -1423,20 +1127,6 @@
                   <div class="dbv-engname">
                     {{ e.alias || engineDisplayName(e) }}
                     <span v-if="e.alias" class="dbv-engalias">({{ engineDisplayName(e) }})</span>
-                    <span
-                      v-for="tg in plainTags(e)"
-                      :key="tg"
-                      class="dbv-engtag"
-                      :style="{ background: ENG_TAG_COLORS[tg] || '#999' }"
-                      >{{ tg === 'all' ? 'All' : tg.charAt(0).toUpperCase() + tg.slice(1) }}</span
-                    >
-                    <span
-                      v-for="st in e.scene_tags || []"
-                      :key="st"
-                      class="dbv-engtag"
-                      :style="{ background: ENG_SCENE_COLORS[st] || '#10b981' }"
-                      >{{ engSceneDisplayName(st) }}</span
-                    >
                     <span
                       class="dbv-engtag"
                       :style="{ background: SCOPE_COLORS_ALL[e.scope] || '#999' }"
@@ -1636,7 +1326,7 @@ import { providerFromRepoKey } from '../lib/repo-provider.js'
 import { stripRepoPrefix as stripRepoPrefixShared } from '../lib/repo-key.js'
 import { reconcileBranchSelection } from '../lib/branchFilter.js'
 import AGSearchSelect from '../components/AGSearchSelect.vue'
-import { pluginsEnabled } from '../lib/features.js'
+import SceneFlowCanvas from '../components/SceneFlowCanvas.vue'
 import {
   linkedRepoDisplayName,
   linkedRepoOptionFor as findLinkedRepoOption,
@@ -1694,14 +1384,6 @@ const tagColors = {
   qa: '#9A85A8',
   sre: '#B89B6A',
 }
-const ENG_TAG_COLORS = {
-  all: '#6366f1',
-  vod: '#ec4899',
-  issue: '#ef4444',
-  coding: '#3b82f6',
-  qa: '#a855f7',
-  sre: '#f59e0b',
-}
 const SCOPE_COLORS_ALL = { global: '#6366f1', user: 'var(--g)', repo: '#f59e0b', local: 'var(--t3)' }
 const SCOPE_LABELS_ALL = { global: () => t('dv2.scope_global'), user: () => t('dv2.scope_user'), repo: () => t('dv2.scope_repo'), local: () => t('dv2.scope_local') }
 const SCOPE_ORDER2 = ['user', 'repo', 'global', 'local']
@@ -1714,7 +1396,6 @@ const ENG_SCENE_COLORS = {
   'api-skill-dev': '#06b6d4',
   'blog-publish': '#ef4444',
 }
-const ALL_AGENTS = ['vod', 'issue', 'coding', 'qa', 'sre']
 
 // ═══ props / 状态 ═══
 const props = defineProps({
@@ -1810,7 +1491,6 @@ const mode = ref('list')
 // 详情
 const detail = ref(null)
 const detailError = ref('')
-const viewNodes = ref([])
 const agents = ref([])
 const agentEngines = ref({})
 // Issue #3508：场景引擎健康（双指标：health_score / reachability + reason），
@@ -1823,8 +1503,328 @@ const scenePipes = ref([])
 const pipePage = ref(0)
 const detailPrSub = ref(false)
 // 编辑/创建共用
-const editNodes = ref([])
 const flowEditing = ref(false)
+const viewFlowGraph = ref(null)
+const editFlowGraph = ref(null)
+const activeFlowNodeTarget = ref(null)
+const homeSelectedSceneId = ref('')
+const homeDraftGraph = ref(null)
+const homeFlowDirty = ref(false)
+const homeFlowSaving = ref(false)
+const homeManageOpen = ref(false)
+
+function buildDefaultMultiLaneFlowGraph() {
+  return {
+    version: 1,
+    mode: 'flow',
+    main_agent: {
+      name: '项目主 Agent',
+      engine_runtime_ids: [],
+      engine_runtime_uids: [],
+      engine_selector: {},
+      shared_skills: [],
+    },
+    nodes: [
+      {
+        id: 'trigger_issue_opened',
+        kind: 'trigger',
+        event_type: 'issue_opened',
+        label: '监听 Issue',
+        x: 36,
+        y: 110,
+      },
+      {
+        id: 'step_issue_coding',
+        kind: 'agent_step',
+        label: '项目主 Agent',
+        custom_prompt: '根据 Issue 需求完成代码实现并确保测试通过',
+        capabilities: ['workspace'],
+        needs_workspace: true,
+        skills: ['vcs-create-branch', 'vcs-create-pr', 'vcs-comment'],
+        enabled: true,
+        skill: '',
+        skill_id: 0,
+        skill_display_name: '',
+        soul: '',
+        soul_name: '',
+        inherit_main_engine: true,
+        engine_runtime_ids: [],
+        engine_runtime_uids: [],
+        engine_selector: {},
+        context_mode: 'structured',
+        x: 320,
+        y: 36,
+      },
+      {
+        id: 'trigger_pr_opened',
+        kind: 'trigger',
+        event_type: 'pull_request_opened',
+        label: '监听 PR',
+        x: 36,
+        y: 430,
+      },
+      {
+        id: 'step_pr_review',
+        kind: 'agent_step',
+        label: 'PR 审查 Agent',
+        custom_prompt: '审查代码改动质量、安全性与边界条件',
+        capabilities: ['workspace'],
+        needs_workspace: true,
+        skills: ['vcs-comment', 'http-post'],
+        enabled: true,
+        skill: '',
+        skill_id: 0,
+        skill_display_name: '',
+        soul: '',
+        soul_name: '',
+        inherit_main_engine: true,
+        engine_runtime_ids: [],
+        engine_runtime_uids: [],
+        engine_selector: {},
+        context_mode: 'structured',
+        x: 320,
+        y: 356,
+      },
+    ],
+    edges: [
+      {
+        id: 'e_issue_to_coding',
+        from: 'trigger_issue_opened',
+        to: 'step_issue_coding',
+        pass_context: ['issue.title', 'issue.body'],
+        label: '上下文',
+      },
+      {
+        id: 'e_pr_to_qa',
+        from: 'trigger_pr_opened',
+        to: 'step_pr_review',
+        pass_context: ['pr.diff', 'repo.metadata'],
+        label: '上下文',
+      },
+    ],
+  }
+}
+
+const defaultHomeFlowGraph = buildDefaultMultiLaneFlowGraph()
+
+const homeActiveScene = computed(() => {
+  const list = scenes.value || []
+  if (!list.length) return null
+  if (homeSelectedSceneId.value) {
+    const hit = list.find((s) => s.id === homeSelectedSceneId.value)
+    if (hit) return hit
+  }
+  return list[0]
+})
+
+const homeFlowGraph = computed(() => {
+  const sc = homeActiveScene.value
+  if (!sc) return buildDefaultMultiLaneFlowGraph()
+  const pipe = sc.pipeline || scenePipelines.value[sc.id] || {}
+  if (pipe.flow_graph && Array.isArray(pipe.flow_graph.nodes) && pipe.flow_graph.nodes.length) {
+    return pipe.flow_graph
+  }
+  return buildDefaultMultiLaneFlowGraph()
+})
+
+function homeDraftStorageKey() {
+  const repo = `${dashOwner.value || ''}/${dashName.value || ''}`
+  const sid = (homeActiveScene.value && homeActiveScene.value.id) || homeSelectedSceneId.value || 'default'
+  return `grape_flow_canvas_draft:${repo}:${sid}`
+}
+
+function saveHomeDraftCache(fg) {
+  try {
+    if (fg) sessionStorage.setItem(homeDraftStorageKey(), JSON.stringify(fg))
+  } catch (_) {}
+}
+
+function loadHomeDraftCache() {
+  try {
+    const raw = sessionStorage.getItem(homeDraftStorageKey())
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    if (parsed && Array.isArray(parsed.nodes)) return parsed
+  } catch (_) {}
+  return null
+}
+
+function clearHomeDraftCache() {
+  try {
+    sessionStorage.removeItem(homeDraftStorageKey())
+  } catch (_) {}
+}
+
+watch(homeFlowDirty, (dirty) => {
+  if (mode.value === 'list') {
+    G.window._dashboardEditing = !!dirty
+  }
+})
+
+function syncHomeDraftFromScene(force) {
+  if (!force && homeFlowDirty.value) return
+  if (homeActiveScene.value && !homeSelectedSceneId.value) {
+    homeSelectedSceneId.value = homeActiveScene.value.id
+  }
+  if (!force) {
+    const cached = loadHomeDraftCache()
+    if (cached) {
+      homeDraftGraph.value = cached
+      homeFlowDirty.value = true
+      G.window._dashboardEditing = true
+      return
+    }
+  }
+  homeDraftGraph.value = JSON.parse(JSON.stringify(homeFlowGraph.value))
+  homeFlowDirty.value = false
+  if (mode.value === 'list') G.window._dashboardEditing = false
+}
+
+function onHomeSceneSelectChange() {
+  homeFlowDirty.value = false
+  G.window._dashboardEditing = false
+  syncHomeDraftFromScene(true)
+}
+
+function onHomeFlowUpdate(nextGraph) {
+  homeDraftGraph.value = nextGraph
+  homeFlowDirty.value = true
+  G.window._dashboardEditing = true
+  saveHomeDraftCache(nextGraph)
+}
+
+function saveHomeFlowCanvas() {
+  if (!homeDraftGraph.value || homeFlowSaving.value) return
+  const repoParam = encodeURIComponent(dashOwner.value + '/' + dashName.value)
+  const sc = homeActiveScene.value
+  homeFlowSaving.value = true
+
+  if (sc && sc.scope !== 'official') {
+    API()
+      .put('/scenes/' + encodeURIComponent(sc.id) + '?repo=' + repoParam, {
+        flow_graph: homeDraftGraph.value,
+      })
+      .then(function () {
+        clearHomeDraftCache()
+        homeFlowDirty.value = false
+        G.window._dashboardEditing = false
+        if (sc.pipeline) {
+          sc.pipeline.flow_graph = JSON.parse(JSON.stringify(homeDraftGraph.value))
+        }
+        if (scenePipelines.value[sc.id]) {
+          scenePipelines.value[sc.id].flow_graph = JSON.parse(JSON.stringify(homeDraftGraph.value))
+        }
+        app().showToast('Flow 画布已保存')
+      })
+      .catch(function (e) {
+        app().showToast(t('save_failed', { msg: (e && e.detail && e.detail.message) || (e && e.message) || '' }))
+      })
+      .finally(function () {
+        homeFlowSaving.value = false
+      })
+    return
+  }
+
+  const sceneName = sc ? `${sc.display_name || sc.name}（自定义）` : '项目 Flow 画布'
+  API()
+    .post('/scenes?repo=' + repoParam, {
+      name: sceneName,
+      description: '项目主 Agent 多流程线 Flow 画布',
+      icon: '🔀',
+      scope: 'repo',
+      nodes: [],
+      flow_graph: homeDraftGraph.value,
+    })
+    .then(function (res) {
+      clearHomeDraftCache()
+      homeFlowDirty.value = false
+      G.window._dashboardEditing = false
+      if (res && res.scene_id) {
+        homeSelectedSceneId.value = res.scene_id
+      }
+      app().showToast('Flow 画布已创建并保存')
+      loadDashboard()
+    })
+    .catch(function (e) {
+      app().showToast(t('save_failed', { msg: (e && e.detail && e.detail.message) || (e && e.message) || '' }))
+    })
+    .finally(function () {
+      homeFlowSaving.value = false
+    })
+}
+
+watch(
+  [homeActiveScene, scenePipelines],
+  () => {
+    if (mode.value === 'list') {
+      syncHomeDraftFromScene(false)
+    }
+  },
+  { immediate: true, deep: true }
+)
+
+function sceneFlowSummary(s) {
+  const pipe = (s && s.pipeline) || scenePipelines.value[s && s.id] || {}
+  const fg = pipe.flow_graph
+  if (fg && Array.isArray(fg.nodes)) {
+    const triggers = fg.nodes.filter((n) => n.kind === 'trigger').length
+    const steps = fg.nodes.filter((n) => n.kind !== 'trigger' && n.enabled !== false).length
+    const edges = Array.isArray(fg.edges) ? fg.edges.length : 0
+    return `主 Agent · ${triggers} 事件 · ${steps} 步骤 · ${edges} 连线`
+  }
+  return '主 Agent · 未配置 Flow'
+}
+
+function flowEngineLabel(target) {
+  if (!target) return ''
+  const uids = target.engine_runtime_uids || []
+  const ids = target.engine_runtime_ids || []
+  const cnt = uids.length || ids.length
+  if (cnt > 0) return `已绑定 ${cnt} 个引擎`
+  if (target.engine_selector && Object.keys(target.engine_selector).length) return '按标签调度'
+  return '自动调度'
+}
+
+function onFlowGraphUpdate(nextGraph) {
+  editFlowGraph.value = nextGraph
+}
+
+function getActiveFlowGraph() {
+  return mode.value === 'list' ? homeDraftGraph.value : editFlowGraph.value
+}
+
+function commitActiveFlowGraph(fg) {
+  if (mode.value === 'list') {
+    homeDraftGraph.value = fg
+    homeFlowDirty.value = true
+    G.window._dashboardEditing = true
+    saveHomeDraftCache(fg)
+  } else {
+    editFlowGraph.value = fg
+  }
+}
+
+function getActiveFlowStep() {
+  const tgt = activeFlowNodeTarget.value
+  const fg = getActiveFlowGraph()
+  if (!tgt || !fg || !Array.isArray(fg.nodes)) return null
+  return fg.nodes.find((n) => n && n.id === tgt.nodeId) || null
+}
+
+function onFlowPickMainEngine() {
+  activeFlowNodeTarget.value = { type: 'main_engine', role: 'coding' }
+  openEngineModal('coding')
+}
+
+function onFlowPickSkill(flowNode) {
+  activeFlowNodeTarget.value = { type: 'skill', nodeId: flowNode.id, role: 'coding' }
+  openSkillModal('coding')
+}
+
+function onFlowPickSoul(flowNode) {
+  activeFlowNodeTarget.value = { type: 'soul', nodeId: flowNode.id, role: 'coding' }
+  openSoulModal('coding')
+}
 // 创建
 const createName = ref('')
 const createDesc = ref('')
@@ -1976,49 +1976,6 @@ function skillIsSelected(s) {
     (skillPanel.nameCounts[s.skill_name] || 0) === 1
   )
 }
-// ═══ Issue #5461：场景节点插件选择弹窗 ═══
-const pluginPanel = reactive({
-  open: false,
-  agentType: '',
-  q: '',
-  plugins: [],
-  selected: [],
-})
-const pluginPickCache = {}
-const pluginConfirm = reactive({ open: false, names: '' })
-function pluginKeyOf(p) {
-  return (p.scope || 'official') + ':' + p.plugin_name
-}
-function pluginKeyName(key) {
-  const sep = (key || '').indexOf(':')
-  return sep >= 0 ? key.slice(sep + 1) : (key || '')
-}
-function pluginIsSelected(p) {
-  return pluginPanel.selected.includes(pluginKeyOf(p))
-}
-const pluginGroups = computed(() => {
-  const q = pluginPanel.q.toLowerCase().trim()
-  const list = q
-    ? pluginPanel.plugins.filter((p) =>
-        [p.plugin_name, p.display_name, p.description].join(' ').toLowerCase().includes(q)
-      )
-    : pluginPanel.plugins.slice()
-  const groups = [
-    { key: 'installed', label: t('dv2.plugin_installed') },
-    { key: 'official', label: t('dv2.plugin_official') },
-    { key: 'repo', label: t('dv2.plugin_repo') },
-    { key: 'user', label: t('dv2.plugin_user') },
-  ]
-  return groups
-    .map(function (g) {
-      return {
-        key: g.key,
-        label: g.label,
-        items: list.filter((p) => (p.scope || 'official') === g.key),
-      }
-    })
-    .filter((g) => g.items.length)
-})
 // 引擎弹窗
 // 两模式弹窗同尺寸几何在 CSS .dbv-engmodal（640×min(90vh,760)），切换只换内容不跳尺寸
 const engineModal = reactive({
@@ -2155,12 +2112,6 @@ function reasonColor(reason) {
     scope: '#8e8e93',
     capability: '#8e8e93',
   }[reason] || '#8e8e93'
-}
-function plainTags(e) {
-  // 展示层过滤派生冒号行（engine:/scope:/scene: 只给匹配底座消费，不进能力徽章）
-  return (e.tags || []).filter(function (tg) {
-    return String(tg || '').indexOf(':') < 0
-  })
 }
 function missReasonDetail(p) {
   const e = p.engine || {}
@@ -2604,20 +2555,8 @@ function resolveOwnerName(data) {
 function agentColor(tag) {
   return (AGENT_META[tag] || {}).color || tagColors[tag] || 'var(--a-text)'
 }
-function agentIcon(tag) {
-  return (AGENT_META[tag] || {}).icon || '◈'
-}
 function agentLabel(tag) {
   return (AGENT_META[tag] || {}).label || tag
-}
-function agentDesc(tag) {
-  return t('desc_' + tag)
-}
-function canToggle(tag) {
-  // 2026-11-27：全放开——场景编辑/新建场景里所有角色（含 VOD、Issue）都可取消。
-  // 原实现把这两个角色钉死为必选，用户无法按需去掉；后端无必选校验，放开即可。
-  void tag
-  return true
 }
 function sceneIcon(s) {
   return SCENE_ICONS[s.id] || SCENE_ICONS[s.name] || s.icon || (s.scope === 'official' ? '⚙' : '📦')
@@ -2628,7 +2567,7 @@ const detailIcon = computed(() => {
 })
 // Issue #4041：场景卡「个人技能·所有者」徽标（只要场景含 user 档节点即提示）
 const detailUserSkillBadge = computed(() => {
-  const nodes = (detail.value && detail.value.nodes) || []
+  const nodes = detail.value ? sceneChain(detail.value) : []
   const owners = []
   nodes.forEach(function (n) {
     if (n && n.is_user_skill) {
@@ -2641,7 +2580,7 @@ const detailUserSkillBadge = computed(() => {
 })
 // Issue #5999：场景详情卡「自定义 Soul」徽标
 const detailSoulBadge = computed(() => {
-  const nodes = (detail.value && detail.value.nodes) || []
+  const nodes = detail.value ? sceneChain(detail.value) : []
   return nodes.some(function (n) {
     return n && !String(n.skill || '').trim() && String(n.soul || '').trim()
   })
@@ -2730,9 +2669,15 @@ function goCredentials() {
 
 function detectConfigItemsLocal() {
   if (cfgDetecting.value) return
-  var nodes = flowEditing.value ? editNodes.value : viewNodes.value
-  var ids = (nodes || [])
-    .map(function (n) { return { id: n.id, skill_id: n.skill_id || 0, skill: n.skill || '' } })
+  var activeFg = flowEditing.value ? editFlowGraph.value : viewFlowGraph.value
+  var nodes = ((activeFg && activeFg.nodes) || []).filter(function (n) {
+    return n && n.kind === 'agent_step' && n.enabled !== false
+  })
+  var ids = nodes
+    .map(function (n) {
+      var fc = n.config || {}
+      return { id: n.id, skill_id: fc.skill_id || n.skill_id || 0, skill: fc.skill || n.skill || '' }
+    })
     .filter(function (n) { return n.skill_id })
   if (!ids.length) {
     G.app.showToast(t('ai_detect_none'))
@@ -2952,101 +2897,6 @@ function engSceneDisplayName(name) {
   return name
 }
 
-// ═══ 引擎三态徽章（Issue #249 等价：如实呈现绑定状态） ═══
-function engineBadgeState(engineIds, agentType) {
-  const ids = engineIds || []
-  if (!ids.length) return { total: 0, offline: 0 }
-  const ae = agentEngines.value || {}
-  if (!ae[agentType] || !ae[agentType].length) {
-    // Issue #3396：SRE 特例已删——引擎行缺失与其它角色同口径（不额外判全离线）
-    return { total: ids.length, offline: 0 }
-  }
-  const availMap = {}
-  const availUidMap = {}
-  ae[agentType].forEach((e) => {
-    if (e.status === 'online' || e.status === 'recently_lost') {
-      availMap[e.id] = true
-      // Issue #1208：uid 形态节点传 uid 字符串进来也要按 engine_uid 匹配（否则 uid 恒判离线）
-      if (e.engine_uid) availUidMap[String(e.engine_uid).toLowerCase()] = true
-    }
-  })
-  const offline = ids.filter(
-    (id) => !(availMap[id] || (typeof id === 'string' && availUidMap[String(id).toLowerCase()]))
-  ).length
-  return { total: ids.length, offline }
-}
-function engineBadgeHtml(node) {
-  // ── Issue #1208：selector 标签模式徽章（空的 tags 数组=广播，不落回实例徽章）──
-  const selTags = ((node && node.engine_selector) || {}).tags || []
-  const selModeSaved = !!(node && node.engine_selector && Array.isArray(node.engine_selector.tags))
-  const hasInstances =
-    (((node && node.engine_runtime_uids) || []).length + ((node && node.engine_runtime_ids) || []).length) > 0
-  if (selTags.length || (selModeSaved && !hasInstances)) {
-    const agentType = node.tag || node.id
-    const ae = agentEngines.value || {}
-    // 兼容 map（按角色索引）与数组两种形态（dashboard agent_engines 是 map）
-    const engs = Array.isArray(ae) ? ae : ae[agentType] || []
-    let hit = 0
-    let off = 0
-    let miss = 0
-    if (engs.length) {
-      engSelectorPreview(engs, selTags, agentType).forEach(function (p) {
-        if (p.hit) hit += 1
-        else if (p.reason === 'offline' || p.reason === 'stale') off += 1
-        else miss += 1
-      })
-    }
-    // 后端同源（2026-11-12 用户裁定）：进页面从 /scenes/engine-selector-preview 权威加载，
-    // 本地近似仅首帧兜底（role/capability 真值本地不可知）
-    const key = agentType + '|' + selTags.slice().sort().join(',') + '|' + selHitRepo.value
-    // 空 selector = 广播：后端 preview 对空 selector 返回空集合（语义上「不做约束」，
-    // 由前端全命中处理）。拿它覆盖本地全量近似，会把徽章清成「广播 · 0 个引擎 · 0 在线」，
-    // 与弹窗里看到的引擎数矛盾——广播只认本地全量近似，不读也不写后端缓存。
-    const cached = selTags.length ? selHitCache[key] : null
-    if (cached) {
-      hit = cached.hit
-      off = cached.off
-      miss = cached.miss || miss
-    } else if (selTags.length) {
-      fetchSelHit(key, agentType, selTags.slice().sort())
-    }
-    const total = hit + off
-    const txt = !selTags.length
-      ? t('dv2.sum_broadcast', { total: total, hit: hit }) + (off ? t('dv2.sum_offline', { off: off }) : '')
-      : total
-        ? t('dv2.sum_tag_hit', { total: total, hit: hit }) + (off ? t('dv2.sum_offline', { off: off }) : '')
-        : t('dv2.sum_zero')
-    const labels = selTags.map(engSelectorTagLabel)
-    const tip =
-      (selTags.length ? '' : t('dv2.sum_broadcast_note')) +
-      t('dv2.sum_hit_take', { hit: hit }) + (off ? t('dv2.sum_hit_off', { off: off }) : '') +
-      (miss ? t('dv2.sum_hit_miss', { miss: miss }) : '') +
-      (labels.length ? t('dv2.sum_labels') + labels.join('、') : '')
-    // 2026-11-18 暗色修正：徽章配色改由 CSS 状态类承载（原先内联浅色背景在暗色下过亮）。
-    // hit=命中(绿) / off=仅离线(琥珀) / zero=零命中(灰)；浅色与暗色各一套，见样式区。
-    const state = hit ? 'hit' : off ? 'off' : 'zero'
-    return `<span class="dbv-engbadge ${state}" data-selkey="${esc(key)}" title="${esc(tip)}">${esc(txt)}</span>`
-  }
-  const tag = node.tag || node.id
-  // Issue #1208：uid 形态优先（D11 uid 输出后徽章按 uid 匹配），旧数据/uid 缺失回退 ids
-  const uids = node.engine_runtime_uids || []
-  const ids = uids.length ? uids : node.engine_runtime_ids || []
-  const st = engineBadgeState(ids, tag)
-  if (!st.total) {
-    // Issue #3396：SRE 空绑定与其它角色同口径（广播模式），灰色"不支持广播"徽章已删
-    return `<span class="dbv-engbadge green">${esc(t('dv2.broadcast_fb'))}</span>`
-  }
-  if (st.offline > 0) {
-    const label =
-      st.offline < st.total
-        ? t('engine_offline_partial', { total: st.total, offline: st.offline }) ||
-          `${st.total} 台引擎 · ${st.offline} 离线`
-        : t('engine_offline_all')
-    return `<span class="dbv-engbadge red">${esc(label)}</span>`
-  }
-  return `<span class="dbv-engbadge blue">${esc(t('engine_count', { count: st.total }))}</span>`
-}
-
 // ═══ Issue #3508：引擎健康双指标（健康分 + 物理可达性）═══
 // 徽章只区分在线/离线；这里按 engine-status 的结构化条目
 // （{id, name, health_score, reachability, reason}）逐台展示双指标与可读原因。
@@ -3101,15 +2951,6 @@ function loadSceneEngineHealth(sceneId) {
 function retrySceneEngineHealth() {
   const sid = detail.value ? detail.value.id : ''
   if (sid) loadSceneEngineHealth(sid)
-}
-function engineHealthEntriesFor(node) {
-  // Issue #955/#3508：与后端 node_agent_role 同口径——id 优先、tag 兜底
-  const tag = node.id || node.tag
-  const d = sceneEngineHealth.value.data
-  if (!d || !d.engines) return []
-  return d.engines.filter(function (e) {
-    return e.node === tag
-  })
 }
 // Issue #3508：原因码集合（后端 health_reason 结构化字段，不按中文文案反推）
 const REASON_CODES = ['low_score', 'consecutive_failures', 'heartbeat_lost']
@@ -3222,25 +3063,6 @@ function candidateEngineHealth(e) {
     dispatch_block_detail: (mh && mh.dispatch_block_detail) || {},
   }
 }
-function engineHealthChipHtml(node) {
-  const entries = engineHealthEntriesFor(node)
-  if (!entries.length) return ''
-  const chips = entries.map(function (e) {
-    const c = classifyEngineHealth(e)
-    const label = c.unreachable
-      ? t('engine_unreachable')
-      : c.blocked
-        ? dispatchBlockLabel(e)
-        : c.lowScore
-          ? t('engine_low_score') + (e.health_score != null ? ' ' + t('engine_score', { score: e.health_score }) : '')
-          : t('engine_ok') + (e.health_score != null ? ' ' + t('engine_score', { score: e.health_score }) : '')
-    const _rt = engineReasonText(e)
-    const _bd = c.blocked ? dispatchBlockDetailText(e) : ''
-    const tip = esc((e.name || '') + (_rt ? ': ' + _rt : '') + (_bd ? ' · ' + _bd : ''))
-    return `<span class="dbv-engbadge ${c.cls}" title="${tip}">${esc(e.name || '')} · ${esc(label)}</span>`
-  })
-  return `<div class="dbv-enghealth">${chips.join(' ')}</div>`
-}
 function engineModalHealthChip(e) {
   // 已绑定引擎优先用 engine-status 结构化数据；换绑候选回退 machine-health + 在线状态
   const h = engineHealthMap.value[e.id] || candidateEngineHealth(e)
@@ -3261,7 +3083,19 @@ function engineModalHealthChip(e) {
 // ═══ 场景链（卡片上的技能链展示） ═══
 function sceneChain(s) {
   const pipeline = scenePipelines.value[s.id] || {}
-  return pipeline.nodes || []
+  const fgNodes = pipeline.flow_graph && Array.isArray(pipeline.flow_graph.nodes)
+    ? pipeline.flow_graph.nodes.filter((n) => n && n.kind === 'agent_step' && n.enabled !== false)
+    : []
+  return fgNodes.map((n) => {
+    const cfg = n.config || {}
+    return {
+      ...n,
+      skill: n.skill || cfg.skill || '',
+      soul: n.soul || cfg.soul || '',
+      is_user_skill: !!(n.is_user_skill || cfg.is_user_skill),
+      skill_owner: n.skill_owner || cfg.skill_owner || '',
+    }
+  })
 }
 // Issue #4041：场景中心列表卡「个人技能·所有者」徽标（与节点/详情卡同口径）
 function sceneUserSkillBadge(s) {
@@ -3307,15 +3141,6 @@ function auditAndRepairSceneSkillScope() {
       )
     })
 }
-function chainTagLabel(n) {
-  const tag = n.tag || n.id || ''
-  return (AGENT_META[tag] || {}).label || tag
-}
-function chainTagStyle(n) {
-  const tag = n.tag || n.id || ''
-  const c = tagColors[tag] || '#B0B0B0'
-  return { background: c + '1A', color: c }
-}
 const SOUL_MAX_LEN = 20000
 function soulLen(node) {
   return node && typeof node.soul === 'string' ? node.soul.length : 0
@@ -3326,82 +3151,8 @@ function soulText(node) {
 function nodeConfigured(node) {
   return !!(String((node && node.skill) || '').trim() || soulText(node))
 }
-function nodeSoulActive(node) {
-  return !!soulText(node)
-}
-function nodeSoulTitle(node) {
-  const firstLine = soulText(node).split(/\r?\n/)[0] || ''
-  if (firstLine) return firstLine.length > 60 ? firstLine.slice(0, 60) + '…' : firstLine
-  return String((node && node.soul_name) || '').trim() || t('soul_mode_soul')
-}
-
-// Issue #6525：节点卡技能位显示——soul 节点显示 Soul 标识（非默认技能名/空占位）。
-function nodeSkillDisplay(node) {
-  if (soulText(node) && !String((node && node.skill) || '').trim()) {
-    return '✦ ' + t('soul_mode_soul')
-  }
-  return (node && (node.skill_display_name || node.skill)) || t('select_skill')
-}
-
-function nodeSkill(node) {
-  const tag = node.tag || node.id
-  // Issue #6525：soul-only 节点（skill 空、soul 非空）优先显示 Soul 标识——
-  // 服务端回读的残留 skill_display_name / agents 默认技能名都不得覆盖它。
-  if (soulText(node) && !String((node && node.skill) || '').trim()) {
-    return '✦ ' + t('soul_mode_soul')
-  }
-  const explicit = node.skill_display_name || node.skill || ''
-  if (explicit) return explicit
-  const ag = agents.value.find((a) => a.agent_type === tag) || {}
-  return ag.skill_display_name || ag.skill || ''
-}
-
-// ═══ #3355：场景节点插件标签（display_name 展示，缺失回落 name）═══
-const pluginNameMap = ref({})
-
-function nodePlugins(node) {
-  return (node && node.plugins) || []
-}
-
-function pluginLabel(name) {
-  return pluginNameMap.value[name] || name
-}
-
-function applyPluginNames(list) {
-  const next = Object.assign({}, pluginNameMap.value)
-  ;(list || []).forEach(function (p) {
-    if (p && p.name && !next[p.name]) next[p.name] = p.display_name || p.name
-  })
-  pluginNameMap.value = next
-}
-
-// 中文名映射：installed 清单优先，市场列表补齐缺失（两级拉取互不阻塞）
-// Issue #3395：flag=0（插件入口关闭）时短路——不发任何 /api/plugins 请求（QA 低危项收口）
-function loadPluginNameMap() {
-  if (!pluginsEnabled()) return
-  API()
-    .get('/plugins/installed')
-    .then(function (d) {
-      applyPluginNames((d && d.plugins) || [])
-    })
-    .catch(function () {})
-    .then(function () {
-      return API().get('/plugins?page=1&page_size=100')
-    })
-    .then(function (m) {
-      applyPluginNames((m && m.plugins) || [])
-    })
-    .catch(function () {})
-}
 
 // ═══ host banner（托管自愈） ═══
-// Issue #4241：hero 副标题的 webhook 标签按三态渲染——地址漂移/未建立时不能再显示「正常」
-const webhookLabel = computed(() => {
-  const st = (dashData.value || {}).webhook_state || ''
-  if (st === 'stale') return t('dv2.hero_webhook_stale')
-  if (st === 'absent') return t('dv2.hero_webhook_absent')
-  return t('webhook_ok')
-})
 const hostBanner = computed(() => {
   const d = dashData.value || {}
   const hs = d.host_status || ''
@@ -3464,6 +3215,30 @@ function repairHost() {
 // ═══ 主入口：renderDashboard(data) ═══
 function renderDash(data) {
   dashData.value = data
+  agents.value = data.agents || []
+  const rawEngines = data.agent_engines || {}
+  // 合并所有角色池的可用引擎并按 id/engine_uid 去重，确保任意主 Agent 节点都能选到全部在线引擎
+  const mergedList = []
+  const seenEng = new Set()
+  Object.values(rawEngines).forEach((arr) => {
+    if (!Array.isArray(arr)) return
+    arr.forEach((e) => {
+      if (!e) return
+      const key = String(e.engine_uid || e.id || '')
+      if (!key || seenEng.has(key)) return
+      seenEng.add(key)
+      mergedList.push(e)
+    })
+  })
+  const unifiedEngines = Object.assign({}, rawEngines)
+  if (mergedList.length) {
+    ;['vod', 'issue', 'coding', 'qa', 'sre'].forEach((k) => {
+      if (!Array.isArray(unifiedEngines[k]) || !unifiedEngines[k].length) {
+        unifiedEngines[k] = mergedList.slice()
+      }
+    })
+  }
+  agentEngines.value = unifiedEngines
   scenes.value = data._scenes || []
   // Issue #501：分页总数（老后端无 total 时回退当前页条数）与页码/检索词回填
   sceneTotal.value = typeof data._scenesTotal === 'number' ? data._scenesTotal : scenes.value.length
@@ -3582,64 +3357,17 @@ function clearDashEditMode() {
     /* ignore */
   }
 }
-// 节点精简序列化（草稿用；#3355：携带 plugins 防草稿恢复丢插件）
-function serializeNodes(nodes) {
-  return nodes.map(function (n) {
-    return {
-      id: n.id,
-      tag: n.tag,
-      skill: n.skill,
-      skill_id: n.skill_id || 0,
-      soul: n.soul || '',
-      soul_name: n.soul_name || '',
-      skill_display_name: n.skill_display_name,
-      is_user_skill: !!n.is_user_skill,
-      skill_owner: n.skill_owner || '',
-      mode: n.mode,
-      next: n.next,
-      handoff: n.handoff,
-      skip: n.skip,
-      enabled: n.enabled,
-      engine_runtime_ids: n.engine_runtime_ids,
-      plugins: n.plugins || [],
-      plugin_pending: n.plugin_pending || [],
-      plugin_user_confirmed: n.plugin_user_confirmed || [],
-      // Issue #1208：草稿全量透传三模式字段（uids/selector），引擎选择确认后 F5 不丢
-      engine_runtime_uids: n.engine_runtime_uids || [],
-      engine_selector: n.engine_selector || {},
-      engine_priorities: n.engine_priorities || {},
-    }
-  })
-}
 function applyDraftNodes(draft) {
-  if (!draft || !draft.nodes) return false
-  editNodes.value.forEach(function (en) {
-    const dn = draft.nodes.find(function (n) {
-      return n.id === en.id
-    })
-    if (dn) {
-      en.enabled = dn.enabled
-      en.skill = dn.skill || ''
-      en.skill_id = dn.skill_id || 0
-      en.soul = dn.soul || ''
-      en.soul_name = dn.soul_name || ''
-      en.skill_display_name = dn.skill_display_name || ''
-      en.is_user_skill = !!dn.is_user_skill
-      en.skill_owner = dn.skill_owner || ''
-      en.engine_runtime_ids = dn.engine_runtime_ids || []
-      en.plugins = dn.plugins || []
-      en.plugin_pending = dn.plugin_pending || []
-      en.plugin_user_confirmed = dn.plugin_user_confirmed || []
-      en.engine_runtime_uids = dn.engine_runtime_uids || []
-      en.engine_selector = dn.engine_selector || {}
-      en.engine_priorities = dn.engine_priorities || {}
-    }
-  })
-  return true
+  if (!draft) return false
+  if (draft.flow_graph && Array.isArray(draft.flow_graph.nodes) && draft.flow_graph.nodes.length) {
+    editFlowGraph.value = JSON.parse(JSON.stringify(draft.flow_graph))
+    return true
+  }
+  return false
 }
 function saveEditDraft(sceneId) {
   saveDashDraft(dashOwner.value, dashName.value, 'edit', sceneId, {
-    nodes: serializeNodes(editNodes.value),
+    flow_graph: editFlowGraph.value || null,
   })
 }
 function saveCreateDraft() {
@@ -3647,7 +3375,7 @@ function saveCreateDraft() {
     sceneName: createName.value,
     sceneDesc: createDesc.value,
     icon: createIcon.value,
-    nodes: serializeNodes(editNodes.value),
+    flow_graph: editFlowGraph.value || null,
     prSubEnabled: createPrSub.value,
   })
 }
@@ -3660,30 +3388,61 @@ function enterCreateMode() {
   dashName.value = name
   agents.value = data.agents || []
   agentEngines.value = data.agent_engines || {}
-  // 默认全部启用，skill 为空
-  editNodes.value = ALL_AGENTS.map((at) => ({
-    id: at,
-    tag: at,
-    skill: '',
-    skill_id: 0,
-    soul: '',
-    soul_name: '',
-    skill_display_name: '',
-    is_user_skill: false,
-    skill_owner: '',
-    mode: 'emit',
-    next: 'done',
-    handoff: 'a2a',
-    skip: [],
-    enabled: true,
-    engine_runtime_ids: [],
-    engine_runtime_uids: [],
-    engine_selector: {},
-    engine_priorities: {},
-  }))
   createName.value = ''
   createDesc.value = ''
   createIcon.value = '📦'
+  editFlowGraph.value = {
+    version: 1,
+    mode: 'flow',
+    main_agent: {
+      name: '项目主 Agent',
+      engine_runtime_ids: [],
+      engine_runtime_uids: [],
+      engine_selector: {},
+      shared_skills: [],
+    },
+    nodes: [
+      {
+        id: 'trigger_issue_opened',
+        kind: 'trigger',
+        event_type: 'issue_opened',
+        label: '收到 Issue',
+        x: 40,
+        y: 120,
+      },
+      {
+        id: 'step_main_1',
+        kind: 'agent_step',
+        label: '项目主 Agent',
+        enabled: true,
+        skill: '',
+        skill_id: 0,
+        skill_display_name: '',
+        soul: '',
+        soul_name: '',
+        plugins: [],
+        plugin_pending: [],
+        plugin_user_confirmed: [],
+        inherit_main_engine: true,
+        engine_runtime_ids: [],
+        engine_runtime_uids: [],
+        engine_selector: {},
+        context_mode: 'structured',
+        x: 320,
+        y: 100,
+      },
+    ],
+    edges: [
+      {
+        id: 'e_trigger_step1',
+        from: 'trigger_issue_opened',
+        to: 'step_main_1',
+        pass_context: ['issue.title', 'issue.body'],
+        label: '上下文',
+      },
+    ],
+  }
+  activeFlowNodeTarget.value = null
   createPrSub.value = false
   iconPickerOpen.value = false
   flowEditing.value = false
@@ -3725,27 +3484,6 @@ function resetNewBranchState() {
   newBranchName.value = ''
   newBranchRef.value = 'main'
 }
-function validateSoulNodes(nodes) {
-  ;(nodes || []).forEach(function (n) {
-    if (typeof n.soul === 'string') n.soul = n.soul.trim()
-    if (typeof n.soul_name === 'string') n.soul_name = n.soul_name.trim()
-  })
-  const over = (nodes || []).filter(function (n) {
-    return n.enabled && soulLen(n) > SOUL_MAX_LEN
-  })
-  if (over.length) {
-    const name = agentLabel(over[0].id)
-    return t('soul_too_long_warning', { agent: name, len: soulLen(over[0]), max: SOUL_MAX_LEN })
-  }
-  const empty = (nodes || []).filter(function (n) {
-    return n.enabled && !nodeConfigured(n)
-  })
-  if (empty.length) {
-    const names = empty.map(function (n) { return agentLabel(n.id) }).join('、')
-    return t('skill_or_soul_empty_warning', { agents: names })
-  }
-  return ''
-}
 function exitCreateMode() {
   G.window._dashboardEditing = false
   clearDashEditMode()
@@ -3757,13 +3495,15 @@ function saveCreateScene() {
     app().showToast(t('please_input_scene_name'))
     return
   }
-  // Issue #5999：保存前 trim；启用节点必须 skill 或 Soul 至少其一
-  const soulErr = validateSoulNodes(editNodes.value)
-  if (soulErr) {
-    app().showToast(soulErr)
+  const hasFlowGraphSteps = !!(
+    editFlowGraph.value &&
+    Array.isArray(editFlowGraph.value.nodes) &&
+    editFlowGraph.value.nodes.some((n) => n && n.kind === 'agent_step' && n.enabled !== false)
+  )
+  if (!hasFlowGraphSteps) {
+    app().showToast('请至少在 Flow 画布中启用一个执行步骤')
     return
   }
-  const nodesPayload = buildNodesPayload(editNodes.value)
   // 高级选项先本地校验，避免场景创建成功后因配置项非法而留下孤儿场景。
   const wb = advWorkBranch.value || 'main'
   const cf = collectFields(advFields.value)
@@ -3775,13 +3515,14 @@ function saveCreateScene() {
   const createPayload = sceneCreatePayload({
     name: createName.value.trim(),
     description: createDesc.value.trim(),
-    nodes: nodesPayload,
+    nodes: [],
     icon: createIcon.value,
     prSubscriptionEnabled: createPrSub.value,
     // Issue #5083：linked_repos 随 create 一并落库（create 路径已做权限/上限校验），
     // 避免「场景已建、关联仓库丢失」；首个创建请求即携带，重试不会产生重复场景。
     linkedRepos: lr,
   })
+  createPayload.flow_graph = editFlowGraph.value
   API()
     .post('/scenes?repo=' + encodeURIComponent(dashOwner.value + '/' + dashName.value), createPayload)
     .then(function (r) {
@@ -3856,8 +3597,9 @@ function openSoulModal(agentType) {
   openSkillModal(agentType, 'soul')
 }
 function confirmSoulPick() {
-  const node = editNodes.value.find((n) => n.id === skillPanel.agentType)
-  if (!node) {
+  const currentGraph = getActiveFlowGraph()
+  const tgt = activeFlowNodeTarget.value
+  if (!currentGraph || !tgt || !tgt.nodeId) {
     skillPanel.open = false
     return
   }
@@ -3866,62 +3608,22 @@ function confirmSoulPick() {
     app().showToast(t('soul_too_long'))
     return
   }
-  node.soul = text
-  // UI 单选：选 Soul 即清技能；空文本确定等同解绑
-  node.skill = ''
-  node.skill_id = 0
-  node.skill_display_name = ''
-  node.is_user_skill = false
-  node.skill_owner = ''
-  if (scopeViolations[node.id || '']) delete scopeViolations[node.id]
+  const fg = JSON.parse(JSON.stringify(currentGraph))
+  const fn = (fg.nodes || []).find((n) => n && n.id === tgt.nodeId)
+  if (fn) {
+    fn.soul = text
+    // UI 单选：选 Soul 即清技能；空文本确定等同解绑
+    fn.skill = ''
+    fn.skill_id = 0
+    fn.skill_display_name = ''
+    fn.is_user_skill = false
+    fn.skill_owner = ''
+    if (scopeViolations[fn.id || '']) delete scopeViolations[fn.id]
+    commitActiveFlowGraph(fg)
+  }
   skillPanel.open = false
   if (mode.value === 'create') saveCreateDraft()
   else if (flowEditing.value) saveEditDraft(detail.value ? detail.value.id : '')
-}
-function scopeViolationOf(node) {
-  if (!node) return null
-  return scopeViolations[node.id || ''] || scopeViolations[node.tag || ''] || null
-}
-function scopeViolationHint(v) {
-  if (!v) return ''
-  const skill = v.skill || ''
-  const actual = v.actual_scope || ''
-  const expected = v.expected_scope || 'repo'
-  return (
-    t('skill_scope_mismatch') +
-    '：' +
-    skill +
-    '（' +
-    actual +
-    ' → ' +
-    expected +
-    '）'
-  )
-}
-function buildNodesPayload(nodes) {
-  return nodes
-    .filter((n) => n.enabled && nodeConfigured(n))
-    .map((n, i, arr) => ({
-      id: n.id,
-      tag: n.tag,
-      skill: String(n.skill || '').trim(),
-      skill_id: n.skill_id || 0,
-      soul: soulText(n),
-      soul_name: String(n.soul_name || '').trim(),
-      mode: n.mode || 'emit',
-      next: i < arr.length - 1 ? arr[i + 1].id : 'done',
-      handoff: i < arr.length - 1 ? 'a2a' : 'complete',
-      skip: n.skip || [],
-      enabled: true,
-      plugins: n.plugins || [],
-      plugin_pending: n.plugin_pending || [],
-      plugin_user_confirmed: n.plugin_user_confirmed || [],
-      // uids 与 selector 互斥随 node 全量透传；已绑 ids 且全部有 uid 时按 D11 输出 uids 清 ids
-      engine_runtime_ids: (n.engine_runtime_uids || []).length ? [] : (n.engine_runtime_ids || []),
-      engine_runtime_uids: n.engine_runtime_uids || [],
-      engine_selector: n.engine_selector || {},
-      engine_priorities: n.engine_priorities || {},
-    }))
 }
 function collectLinkedRepos() {
   return linkedRepos.value
@@ -4026,38 +3728,12 @@ function loadLinkedBranches(i) {
     })
 }
 
-// ═══ 编辑操作（创建/编辑共用） ═══
-function toggleAgent(agentType) {
-  const node = editNodes.value.find((n) => n.id === agentType)
-  if (!node) return
-  node.enabled = !node.enabled
-  // Issue #406：禁用时 skill/display 同清；#3355 复审：plugins 绑定保留——
-  // 禁用态会写入草稿/载荷，清空后重启用将永久丢失插件绑定（Spec 未要求清插件）
-  if (!node.enabled) {
-    node.skill = ''
-    node.skill_id = 0
-    node.skill_display_name = ''
-    node.engine_runtime_ids = []
-    node.engine_runtime_uids = []
-    node.engine_selector = {}
-    // Issue #3564：禁用时同清孤儿优先级，防启用后未重开引擎弹窗带旧键保存触发 strict 400
-    node.engine_priorities = {}
-    // 停掉 VOD 时解除它给 SRE 打的「技能已内置」锁，避免 SRE 被永久留在关闭态
-    if ((node.tag || node.id) === 'vod') {
-      const sreNode = editNodes.value.find((n) => (n.tag || n.id) === 'sre')
-      if (sreNode) sreNode.lockedByVodSkill = false
-    }
-  }
-  if (mode.value === 'create') saveCreateDraft()
-  else if (flowEditing.value) saveEditDraft(detail.value ? detail.value.id : '')
-}
-
 // ═══ 技能选择弹窗（Issue #292 分组+搜索） ═══
 // 2026-11-18：由「跟随点击定位的浮层下拉」改为与引擎选择同构的居中弹窗（用户口径），
 // 交互也随之对齐：点选只改高亮，确定才落库。
 function openSkillModal(agentType, initialMode) {
   skillPanel.agentType = agentType
-  const node = editNodes.value.find((n) => n.id === agentType)
+  const node = getActiveFlowStep()
   // Issue #6525 AC2：soul-only 节点默认入口（无显式 initialMode）重开即落 Soul 编辑态。
   const _soulOnly = !!(node && String(node.soul || '').trim() && !String(node.skill || '').trim())
   skillPanel.mode = initialMode === 'soul' || (!initialMode && _soulOnly) ? 'soul' : 'skills'
@@ -4134,50 +3810,31 @@ const skillGroups = computed(() => {
     })
     .filter((g) => g.items.length)
 })
-// Issue #406：VOD 选「开发者声音分析（CLI 版）」这类技能时，SRE 能力已内置 →
-// 自动关闭 SRE 节点，避免 VOD 场景误配 SRE 引擎。
-const VOD_SKILL_LOCKS_SRE = /开发者声音分析|sound[-_ ]?analysis.*cli|cli.*sound[-_ ]?analysis/i
-function applySreLockForVodSkill(node, skillName) {
-  const tag = node && (node.tag || node.id)
-  if (tag !== 'vod') return
-  const sre = editNodes.value.find(function (n) {
-    return (n.tag || n.id) === 'sre'
-  })
-  if (!sre) return
-  const lock = VOD_SKILL_LOCKS_SRE.test(skillName || '')
-  if (lock && sre.enabled !== false) {
-    sre.enabled = false
-    sre.lockedByVodSkill = true
-    app().showToast(t('sre_locked_by_vod_skill'))
-  } else if (!lock && sre.lockedByVodSkill) {
-    sre.enabled = true
-    sre.lockedByVodSkill = false
-  }
-}
 function pickSkill(skillName, skillKey) {
-  const node = editNodes.value.find((n) => n.id === skillPanel.agentType)
-  if (node) {
-    node.skill = skillName || ''
-    // 清空时同步清 id，避免旧 id 残留指向已不存在的档位
-    node.skill_id = 0
-    // Issue #6525：UI 单选——选技能即清 Soul
-    node.soul = ''
-    if (scopeViolations[node.id || '']) delete scopeViolations[node.id]
-    applySreLockForVodSkill(node, skillName)
-    const cache = skillPickCache[skillPanel.agentType] || {}
-    // Issue #978：优先按唯一键命中缓存；无 key 时按 name 兜底（同名三档不再覆盖）
-    let entry = skillKey ? cache[skillKey] : null
-    if (!entry && skillName) {
-      const hit = Object.keys(cache).find(function (k) {
-        return cache[k] && cache[k].name === skillName
-      })
-      entry = hit ? cache[hit] : null
+  const currentGraph = getActiveFlowGraph()
+  const tgt = activeFlowNodeTarget.value
+  if (currentGraph && tgt && tgt.nodeId) {
+    const fg = JSON.parse(JSON.stringify(currentGraph))
+    const fn = (fg.nodes || []).find((n) => n && n.id === tgt.nodeId)
+    if (fn) {
+      fn.skill = skillName || ''
+      fn.skill_id = 0
+      fn.soul = ''
+      if (scopeViolations[fn.id || '']) delete scopeViolations[fn.id]
+      const cache = skillPickCache[skillPanel.agentType] || {}
+      let entry = skillKey ? cache[skillKey] : null
+      if (!entry && skillName) {
+        const hit = Object.keys(cache).find(function (k) {
+          return cache[k] && cache[k].name === skillName
+        })
+        entry = hit ? cache[hit] : null
+      }
+      if (entry && entry.id) fn.skill_id = entry.id
+      fn.skill_display_name = skillName ? (entry && entry.display) || skillName : ''
+      fn.is_user_skill = !!(entry && entry.scope === 'user' && skillName)
+      fn.skill_owner = fn.is_user_skill ? entry.owner || '' : ''
+      commitActiveFlowGraph(fg)
     }
-    if (entry && entry.id) node.skill_id = entry.id
-    node.skill_display_name = skillName ? (entry && entry.display) || skillName : ''
-    // Issue #4041：「个人技能·所有者」徽标的节点级投影（与 detail 返回字段同口径）
-    node.is_user_skill = !!(entry && entry.scope === 'user' && skillName)
-    node.skill_owner = node.is_user_skill ? entry.owner || '' : ''
   }
   skillPanel.open = false
   if (mode.value === 'create') saveCreateDraft()
@@ -4222,160 +3879,6 @@ function closeSkillModal() {
   skillPanel.open = false
 }
 
-function closePluginModal() {
-  pluginPanel.open = false
-}
-function openPluginModal(agentType) {
-  pluginPanel.agentType = agentType
-  pluginPanel.selected = []
-  pluginPanel.q = ''
-  pluginPanel.plugins = []
-  pluginPanel.open = true
-  const repo = currentRepo()
-  const repoParam =
-    '?page_size=100' + (repo && repo.fullName ? '&repo=' + encodeURIComponent(repo.fullName) : '')
-  API()
-    .get('/scenes/plugins/' + agentType + repoParam)
-    .then(function (r) {
-      pluginPanel.plugins = r.plugins || []
-      pluginPanel.plugins.forEach(function (p) {
-        pluginPickCache[pluginKeyOf(p)] = {
-          name: p.plugin_name,
-          display: p.display_name || p.plugin_name,
-          scope: p.scope || 'official',
-          owner: p.owner_id || '',
-          installed: !!p.installed,
-        }
-      })
-      applyPluginNames(pluginPanel.plugins)
-      _restorePluginSelection(agentType)
-    })
-    .catch(function () {
-      pluginPanel.plugins = []
-      _restorePluginSelection(agentType)
-      app().showToast(t('dv2.plugin_load_failed') || '插件列表加载失败')
-    })
-}
-function _restorePluginSelection(agentType) {
-  const node = editNodes.value.find((n) => n.id === agentType)
-  const names = (node && node.plugins) || []
-  const confirmed = (node && node.plugin_user_confirmed) || []
-  const selected = []
-  names.forEach(function (name) {
-    const matches = pluginPanel.plugins.filter(function (p) {
-      return p.plugin_name === name
-    })
-    if (!matches.length) {
-      const pendingKey = 'pending:' + name
-      if (!selected.includes(pendingKey)) selected.push(pendingKey)
-      return
-    }
-    let pick = null
-    if (confirmed.includes(name)) {
-      pick = matches.find(function (p) { return p.scope === 'user' }) || null
-    }
-    if (!pick) {
-      pick = matches.find(function (p) { return p.scope !== 'user' }) || matches[0]
-    }
-    const key = pluginKeyOf(pick)
-    if (!selected.includes(key)) selected.push(key)
-  })
-  pluginPanel.selected = selected
-}
-function togglePluginPick(p) {
-  const key = pluginKeyOf(p)
-  const idx = pluginPanel.selected.indexOf(key)
-  if (idx >= 0) pluginPanel.selected.splice(idx, 1)
-  else pluginPanel.selected.push(key)
-}
-function _selectedUserPlugins() {
-  const node = editNodes.value.find((n) => n.id === pluginPanel.agentType)
-  const confirmed = (node && node.plugin_user_confirmed) || []
-  const out = []
-  pluginPanel.selected.forEach(function (key) {
-    const entry = pluginPickCache[key]
-    if (!entry || entry.scope !== 'user') return
-    if (confirmed.includes(entry.name)) return
-    if (!out.includes(entry.name)) out.push(entry.name)
-  })
-  return out
-}
-function confirmPluginPick() {
-  const needConfirm = _selectedUserPlugins()
-  if (needConfirm.length) {
-    pluginConfirm.open = true
-    pluginConfirm.names = needConfirm.join('、')
-    return
-  }
-  applyPluginPick([])
-}
-function cancelPersonalPlugin() {
-  pluginConfirm.open = false
-  pluginConfirm.names = ''
-}
-function confirmPersonalPlugin() {
-  const needConfirm = _selectedUserPlugins()
-  pluginConfirm.open = false
-  applyPluginPick(needConfirm)
-}
-function applyPluginPick(userNames) {
-  const node = editNodes.value.find((n) => n.id === pluginPanel.agentType)
-  if (node) {
-    const names = []
-    pluginPanel.selected.forEach(function (key) {
-      const entry = pluginPickCache[key]
-      const name = entry ? entry.name : pluginKeyName(key)
-      if (name && !names.includes(name)) names.push(name)
-    })
-    node.plugins = names
-    const confirmed = (node.plugin_user_confirmed || []).slice()
-    ;(userNames || []).forEach(function (name) {
-      if (!confirmed.includes(name)) confirmed.push(name)
-    })
-    node.plugin_user_confirmed = confirmed.filter(function (name) {
-      return node.plugins.includes(name)
-    })
-    // 选择列表中不存在的插件 → 标 plugin_pending（后端保存时会再判定一次）
-    const knownNames = {}
-    ;(pluginPanel.plugins || []).forEach(function (p) {
-      if (p && p.plugin_name) knownNames[p.plugin_name] = true
-    })
-    const pending = (node.plugin_pending || []).filter(function (name) {
-      return node.plugins.includes(name)
-    })
-    node.plugins.forEach(function (name) {
-      const known = !!knownNames[name]
-      if (!known && !pending.includes(name)) pending.push(name)
-      if (known) {
-        const pi = pending.indexOf(name)
-        if (pi >= 0) pending.splice(pi, 1)
-      }
-    })
-    node.plugin_pending = pending
-    if (!node.plugin_pending.length) delete node.plugin_pending
-    if (!node.plugin_user_confirmed.length) delete node.plugin_user_confirmed
-  }
-  pluginPanel.open = false
-  pluginConfirm.open = false
-  if (mode.value === 'create') saveCreateDraft()
-  else if (flowEditing.value) saveEditDraft(detail.value ? detail.value.id : '')
-}
-function removeNodePlugin(node, name) {
-  node.plugins = (node.plugins || []).filter(function (x) {
-    return x !== name
-  })
-  node.plugin_pending = (node.plugin_pending || []).filter(function (x) {
-    return x !== name
-  })
-  node.plugin_user_confirmed = (node.plugin_user_confirmed || []).filter(function (x) {
-    return x !== name
-  })
-  if (!node.plugin_pending.length) delete node.plugin_pending
-  if (!node.plugin_user_confirmed.length) delete node.plugin_user_confirmed
-  if (mode.value === 'create') saveCreateDraft()
-  else if (flowEditing.value) saveEditDraft(detail.value ? detail.value.id : '')
-}
-
 // ═══ 未保存改动的离开守卫（2026-11-19）═══
 // 场景编辑态下的改动只在前端 + 本地草稿，直接点侧栏/返回离开既不落库也不提示，
 // 用户会以为「改了没生效」。这里包一层 app.nav：有未保存改动先弹确认；
@@ -4386,7 +3889,9 @@ let _origNav = null
 let _leaveBypass = false
 
 function editNodesSnapshot() {
-  return JSON.stringify(serializeNodes(editNodes.value))
+  return JSON.stringify({
+    flow_graph: editFlowGraph.value || null,
+  })
 }
 function hasUnsavedEdit() {
   return (
@@ -4430,8 +3935,6 @@ function discardUnsavedEdit() {
   editBaseline.value = ''
   // 关掉可能开着的选择弹窗，避免它挂到下一个页面
   skillPanel.open = false
-  pluginPanel.open = false
-  pluginConfirm.open = false
   engineModal.open = false
 }
 function confirmLeaveDirty() {
@@ -4455,29 +3958,22 @@ const selHitInflight = {}
 const selHitRepo = computed(function () {
   return dashOwner.value && dashName.value ? dashOwner.value + '/' + dashName.value : ''
 })
-function fetchSelHit(key, agentType, tags) {
-  // 广播（空 tags）不请求后端：preview 对空 selector 返回空集合，写进缓存会把徽章清零
-  if (!key || !tags || !tags.length || selHitInflight[key]) return
-  selHitInflight[key] = true
-  API()
-    .post('/scenes/engine-selector-preview', { repo: selHitRepo.value, agent_type: agentType || '', tags: tags || [] })
-    .then(function (d) {
-      const hit = (d.matched || []).length
-      let off = 0
-      let miss = 0
-      ;(d.dropped || []).forEach(function (x) {
-        const r = (x && x.reason) || ''
-        if (r === 'offline' || r === 'stale') off += 1
-        else miss += 1
-      })
-      selHitCache[key] = { hit: hit, off: off, miss: miss }
-      delete selHitInflight[key]
-    })
-    .catch(function () {
-      delete selHitInflight[key]
-    })
-}
 function openEngineModal(agentType) {
+  if (!(agentEngines.value && (agentEngines.value[agentType] || []).length)) {
+    if (dashData.value && dashData.value.agent_engines) {
+      agentEngines.value = dashData.value.agent_engines
+    } else if (dashOwner.value && dashName.value) {
+      API()
+        .get('/dashboard/' + dashOwner.value + '/' + dashName.value)
+        .then(function (d) {
+          if (d && d.agent_engines) {
+            agentEngines.value = d.agent_engines
+            if (dashData.value) dashData.value.agent_engines = d.agent_engines
+          }
+        })
+        .catch(function () {})
+    }
+  }
   engineModal.open = true
   engineModal.agentType = agentType
   if (!Object.keys(machineHealthMap.value).length) loadMachineHealth()
@@ -4489,7 +3985,8 @@ function openEngineModal(agentType) {
   engineModal.serverPreview = null
   engineModal.collapse = { hit: false, offline: false, miss: false }
   engineDetachHint.value = ''
-  const node = editNodes.value.find((n) => n.id === agentType)
+  const _engFg = getActiveFlowGraph()
+  const node = (_engFg && _engFg.main_agent) || {}
   const selTagsRaw = ((node && node.engine_selector) || {}).tags
   const selTags = selTagsRaw || []
   // Issue #1208：打开按已配形态初始化模式——已配 selector → 标签；其余（已绑实例或全新）→ 实例。
@@ -4643,42 +4140,39 @@ function engStatusLabel(st) {
   )
 }
 function confirmEnginePick() {
-  const node = editNodes.value.find((n) => n.id === engineModal.agentType)
-  if (node) {
-    // Issue #1208：两模式确认——标签模式写 engine_selector（实例两池清空）；
-    // 实例模式清 selector，选中引擎全部有 uid → 按 D11 提交 uids 清 ids
-    // （旧数据/uid 缺失回退 ids）；uid 回显经预勾后自然输出 uid。
+  const currentGraph = getActiveFlowGraph()
+  if (currentGraph) {
+    const fg = JSON.parse(JSON.stringify(currentGraph))
+    const ma = Object.assign({}, fg.main_agent || {})
     if (engineModal.mode === 'tag') {
-      node.engine_selector = { tags: engineModal.selTags.slice().sort() }
-      node.engine_runtime_ids = []
-      node.engine_runtime_uids = []
+      ma.engine_selector = { tags: engineModal.selTags.slice().sort() }
+      ma.engine_runtime_ids = []
+      ma.engine_runtime_uids = []
     } else {
-      node.engine_selector = {}
+      ma.engine_selector = {}
       const visible = engModalAll.value
       const selEngines = visible.filter((e) => engCurIds.value.indexOf(e.id) >= 0)
       const selUids = selEngines.map((e) => String(e.engine_uid || ''))
       if (selEngines.length && selUids.every((u) => u)) {
-        node.engine_runtime_uids = selUids.map((u) => u.toLowerCase())
-        node.engine_runtime_ids = []
+        ma.engine_runtime_uids = selUids.map((u) => u.toLowerCase())
+        ma.engine_runtime_ids = []
       } else {
-        node.engine_runtime_ids = engCurIds.value.slice()
-        node.engine_runtime_uids = []
+        ma.engine_runtime_ids = engCurIds.value.slice()
+        ma.engine_runtime_uids = []
       }
     }
-    if (engineModal.mode === 'tag' || (node.engine_runtime_uids || []).length) {
-      // Issue #3564：engine_priorities 仅对 engine_runtime_ids 生效。标签模式与
-      // uid 绑定模式（D11 全 uid 提交会清空 ids）的优先级池恒为空，必须同清，
-      // 否则后端 strict 校验（键须属 engine_runtime_ids）会以 400 拒绝保存。
-      node.engine_priorities = {}
+    if (engineModal.mode === 'tag' || (ma.engine_runtime_uids || []).length) {
+      ma.engine_priorities = {}
     } else {
-      // Issue #3564：只保存已勾选引擎的优先级（空对象 = 未配置 = 旧行为）
       const prio = {}
       engCurIds.value.forEach(function (id) {
         const v = engPriorities.value[String(id)]
         if (v) prio[String(id)] = Number(v)
       })
-      node.engine_priorities = prio
+      ma.engine_priorities = prio
     }
+    fg.main_agent = ma
+    commitActiveFlowGraph(fg)
   }
   closeEngineModal()
   // Issue #407 R1: 引擎确认后同步保存草稿
@@ -4725,7 +4219,8 @@ function loadSceneDetail(sceneId) {
       })
       const pipeline = scenePipeline ? scenePipeline.pipeline : scenePipelines.value[sceneId] || {}
       detail.value = scene
-      viewNodes.value = (pipeline && pipeline.nodes) || []
+      viewFlowGraph.value =
+        (pipeline && pipeline.flow_graph) || buildDefaultMultiLaneFlowGraph()
       agents.value = dashData2.agents || []
       agentEngines.value = dashData2.agent_engines || {}
       // Issue #3508：加载场景引擎健康双指标（独立兜底，失败不阻塞详情渲染）
@@ -4878,10 +4373,10 @@ function saveInlineEdit(field) {
       const sc = (d.scenes || []).find(function (s) {
         return s.id === detail.value.id
       })
-      const pipeNodes = ((sc && sc.pipeline && sc.pipeline.nodes) || []).filter(function (n) {
-        return n.enabled !== false
-      })
-      const payload = { nodes: pipeNodes }
+      const payload = {}
+      if (sc && sc.pipeline && sc.pipeline.flow_graph) {
+        payload.flow_graph = sc.pipeline.flow_graph
+      }
       if (field === 'name') payload.name = trimmed
       else payload.description = trimmed
       API()
@@ -4952,8 +4447,9 @@ function enterFlowEdit() {
           const sc = (pipeData.scenes || []).find(function (s) {
             return s.id === detail.value.id
           })
-          const originalNodes = (sc && sc.pipeline && sc.pipeline.nodes) || []
-          buildEditNodes(originalNodes, agents.value)
+          const rawFg = (sc && sc.pipeline && sc.pipeline.flow_graph) || buildDefaultMultiLaneFlowGraph()
+          editFlowGraph.value = JSON.parse(JSON.stringify(rawFg))
+          activeFlowNodeTarget.value = null
           // 基线 = 服务端当前形态；若随后恢复了草稿，diff 自然为「有未保存改动」
           editBaseline.value = editNodesSnapshot()
           flowEditing.value = true
@@ -4964,9 +4460,9 @@ function enterFlowEdit() {
           if (draft) applyDraftNodes(draft)
         })
         .catch(function (e2) {
-          // 流程数据取不到仍允许进编辑态（用空节点兜底），但要留痕
-          console.warn('[enterFlowEdit] 流程节点加载失败，进入空编辑态', e2)
-          buildEditNodes(null, agents.value)
+          // 流程数据取不到仍允许进编辑态（用默认 Flow 画布兜底），但要留痕
+          console.warn('[enterFlowEdit] 流程节点加载失败，进入默认 Flow 编辑态', e2)
+          editFlowGraph.value = buildDefaultMultiLaneFlowGraph()
           editBaseline.value = editNodesSnapshot()
           flowEditing.value = true
           G.window._dashboardEditing = true
@@ -4974,83 +4470,24 @@ function enterFlowEdit() {
     })
     .catch(_fail)
 }
-function buildEditNodes(originalNodes, ags) {
-  const sceneNodes = originalNodes || (dashData.value || {}).scene_nodes || []
-  editNodes.value = ALL_AGENTS.map(function (at) {
-    const node = sceneNodes.find(function (n) {
-      return (n.tag || n.id) === at
-    })
-    const a =
-      ags.find(function (x) {
-        return x.agent_type === at
-      }) || {}
-    if (node) {
-      // Issue #5999：soul-only 节点不得被 agents 默认技能补成「两者」。
-      const _nodeHasSoul = !!(node.soul && String(node.soul).trim())
-      const _display = _nodeHasSoul
-        ? (node.skill_display_name || node.soul_name || t('soul_mode_soul'))
-        : (node.skill_display_name || a.skill_display_name || '')
-      return {
-        id: at,
-        tag: at,
-        skill: node.skill || (_nodeHasSoul ? '' : (a.skill || a.skill_display_name || '')),
-        skill_id: node.skill_id || 0,
-        soul: node.soul || '',
-        soul_name: node.soul_name || '',
-        skill_display_name: _display,
-        is_user_skill: !!node.is_user_skill,
-        skill_owner: node.skill_owner || '',
-        mode: node.mode || 'emit',
-        next: node.next || 'done',
-        handoff: node.handoff || 'a2a',
-        skip: node.skip || [],
-        enabled: node.enabled !== false,
-        engine_runtime_ids: node.engine_runtime_ids || a.engine_runtime_ids || [],
-        plugins: node.plugins || [],
-        plugin_pending: node.plugin_pending || [],
-        plugin_user_confirmed: node.plugin_user_confirmed || [],
-        engine_runtime_uids: node.engine_runtime_uids || a.engine_runtime_uids || [],
-        engine_selector: node.engine_selector || a.engine_selector || {},
-        engine_priorities: node.engine_priorities || {},
-      }
-    }
-    return {
-      id: at,
-      tag: at,
-      skill: '',
-      skill_id: 0,
-      soul: '',
-      soul_name: '',
-      skill_display_name: '',
-      mode: 'emit',
-      next: 'done',
-      handoff: 'a2a',
-      skip: [],
-      enabled: false,
-      engine_runtime_ids: [],
-      plugins: [],
-      plugin_pending: [],
-      plugin_user_confirmed: [],
-      engine_runtime_uids: [],
-      engine_selector: {},
-      engine_priorities: {},
-    }
-  })
-}
 function saveSceneEdit() {
-  // Issue #5999：保存前 trim；启用节点必须 skill 或 Soul 至少其一
-  const soulErr = validateSoulNodes(editNodes.value)
-  if (soulErr) {
-    app().showToast(soulErr)
+  const hasFlowGraphSteps = !!(
+    editFlowGraph.value &&
+    Array.isArray(editFlowGraph.value.nodes) &&
+    editFlowGraph.value.nodes.some((n) => n && n.kind === 'agent_step' && n.enabled !== false)
+  )
+  if (!hasFlowGraphSteps) {
+    app().showToast('请至少在 Flow 画布中启用一个执行步骤')
     return
   }
+  const savePayload = { flow_graph: editFlowGraph.value }
   API()
     .put(
       '/scenes/' +
         encodeURIComponent(detail.value.id) +
         '?repo=' +
         encodeURIComponent(dashOwner.value + '/' + dashName.value),
-      { nodes: buildNodesPayload(editNodes.value) }
+      savePayload
     )
     .then(function () {
       G.window._dashboardEditing = false
@@ -5119,39 +4556,46 @@ function doCopyScene() {
     src = {
       description: scene.description || '',
       icon: '',
-      nodes: viewNodes.value || [],
+      flow_graph: viewFlowGraph.value || buildDefaultMultiLaneFlowGraph(),
       pr_subscription_enabled: scene.pr_subscription_enabled ? 1 : 0,
       linked_repos: [],
     }
   }
-  // 引擎清洗
+  // 引擎清洗（纯 Flow agent_step.config）
   const okEng = {}
   Object.keys(agentEngines.value || {}).forEach(function (ty) {
     okEng[ty] = (agentEngines.value[ty] || []).map(function (e) {
       return e && e.id
     })
   })
-  const copyNodes = JSON.parse(JSON.stringify(src.nodes || []))
+  const rawFg =
+    (viewFlowGraph.value && Array.isArray(viewFlowGraph.value.nodes) && viewFlowGraph.value.nodes.length
+      ? viewFlowGraph.value
+      : src.flow_graph) || buildDefaultMultiLaneFlowGraph()
+  const copyFlowGraph = JSON.parse(JSON.stringify(rawFg))
   let dropped = false
-  copyNodes.forEach(function (n) {
-    const tag = n.tag || n.id || ''
+  ;(copyFlowGraph.nodes || []).forEach(function (n) {
+    if (!n || n.kind !== 'agent_step') return
+    const fc = n.config || {}
+    const tag = fc.role || n.id || ''
     const ok = okEng[tag] || []
-    const eids = (n.engine_runtime_ids || []).filter(function (eid) {
+    const eids = (fc.engine_runtime_ids || []).filter(function (eid) {
       return ok.some(function (oid) {
         return oid == eid
       })
     })
-    if (eids.length !== (n.engine_runtime_ids || []).length) dropped = true
-    n.engine_runtime_ids = eids
+    if (eids.length !== (fc.engine_runtime_ids || []).length) dropped = true
+    fc.engine_runtime_ids = eids
     const eidKeys = {}
     eids.forEach(function (eid) {
       eidKeys[String(eid)] = 1
     })
     const keptPrio = {}
-    Object.keys(n.engine_priorities || {}).forEach(function (k) {
-      if (eidKeys[String(k)]) keptPrio[k] = n.engine_priorities[k]
+    Object.keys(fc.engine_priorities || {}).forEach(function (k) {
+      if (eidKeys[String(k)]) keptPrio[k] = fc.engine_priorities[k]
     })
-    n.engine_priorities = keptPrio
+    fc.engine_priorities = keptPrio
+    n.config = fc
   })
   // 名称冲突处理
   const existing = {}
@@ -5166,7 +4610,7 @@ function doCopyScene() {
       name: finalName,
       description: src.description || '',
       scope: 'repo',
-      nodes: copyNodes,
+      flow_graph: copyFlowGraph,
       icon: src.icon || '',
       pr_subscription_enabled: !!src.pr_subscription_enabled,
       linked_repos: src.linked_repos || [],
@@ -5277,13 +4721,36 @@ const pipeTotalPages = computed(() =>
 )
 const scenePipePage = computed(() => scenePipes.value)
 const scenePipeActive = computed(
-  () => scenePipeActiveN.value || scenePipes.value.filter((p) => p.executing).length
+  () =>
+    scenePipeActiveN.value ||
+    scenePipes.value.filter(
+      (p) => p.status === 'running' || p.status === 'awaiting_approval' || p.executing
+    ).length
 )
 const scenePipeFailed = computed(
   () =>
     scenePipeFailedN.value ||
-    scenePipes.value.filter((p) => p.statuses && p.statuses.some((s) => s === 3)).length
+    scenePipes.value.filter(
+      (p) => p.status === 'failed' || (p.statuses && p.statuses.some((s) => s === 3))
+    ).length
 )
+function flowStepStatusText(st) {
+  if (st.awaiting_approval) return '待批准'
+  if (st.status === 1) return '运行中'
+  if (st.status === 2) return '已完成'
+  if (st.status === 3) return '失败'
+  if (st.status === 4) return '已中止'
+  return '待执行'
+}
+function flowStepBadgeStyle(st) {
+  const base = { cursor: st.seq ? 'pointer' : 'default', marginRight: '4px' }
+  if (st.awaiting_approval) return Object.assign(base, { background: '#fef3c7', color: '#b45309' })
+  if (st.status === 1) return Object.assign(base, { background: '#dbeafe', color: '#1d4ed8' })
+  if (st.status === 2) return Object.assign(base, { background: '#dcfce7', color: '#15803d' })
+  if (st.status === 3) return Object.assign(base, { background: '#fee2e2', color: '#b91c1c' })
+  if (st.status === 4) return Object.assign(base, { background: '#f3f4f6', color: '#6b7280' })
+  return Object.assign(base, { opacity: '0.45' })
+}
 function loadScenePipePage(sceneId, page) {
   if (!sceneId) return
   const repo = (dashData.value && dashData.value.repo) || ''
@@ -5298,26 +4765,48 @@ function loadScenePipePage(sceneId, page) {
   const seq = ++scenePipeSeq.value
   API()
     .get(
-      '/pipeline/' +
-        bare +
-        '?scene_id=' +
-        encodeURIComponent(sceneId) +
-        '&history_limit=' +
-        PIPE_SIZE +
-        '&history_offset=' +
-        p * PIPE_SIZE +
-        rkQs
+      '/pipeline/flow-runs?repo_key=' +
+        encodeURIComponent(repo) +
+        '&scene_id=' +
+        encodeURIComponent(sceneId)
     )
     .then(function (d) {
       if (seq !== scenePipeSeq.value) return // 场景已切换
       pipesLoading.value = false
-      let rows = (d.history || []).slice()
-      if (d.active && p === 0) rows = [d.active].concat(rows)
-      scenePipes.value = rows
-      scenePipeTotal.value = (d.history_total || 0) + (d.active ? 1 : 0)
-      scenePipeHasMore.value = !!d.history_has_more
-      scenePipeActiveN.value = d.active_count || 0
-      scenePipeFailedN.value = d.failed_count || 0
+      const frList = Array.isArray(d.flow_runs) ? d.flow_runs : []
+      if (frList.length) {
+        const mapped = frList.map(function (fr) {
+          const nodes = (fr.flow_graph && fr.flow_graph.nodes) || []
+          const smap = fr.step_states || {}
+          const steps = nodes
+            .filter(function (n) {
+              return n && n.kind === 'agent_step' && n.enabled !== false
+            })
+            .map(function (n) {
+              const s = smap[n.id] || {}
+              return {
+                id: n.id,
+                label: n.label || n.id,
+                status: Number(s.status || 0),
+                seq: Number(s.seq || 0),
+                awaiting_approval: !!s.awaiting_approval,
+              }
+            })
+          return Object.assign({}, fr, { _flow_steps: steps })
+        })
+        const start = p * PIPE_SIZE
+        scenePipes.value = mapped.slice(start, start + PIPE_SIZE)
+        scenePipeTotal.value = mapped.length
+        scenePipeHasMore.value = start + PIPE_SIZE < mapped.length
+        scenePipeActiveN.value = d.active_count || 0
+        scenePipeFailedN.value = d.failed_count || 0
+      } else {
+        scenePipes.value = []
+        scenePipeTotal.value = 0
+        scenePipeHasMore.value = false
+        scenePipeActiveN.value = 0
+        scenePipeFailedN.value = 0
+      }
     })
     .catch(function (e) {
       if (seq !== scenePipeSeq.value) return
@@ -5329,8 +4818,8 @@ function loadScenePipePage(sceneId, page) {
     })
 }
 function stageLabel(stage) {
-  const map = { vod: 'VOD', issue: 'Issue', coding: 'Coding', qa: 'QA', sre: 'SRE', done: t('dv2.stage_done') }
-  return map[stage] || stage
+  if (stage === 'done') return t('dv2.stage_done')
+  return stage || 'Flow'
 }
 function pipeDuration(p) {
   const d = p.duration
@@ -5346,23 +4835,20 @@ function pipeIssueUrl(p) {
     ? 'https://' + host + '/' + parts[0] + '/' + parts[1] + '/issues/' + num
     : '#'
 }
-function pipeAgentStyle(p, j) {
-  const hasAgent = p.statuses && p.statuses[j] > 0
-  const evSeq =
-    (p.stages && p.stages[j] && p.stages[j].latest_event && p.stages[j].latest_event.seq) || ''
-  return hasAgent && evSeq ? { cursor: 'pointer' } : { opacity: '0.3', cursor: 'default' }
-}
-function pipeAgentClick(p, j) {
-  const hasAgent = p.statuses && p.statuses[j] > 0
-  const evSeq =
-    (p.stages && p.stages[j] && p.stages[j].latest_event && p.stages[j].latest_event.seq) || ''
-  if (hasAgent && evSeq) app().nav('event', evSeq)
-}
 // Issue #166: 场景流水线 → 跳转任务中心对应需求详情
 function jumpFromScenePipeline(p) {
   const issueNum = String(p.issue_id || '').replace(/^#/, '')
   let latestSeq = ''
-  if (p.stages) {
+  if (Array.isArray(p._flow_steps) && p._flow_steps.length) {
+    for (let si = p._flow_steps.length - 1; si >= 0; si--) {
+      if (p._flow_steps[si] && p._flow_steps[si].seq) {
+        latestSeq = p._flow_steps[si].seq
+        break
+      }
+    }
+  }
+  if (!latestSeq && p.root_seq) latestSeq = p.root_seq
+  if (!latestSeq && p.stages) {
     for (let si = p.stages.length - 1; si >= 0; si--) {
       if (p.statuses && p.statuses[si] > 0) {
         const ev = p.stages[si] && p.stages[si].latest_event
@@ -5449,7 +4935,6 @@ onMounted(function () {
   // 引擎弹窗内的场景筛选下拉靠 outside-click 收起（技能面板已改弹窗，不再由这里关闭）
   document.addEventListener('click', onDocClick)
   // #3355：节点插件中文名映射（installed ∪ 市场）
-  loadPluginNameMap()
   installNavGuard()
   if (props.initialData) {
     // renderDashboard(data) 契约：app.js 加载数据后注入
@@ -8325,5 +7810,57 @@ onBeforeUnmount(function () {
   border-top: 1px solid var(--hairline);
   margin-top: 12px;
   padding-top: 16px;
+}
+/* 主页全屏 Flow 大画布顶栏 */
+.dbv-canvas-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--bd, rgba(0, 0, 0, 0.08));
+  background: var(--bg1, #fff);
+}
+.dbv-canvas-top-l {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.dbv-canvas-top-r {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dbv-canvas-repo {
+  font-weight: 700;
+  font-size: 14px;
+}
+.dbv-canvas-sel {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--bd, rgba(0, 0, 0, 0.14));
+  background: var(--bg2, #f8fafc);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+.dbv-canvas-tag {
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(59, 130, 246, 0.12);
+  color: #2563eb;
+  font-weight: 600;
+}
+.dbv-canvas-stat {
+  font-size: 12px;
+  color: var(--t3, #64748b);
+}
+.dbv-canvas-full {
+  width: 100%;
 }
 </style>
