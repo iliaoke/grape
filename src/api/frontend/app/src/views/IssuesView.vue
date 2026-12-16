@@ -310,7 +310,6 @@
               </div>
             </div>
             <div v-html="reviewBannerHtml"></div>
-            <div @click="onPipelineClick($event)" v-html="agentStatusCardHtml"></div>
             <!-- 附件区 -->
             <div class="isk-attach-card">
               <div class="isk-card-tt">{{ td('attachments') }}</div>
@@ -375,7 +374,7 @@
                   ✕ {{ t('cancel_task') }}
                 </button>
                 <button
-                  v-if="sel.status === 'cancelled' || sel.status === 'failed'"
+                  v-if="sel.status === 'cancelled' || sel.status === 'failed' || sel.status === 'stopped'"
                   class="tsk-btn tsk-btn-primary"
                   @click="resumeTask(sel)"
                 >
@@ -389,15 +388,16 @@
                 >
                   ↩ {{ t('reopen_task') }}
                 </button>
+                <button
+                  v-if="canDeleteTask(sel)"
+                  class="tsk-btn tsk-btn-ghost isk-danger"
+                  @click="deleteTask(sel, $event)"
+                >
+                  🗑 删除
+                </button>
               </template>
-              <button
-                class="tsk-btn tsk-btn-ghost isk-handoff"
-                @click="openCrossPipelineModal(sel)"
-              >
-                ⇄ {{ t2('cross_pipeline.handoff_btn') }}
-              </button>
             </div>
-            <!-- 流水线区（异步加载） -->
+            <!-- Flow 执行流水图区（按单次触发聚合，点击步骤查看详情） -->
             <div class="isk-pipeline-card">
               <div
                 v-if="pipeline.loading"
@@ -406,14 +406,143 @@
               >
                 {{ t('loading') }}...
               </div>
-              <template
-                v-else-if="
-                  pipeline.data &&
-                  (pipeline.data.nodes || []).length + (pipeline.data.events || []).length > 0
-                "
-              >
-                <div @click="onPipelineClick($event)" v-html="pipelineCardHtml"></div>
-              </template>
+              <div v-else-if="activeIssueFlowRun" class="isk-card isk-flow-card">
+                <div class="isk-flow-hdr">
+                  <div class="isk-card-tt" style="margin-bottom: 0">
+                    🔀 {{ activeIssueFlowRun.scene_name || 'Flow 流程' }}
+                    <span class="isk-run-badge" :class="'is-' + activeIssueFlowRun.status">
+                      {{ issueRunStatusText(activeIssueFlowRun.status) }}
+                    </span>
+                  </div>
+                  <button type="button" class="isk-flow-link-btn" @click="jumpToPipePage()">
+                    流水线总览 →
+                  </button>
+                </div>
+
+                <!-- 多次触发切换（每次触发为一个整体） -->
+                <div v-if="issueFlowRuns.length > 1" class="isk-run-tabs">
+                  <button
+                    v-for="(fr, idx) in issueFlowRuns"
+                    :key="fr.run_id"
+                    type="button"
+                    class="isk-run-tab"
+                    :class="{ active: activeIssueFlowRun.run_id === fr.run_id }"
+                    @click="selectIssueFlowRun(idx)"
+                  >
+                    <span class="d" :class="'is-' + fr.status"></span>
+                    <span>{{ fr.trigger_label || fr.trigger_event }}</span>
+                    <span class="isk-run-tab-prog">{{ fr.steps_completed }}/{{ fr.steps_total }}</span>
+                  </button>
+                </div>
+
+                <div class="isk-flow-meta">
+                  <span>触发: <b>{{ activeIssueFlowRun.trigger_label }}</b></span>
+                  <span>当前步骤: <b>{{ activeIssueFlowRun.current_step_label }}</b></span>
+                  <span>进度: <b>{{ activeIssueFlowRun.steps_completed }}/{{ activeIssueFlowRun.steps_total }}</b></span>
+                  <span v-if="activeIssueFlowRun.duration">耗时: <b>{{ fmtIssueDur(activeIssueFlowRun.duration) }}</b></span>
+                </div>
+
+                <div v-if="issueFlowPreview && issueFlowPreview.nodes.length" class="isk-flow-stage-scroll">
+                  <div
+                    class="isk-flow-stage"
+                    :style="{ width: issueFlowPreview.width + 'px', height: issueFlowPreview.height + 'px' }"
+                  >
+                    <svg class="isk-flow-svg" :width="issueFlowPreview.width" :height="issueFlowPreview.height">
+                      <defs>
+                        <marker
+                          id="isk-flow-arrow-list"
+                          markerWidth="9"
+                          markerHeight="7"
+                          refX="8"
+                          refY="3.5"
+                          orient="auto"
+                        >
+                          <path d="M0,0 L9,3.5 L0,7 z" fill="currentColor" />
+                        </marker>
+                      </defs>
+                      <g
+                        v-for="e in issueFlowPreview.edges"
+                        :key="e.id"
+                        class="isk-flow-edge"
+                        :class="{ 'is-active': e.active }"
+                      >
+                        <path :d="e.d" class="isk-flow-edge-line" marker-end="url(#isk-flow-arrow-list)" />
+                      </g>
+                    </svg>
+                    <div
+                      v-for="fn in issueFlowPreview.nodes"
+                      :key="fn.id"
+                      :class="[
+                        'isk-fnd',
+                        {
+                          'is-dim': fn.status === 0,
+                          'is-run': fn.status === 1,
+                          'is-done': fn.status === 2,
+                          'is-err': fn.status === 3,
+                          'is-selected': issueSelectedStepId === fn.id,
+                        },
+                      ]"
+                      :style="{
+                        left: fn.px + 'px',
+                        top: fn.py + 'px',
+                        width: fn.w + 'px',
+                        height: fn.h + 'px',
+                      }"
+                      @click="clickIssueFlowStep(fn)"
+                    >
+                      <div class="isk-fnd-bar" :style="{ background: fn.barColor }"></div>
+                      <div class="isk-fnd-head">
+                        <span>{{ fn.icon }}</span>
+                        <span class="isk-fnd-name" :title="fn.label">{{ fn.label }}</span>
+                      </div>
+                      <div class="isk-fnd-sub">{{ fn.sub }}</div>
+                      <div class="isk-fnd-status">
+                        <span class="d" :style="{ background: fn.dotColor }"></span>
+                        <span>{{ fn.statusText }}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 点击步骤后展开的具体信息 -->
+                <div v-if="activeIssueStep" class="isk-step-detail">
+                  <div class="isk-step-detail-hdr">
+                    <div class="isk-step-detail-title">
+                      <span class="isk-step-dot" :style="{ background: activeIssueStep.dotColor }"></span>
+                      <b>{{ activeIssueStep.label }}</b>
+                      <span class="isk-step-st" :style="{ color: activeIssueStep.dotColor }">{{ activeIssueStep.statusText }}</span>
+                    </div>
+                    <div class="isk-step-detail-acts">
+                      <button
+                        v-if="activeIssueStep.seq"
+                        type="button"
+                        class="isk-flow-link-btn"
+                        @click="jumpToNodeEvent(activeIssueStep.seq)"
+                      >
+                        完整日志 #{{ activeIssueStep.seq }} →
+                      </button>
+                      <button type="button" class="isk-step-close" @click="issueSelectedStepId = ''">✕</button>
+                    </div>
+                  </div>
+                  <div class="isk-step-meta">
+                    <span v-if="activeIssueStep.skill">技能: <b>{{ activeIssueStep.skill }}</b></span>
+                    <span v-if="activeIssueStep.started_at">开始: <b>{{ fmtLocal(activeIssueStep.started_at).substring(0, 19) }}</b></span>
+                    <span v-if="activeIssueStep.completed_at">结束: <b>{{ fmtLocal(activeIssueStep.completed_at).substring(0, 19) }}</b></span>
+                    <span v-if="activeIssueStep.duration">耗时: <b>{{ fmtIssueDur(activeIssueStep.duration) }}</b></span>
+                  </div>
+                  <div v-if="activeIssueStep.summary" class="isk-step-sum">{{ activeIssueStep.summary }}</div>
+                  <div v-if="activeIssueStepDetail">
+                    <div v-if="activeIssueStepDetail.loading" class="isk-muted" style="margin-top: 6px">加载步骤日志...</div>
+                    <template v-else>
+                      <div v-if="activeIssueStepDetail.error" class="isk-step-err">{{ activeIssueStepDetail.error }}</div>
+                      <pre v-if="activeIssueStepDetail.output" class="isk-step-pre">{{ activeIssueStepDetail.output }}</pre>
+                    </template>
+                  </div>
+                </div>
+              </div>
+              <div v-else class="isk-card isk-muted" style="text-align: center; padding: 16px">
+                暂无 Flow 触发记录
+              </div>
             </div>
           </template>
           <div v-else class="tsk-empty" style="border: none">
@@ -424,8 +553,28 @@
         </div>
       </div>
 
-      <!-- ═══ 看板模式：六状态列 ═══ -->
-      <div v-else class="isk-boardwrap">
+      <!-- ═══ 看板模式：6 列 Flow 状态看板（含待批准列） ═══ -->
+      <div v-else class="isk-board-outer">
+        <div v-if="!tasksLoading && !filtered.length && !pendingApprovalCount" class="isk-flow-onboard">
+          <div class="isk-flow-onboard-l">
+            <span class="isk-flow-onboard-ico">🔀</span>
+            <div>
+              <div class="isk-flow-onboard-t">当前暂无运行中的 Flow</div>
+              <div class="isk-flow-onboard-sub">
+                新建需求或触发仓库 Issue / PR 事件后，将按 Flow 画布自动流转执行
+              </div>
+            </div>
+          </div>
+          <div class="isk-flow-onboard-acts">
+            <button class="tsk-btn tsk-btn-primary" @click="openCreateModal">
+              + 新建需求触发 Flow
+            </button>
+            <button class="tsk-btn tsk-btn-ghost" @click="G.app.nav('dash')">
+              编辑 Flow 画布 →
+            </button>
+          </div>
+        </div>
+        <div class="isk-boardwrap">
         <!-- Issue #2649：整刷失败保留旧帧，给可重试软横幅（不清空看板） -->
         <div v-if="boardRefreshFailed" class="isk-board-banner">
           <span>⚠ {{ t('board.refresh_failed_keep') }}</span>
@@ -452,6 +601,96 @@
             <span class="isk-board-cnt">{{ boardColCount(col.k) }}</span>
           </div>
           <div class="isk-board-body" @scroll.passive="onBoardScroll(col.k, $event)">
+            <template v-if="col.k === 'awaiting_approval'">
+              <div
+                v-if="!pendingApprovalsList.length && !unmatchedApprovalTasks.length"
+                class="isk-board-empty"
+              >
+                当前没有待批准的请求
+              </div>
+              <div
+                v-for="ap in pendingApprovalsList"
+                :key="ap.id"
+                class="isk-bcard isk-apr-bcard"
+              >
+                <div class="isk-bcard-in">
+                  <div class="isk-bcard-top">
+                    <span class="isk-bcard-left">
+                      <span class="isk-apr-pill">✋ 待批准</span>
+                      <span v-if="ap.issue_number" class="isk-muted">#{{ ap.issue_number }}</span>
+                      <span v-else-if="ap.pr_number" class="isk-muted">PR #{{ ap.pr_number }}</span>
+                    </span>
+                    <span class="isk-bcard-right">
+                      <span class="isk-apr-mode">{{ ap.mode === 'pause' ? '异步暂停' : '同步等待' }}</span>
+                    </span>
+                  </div>
+                  <p class="isk-bcard-title">{{ ap.title }}</p>
+                  <div v-if="ap.summary" class="isk-apr-bsum">{{ ap.summary }}</div>
+                  <details v-if="ap.details" class="isk-apr-bdet" @click.stop>
+                    <summary>查看详情</summary>
+                    <pre>{{ ap.details }}</pre>
+                  </details>
+                  <div class="isk-apr-bact" @click.stop>
+                    <input
+                      v-model="approvalComments[ap.id]"
+                      type="text"
+                      class="isk-apr-binput"
+                      placeholder="审批意见（可选）..."
+                      :disabled="!!approvalDeciding[ap.id]"
+                    />
+                    <div class="isk-apr-bbtns">
+                      <button
+                        class="isk-apr-btn isk-apr-btn-approve"
+                        :disabled="!!approvalDeciding[ap.id]"
+                        @click="decideApproval(ap, 'approved')"
+                      >
+                        {{ approvalDeciding[ap.id] === 'approved' ? '提交中...' : '✓ 批准' }}
+                      </button>
+                      <button
+                        class="isk-apr-btn isk-apr-btn-reject"
+                        :disabled="!!approvalDeciding[ap.id]"
+                        @click="decideApproval(ap, 'rejected')"
+                      >
+                        {{ approvalDeciding[ap.id] === 'rejected' ? '提交中...' : '✕ 拒绝' }}
+                      </button>
+                    </div>
+                  </div>
+                  <div class="isk-bcard-meta">
+                    <span class="isk-ellipsis">{{ bareRepo(ap.repo_key) || '—' }}</span>
+                    <span>{{ formatApprovalTime(ap.created_at).substring(5, 16) }}</span>
+                  </div>
+                </div>
+              </div>
+              <div
+                v-for="tk in unmatchedApprovalTasks"
+                :key="tk.id"
+                :class="[
+                  'isk-bcard',
+                  sel && sel.id === tk.id ? 'isk-bcard-sel' : '',
+                ]"
+                @click="openDetailFromBoard(tk)"
+              >
+                <div class="isk-bcard-in">
+                  <div class="isk-bcard-top">
+                    <span class="isk-bcard-left"
+                      ><span class="isk-muted">{{ tk.issue_number ? '#' + tk.issue_number : '' }}</span></span>
+                    <span class="isk-bcard-right">
+                      <span class="isk-apr-pill">✋ 待批准</span>
+                    </span>
+                  </div>
+                  <p class="isk-bcard-title">{{ tk.title || '' }}</p>
+                  <div class="isk-bcard-meta">
+                    <span class="isk-ellipsis">{{
+                      cardOwner(tk)
+                        ? '👤 ' + displayPerson(cardOwner(tk), cardOwnerNickname(tk))
+                        : bareRepo(tk.repo_key)
+                    }}</span>
+                    <span>{{ (tk.created_at || '').substring(5, 10) }}</span>
+                  </div>
+                </div>
+              </div>
+            </template>
+            <template v-else>
             <div v-if="!boardGrouped[col.k].length" class="isk-board-empty">
               {{ t('empty.no_tasks_desc') }}
             </div>
@@ -480,6 +719,15 @@
                       @click.stop="abortTakeover(tk)"
                       >{{ t('takeover.active') }}</span
                     >
+                    <button
+                      v-if="canDeleteTask(tk)"
+                      type="button"
+                      class="isk-bcard-del"
+                      title="删除需求卡片"
+                      @click.stop="deleteTask(tk, $event)"
+                    >
+                      🗑
+                    </button>
                   </span>
                 </div>
                 <p class="isk-bcard-title">{{ tk.title || '' }}</p>
@@ -488,6 +736,9 @@
                     cardOwner(tk)
                       ? '👤 ' + displayPerson(cardOwner(tk), cardOwnerNickname(tk))
                       : bareRepo(tk.repo_key)
+                  }}</span>
+                  <span v-if="stepProgressText(tk)" class="isk-bcard-step">{{
+                    stepProgressText(tk)
                   }}</span>
                   <span>{{ (tk.created_at || '').substring(5, 10) }}</span>
                 </div>
@@ -507,7 +758,9 @@
                 >— {{ t('tab.all') }} {{ boardGrouped[col.k].length }} —</span
               >
             </div>
+            </template>
           </div>
+        </div>
         </div>
       </div>
     </template>
@@ -616,7 +869,7 @@
             </button>
           </template>
           <button
-            v-if="detailView.status === 'cancelled' || detailView.status === 'failed'"
+            v-if="detailView.status === 'cancelled' || detailView.status === 'failed' || detailView.status === 'stopped'"
             class="tsk-btn tsk-btn-primary"
             @click="resumeTask(detailView)"
           >
@@ -629,6 +882,13 @@
             @click="reopenTask(detailView, $event)"
           >
             ↩ {{ t('reopen_task') }}
+          </button>
+          <button
+            v-if="canDeleteTask(detailView)"
+            class="tsk-btn tsk-btn-ghost isk-danger"
+            @click="deleteTask(detailView, $event)"
+          >
+            🗑 删除
           </button>
           <button
             class="tsk-btn tsk-btn-ghost isk-handoff"
@@ -735,23 +995,145 @@
             </div>
           </div>
         </div>
-        <div
-          class="isk-vhtml-agent"
-          @click="onPipelineClick($event)"
-          v-html="agentStatusCardHtml"
-        ></div>
         <div class="isk-pipeline-card">
           <div v-if="pipeline.loading" class="isk-muted" style="text-align: center; padding: 20px">
             {{ t('loading') }}...
           </div>
-          <template
-            v-else-if="
-              pipeline.data &&
-              (pipeline.data.nodes || []).length + (pipeline.data.events || []).length > 0
-            "
-          >
-            <div @click="onPipelineClick($event)" v-html="pipelineCardHtml"></div>
-          </template>
+          <div v-else-if="activeIssueFlowRun" class="isk-card isk-flow-card">
+            <div class="isk-flow-hdr">
+              <div class="isk-card-tt" style="margin-bottom: 0">
+                🔀 {{ activeIssueFlowRun.scene_name || 'Flow 流程' }}
+                <span class="isk-run-badge" :class="'is-' + activeIssueFlowRun.status">
+                  {{ issueRunStatusText(activeIssueFlowRun.status) }}
+                </span>
+              </div>
+              <button type="button" class="isk-flow-link-btn" @click="jumpToPipePage()">
+                流水线总览 →
+              </button>
+            </div>
+
+            <div v-if="issueFlowRuns.length > 1" class="isk-run-tabs">
+              <button
+                v-for="(fr, idx) in issueFlowRuns"
+                :key="fr.run_id"
+                type="button"
+                class="isk-run-tab"
+                :class="{ active: activeIssueFlowRun.run_id === fr.run_id }"
+                @click="selectIssueFlowRun(idx)"
+              >
+                <span class="d" :class="'is-' + fr.status"></span>
+                <span>{{ fr.trigger_label || fr.trigger_event }}</span>
+                <span class="isk-run-tab-prog">{{ fr.steps_completed }}/{{ fr.steps_total }}</span>
+              </button>
+            </div>
+
+            <div class="isk-flow-meta">
+              <span>触发: <b>{{ activeIssueFlowRun.trigger_label }}</b></span>
+              <span>当前步骤: <b>{{ activeIssueFlowRun.current_step_label }}</b></span>
+              <span>进度: <b>{{ activeIssueFlowRun.steps_completed }}/{{ activeIssueFlowRun.steps_total }}</b></span>
+              <span v-if="activeIssueFlowRun.duration">耗时: <b>{{ fmtIssueDur(activeIssueFlowRun.duration) }}</b></span>
+            </div>
+
+            <div v-if="issueFlowPreview && issueFlowPreview.nodes.length" class="isk-flow-stage-scroll">
+              <div
+                class="isk-flow-stage"
+                :style="{ width: issueFlowPreview.width + 'px', height: issueFlowPreview.height + 'px' }"
+              >
+                <svg class="isk-flow-svg" :width="issueFlowPreview.width" :height="issueFlowPreview.height">
+                  <defs>
+                    <marker
+                      id="isk-flow-arrow-board"
+                      markerWidth="9"
+                      markerHeight="7"
+                      refX="8"
+                      refY="3.5"
+                      orient="auto"
+                    >
+                      <path d="M0,0 L9,3.5 L0,7 z" fill="currentColor" />
+                    </marker>
+                  </defs>
+                  <g
+                    v-for="e in issueFlowPreview.edges"
+                    :key="e.id"
+                    class="isk-flow-edge"
+                    :class="{ 'is-active': e.active }"
+                  >
+                    <path :d="e.d" class="isk-flow-edge-line" marker-end="url(#isk-flow-arrow-board)" />
+                  </g>
+                </svg>
+                <div
+                  v-for="fn in issueFlowPreview.nodes"
+                  :key="fn.id"
+                  :class="[
+                    'isk-fnd',
+                    {
+                      'is-dim': fn.status === 0,
+                      'is-run': fn.status === 1,
+                      'is-done': fn.status === 2,
+                      'is-err': fn.status === 3,
+                      'is-selected': issueSelectedStepId === fn.id,
+                    },
+                  ]"
+                  :style="{
+                    left: fn.px + 'px',
+                    top: fn.py + 'px',
+                    width: fn.w + 'px',
+                    height: fn.h + 'px',
+                  }"
+                  @click="clickIssueFlowStep(fn)"
+                >
+                  <div class="isk-fnd-bar" :style="{ background: fn.barColor }"></div>
+                  <div class="isk-fnd-head">
+                    <span>{{ fn.icon }}</span>
+                    <span class="isk-fnd-name" :title="fn.label">{{ fn.label }}</span>
+                  </div>
+                  <div class="isk-fnd-sub">{{ fn.sub }}</div>
+                  <div class="isk-fnd-status">
+                    <span class="d" :style="{ background: fn.dotColor }"></span>
+                    <span>{{ fn.statusText }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="activeIssueStep" class="isk-step-detail">
+              <div class="isk-step-detail-hdr">
+                <div class="isk-step-detail-title">
+                  <span class="isk-step-dot" :style="{ background: activeIssueStep.dotColor }"></span>
+                  <b>{{ activeIssueStep.label }}</b>
+                  <span class="isk-step-st" :style="{ color: activeIssueStep.dotColor }">{{ activeIssueStep.statusText }}</span>
+                </div>
+                <div class="isk-step-detail-acts">
+                  <button
+                    v-if="activeIssueStep.seq"
+                    type="button"
+                    class="isk-flow-link-btn"
+                    @click="jumpToNodeEvent(activeIssueStep.seq)"
+                  >
+                    完整日志 #{{ activeIssueStep.seq }} →
+                  </button>
+                  <button type="button" class="isk-step-close" @click="issueSelectedStepId = ''">✕</button>
+                </div>
+              </div>
+              <div class="isk-step-meta">
+                <span v-if="activeIssueStep.skill">技能: <b>{{ activeIssueStep.skill }}</b></span>
+                <span v-if="activeIssueStep.started_at">开始: <b>{{ fmtLocal(activeIssueStep.started_at).substring(0, 19) }}</b></span>
+                <span v-if="activeIssueStep.completed_at">结束: <b>{{ fmtLocal(activeIssueStep.completed_at).substring(0, 19) }}</b></span>
+                <span v-if="activeIssueStep.duration">耗时: <b>{{ fmtIssueDur(activeIssueStep.duration) }}</b></span>
+              </div>
+              <div v-if="activeIssueStep.summary" class="isk-step-sum">{{ activeIssueStep.summary }}</div>
+              <div v-if="activeIssueStepDetail">
+                <div v-if="activeIssueStepDetail.loading" class="isk-muted" style="margin-top: 6px">加载步骤日志...</div>
+                <template v-else>
+                  <div v-if="activeIssueStepDetail.error" class="isk-step-err">{{ activeIssueStepDetail.error }}</div>
+                  <pre v-if="activeIssueStepDetail.output" class="isk-step-pre">{{ activeIssueStepDetail.output }}</pre>
+                </template>
+              </div>
+            </div>
+          </div>
+          <div v-else class="isk-card isk-muted" style="text-align: center; padding: 16px">
+            暂无 Flow 触发记录
+          </div>
         </div>
       </template>
     </div>
@@ -900,7 +1282,6 @@ import { stripRepoPrefix } from '../lib/repo-key.js'
 // Issue #6693：事件返回落点判定（有真实 Issue 号且带仓库才直达详情）
 import { resolveBackTarget } from '../lib/event-issue-nav.js'
 import { buildPersonalOrgMap, isPersonalOrg } from '../lib/personalOrg.js'
-import { rowsFromNodes, rowsFromStatuses } from '../lib/agentStatusCard.js'
 import {
   boardFrameKey,
   createBoardRound,
@@ -1014,6 +1395,7 @@ const TASK_DEFAULTS = {
   'status.tag_awaiting_input': '待澄清',
   'status.tag_pending_review': '待审核',
   'status.tag_completed': '已完成',
+  'status.tag_stopped': '已中止',
   'status.tag_cancelled': '已取消',
   'status.tag_failed': '失败待处置',
   'status.detail_completed': '已完成',
@@ -1164,57 +1546,8 @@ function esc(s) {
 // 列表里必须折叠到原事件上，否则用户会把它读成「派了一个没人接的任务」。
 // 口径单一来源：后端 attach_trace_origins 在事件上写 `is_trace` / `trace_kind` /
 // `trace_marks`，前端只消费，不再各自维护事件类型表（QA #5402 第二轮 CS1-11）。
-function isSystemTraceEvent(e) {
-  return !!(e && e.is_trace === true)
-}
-function traceKindLabel(kind) {
-  if (kind === 'stalled') return t('stalled_badge')
-  if (kind === 'blocked') return t('blocked_badge')
-  return t('retry_badge')
-}
-// 原事件行尾的留痕徽标：按种类分别计数（重派/停滞/阻塞），不再一律写成「已重派」。
-function traceBadges(e) {
-  const marks = e && e.trace_marks
-  if (!marks || typeof marks !== 'object') {
-    // 兼容老响应：只有 retry_count 时仍按重派徽标渲染。
-    return e && e.retry_count > 0
-      ? ' <span class="isk-retry-badge">↻ ' + esc(t('retry_badge')) + ' ×' + Number(e.retry_count) + '</span>'
-      : ''
-  }
-  return ['retry', 'stalled', 'blocked']
-    .filter(function (k) { return Number(marks[k]) > 0 })
-    .map(function (k) {
-      return ' <span class="isk-retry-badge">↻ ' + esc(traceKindLabel(k)) + ' ×' + Number(marks[k]) + '</span>'
-    })
-    .join('')
-}
 function currentRepo() {
   return app().currentRepo ? app().currentRepo() : null
-}
-// 事件时间友好格式（与老 _fmtEventTime 等价）
-function fmtEventTime(utcStr) {
-  if (!utcStr) return ''
-  const local = fmtLocal(utcStr)
-  if (!local) return utcStr
-  const d = new Date(local.replace(' ', 'T'))
-  if (isNaN(d.getTime())) return local
-  let diff = Date.now() - d.getTime()
-  if (diff < 0) diff = 0
-  const mins = Math.floor(diff / 60000)
-  if (mins < 1) return '刚刚'
-  if (mins < 60) return mins + '分钟前'
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return hours + '小时前'
-  const pad = (n) => String(n).padStart(2, '0')
-  return (
-    pad(d.getMonth() + 1) +
-    '-' +
-    pad(d.getDate()) +
-    ' ' +
-    pad(d.getHours()) +
-    ':' +
-    pad(d.getMinutes())
-  )
 }
 function formatSize(bytes) {
   if (bytes < 1024) return bytes + 'B'
@@ -1253,10 +1586,11 @@ function toggleSort() {
 function mapStatusL(tk) {
   if (tk.status === 'cancelled') return 'cancelled'
   if (tk.status === 'failed') return 'failed'
+  if (tk.status === 'stopped' || tk.stage === 'stopped') return 'stopped'
   if (tk.status === 'completed' || tk.stage === 'done') return 'done'
   if (tk.status === 'pending_review' || tk.stage === 'pending_review') return 'pending_review'
   if (tk.status === 'awaiting_input') return 'awaiting_input'
-  if (['vod', 'issue', 'coding', 'qa', 'sre'].includes(tk.stage)) return 'in_progress'
+  if (tk.stage && !['done', 'stopped', 'pending_review', 'synthetic/pr'].includes(tk.stage)) return 'in_progress'
   if (tk.status === 'processing') return 'in_progress'
   return 'pending'
 }
@@ -1270,6 +1604,7 @@ const STATUS_VIEW_MAP = {
   awaiting_input: { api: ['awaiting_input'], labelKey: 'status.tag_awaiting_input', fallback: '待澄清' },
   pending_review: { api: ['pending_review'], labelKey: 'status.tag_pending_review', fallback: '待审核' },
   done: { api: ['completed'], labelKey: 'status.tag_completed', fallback: '已完成', strip: true },
+  stopped: { api: ['stopped'], labelKey: 'status.tag_stopped', fallback: '已中止' },
   cancelled: { api: ['cancelled'], labelKey: 'status.tag_cancelled', fallback: '已取消' },
   failed: { api: ['failed'], labelKey: 'status.tag_failed', fallback: '失败待处置' },
 }
@@ -1302,34 +1637,13 @@ const STATUS_COLORS = {
   awaiting_input: 'var(--or)',
   pending_review: 'var(--g)',
   done: 'var(--g)',
+  stopped: '#f59e0b',
   cancelled: 'var(--t3)',
   failed: '#ef4444',
 }
-const STAGE_LABELS = computed(() => ({
-  vod: 'VOD',
-  issue: 'ISSUE',
-  coding: 'Coding',
-  qa: 'QA',
-  sre: 'SRE',
-  pending_review: t('status.tag_pending_review') || '待审核',
-  done: t('status.tag_completed') || '已完成',
-  '': '—',
-}))
-// 阶段标签色同走语义 token：vod=粉、issue=红、coding=accent、qa=紫、sre=橙、
-// 待审核/完成=绿。
-const STAGE_COLORS = {
-  vod: 'var(--pk)',
-  issue: 'var(--r)',
-  coding: 'var(--a)',
-  qa: 'var(--pu)',
-  sre: 'var(--or)',
-  pending_review: 'var(--g)',
-  done: 'var(--g)',
-  '': 'var(--t3)',
-}
 // Issue #4238：卡片终态判定单点（completed/cancelled/failed 均不可再走确认完成/管理员确认）。
 function isTerminal(status) {
-  return status === 'completed' || status === 'cancelled' || status === 'failed'
+  return status === 'completed' || status === 'cancelled' || status === 'failed' || status === 'stopped'
 }
 function statusInfo(tk) {
   const ms = mapStatusL(tk)
@@ -1513,25 +1827,115 @@ function switchViewMode(mode) {
   filterStatuses.value = []
   filterAssignees.value = []
   loadTasks()
+  loadApprovals()
 }
 
-// ═══════════ 看板 ═══════════
+// ═══════════ 手动批准（待批准列表 + 批准/拒绝） ═══════════
+const approvalsList = ref([])
+const pendingApprovalCount = ref(0)
+const approvalsLoading = ref(false)
+const approvalStatusFilter = ref('pending')
+const approvalComments = reactive({})
+const approvalDeciding = reactive({})
+let approvalPollTimer = null
+
+function formatApprovalTime(ts) {
+  if (!ts) return ''
+  try {
+    const d = new Date(ts)
+    if (Number.isNaN(d.getTime())) return String(ts)
+    const pad = (n) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  } catch {
+    return String(ts)
+  }
+}
+
+async function loadApprovals() {
+  approvalsLoading.value = true
+  try {
+    const repo = repoOf()
+    const repoKey = repo ? repo.repoKey || repo.fullName || '' : ''
+    const params = new URLSearchParams()
+    params.set('status', approvalStatusFilter.value || 'pending')
+    if (repoKey) params.set('repo_key', repoKey)
+    const res = await fetch('/api/approvals?' + params.toString(), { credentials: 'same-origin' })
+    if (!res.ok) return
+    const data = await res.json()
+    if (data && data.ok) {
+      approvalsList.value = Array.isArray(data.approvals) ? data.approvals : []
+      pendingApprovalCount.value = Number(data.pending_count || 0)
+    }
+  } catch {
+    /* 轮询静默忽略网络抖动 */
+  } finally {
+    approvalsLoading.value = false
+  }
+}
+
+async function decideApproval(ap, decision) {
+  if (!ap || !ap.id || approvalDeciding[ap.id]) return
+  approvalDeciding[ap.id] = decision
+  try {
+    const comment = (approvalComments[ap.id] || '').trim()
+    const res = await fetch('/api/approvals/' + encodeURIComponent(ap.id) + '/decide', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ decision, comment }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok || !data.ok) {
+      alert(data.detail || '审批提交失败')
+      return
+    }
+    delete approvalComments[ap.id]
+    await loadApprovals()
+    if (boardPagedView.value) loadBoardAll({ merge: true })
+    else loadTasks({ merge: true })
+    if (detailTarget.value) refreshActivePipeline()
+  } catch (e) {
+    alert('审批请求异常：' + (e && e.message ? e.message : e))
+  } finally {
+    delete approvalDeciding[ap.id]
+  }
+}
+
+const pendingApprovalsList = computed(() =>
+  (approvalsList.value || []).filter((ap) => ap && ap.status === 'pending')
+)
+const unmatchedApprovalTasks = computed(() => {
+  const coveredIssues = new Set(
+    pendingApprovalsList.value
+      .map((ap) => String(ap.issue_number || '').trim())
+      .filter(Boolean)
+  )
+  return (boardGrouped.value.awaiting_approval || []).filter(
+    (tk) => !coveredIssues.has(String(tk.issue_number || '').trim())
+  )
+})
+
+// ═══════════ 看板（6 列 Flow 视图：含待批准） ═══════════
+const FLOW_COL_OF_STATUS = {
+  pending: 'pending',
+  in_progress: 'in_progress',
+  awaiting_input: 'awaiting_approval',
+  pending_review: 'in_progress',
+  stopped: 'stopped',
+  failed: 'failed',
+  done: 'done',
+  cancelled: 'stopped',
+}
+function boardColOf(tk) {
+  return FLOW_COL_OF_STATUS[mapStatusL(tk)] || 'pending'
+}
 const boardCols = computed(() => [
-  { k: 'pending', lbl: STATUS_LABELS.value.pending, color: STATUS_COLORS.pending },
-  { k: 'in_progress', lbl: STATUS_LABELS.value.in_progress, color: STATUS_COLORS.in_progress },
-  { k: 'failed', lbl: STATUS_LABELS.value.failed, color: STATUS_COLORS.failed },
-  {
-    k: 'awaiting_input',
-    lbl: STATUS_LABELS.value.awaiting_input,
-    color: STATUS_COLORS.awaiting_input,
-  },
-  {
-    k: 'pending_review',
-    lbl: STATUS_LABELS.value.pending_review,
-    color: STATUS_COLORS.pending_review,
-  },
-  { k: 'done', lbl: STATUS_LABELS.value.done, color: STATUS_COLORS.done },
-  { k: 'cancelled', lbl: STATUS_LABELS.value.cancelled, color: STATUS_COLORS.cancelled },
+  { k: 'pending', lbl: '待执行', color: STATUS_COLORS.pending },
+  { k: 'in_progress', lbl: '执行中', color: STATUS_COLORS.in_progress },
+  { k: 'awaiting_approval', lbl: '待批准', color: '#8b5cf6' },
+  { k: 'stopped', lbl: '已中止', color: STATUS_COLORS.stopped },
+  { k: 'failed', lbl: '执行失败', color: STATUS_COLORS.failed },
+  { k: 'done', lbl: '已完成', color: STATUS_COLORS.done },
 ])
 const boardGrouped = computed(() => {
   const grouped = {}
@@ -1539,34 +1943,33 @@ const boardGrouped = computed(() => {
     grouped[c.k] = []
   })
   filtered.value.forEach((tk) => {
-    grouped[mapStatusL(tk)].push(tk)
+    const colK = boardColOf(tk)
+    if (grouped[colK]) grouped[colK].push(tk)
   })
   return grouped
 })
 
-// ═══════════ Issue #1077-F：看板按列独立分页 ═══════════
-// 每列一条游标，首屏 30 条；列内触底只拉该列下一页（不靠整页哨兵）。
-// 约束：服务端只能按 issue.status 过滤，而看板列是 status+stage 的派生映射，
-// 所以「待处理」「进行中」共享同一游标（statuses=active,processing），
-// 行最终落哪一列仍由 mapStatusL 决定（同一行不会重复渲染）。
+// ═══════════ 看板按列独立分页（4 游标收敛） ═══════════
 const BOARD_CURSOR_OF_COL = {
   pending: 'active_flow',
   in_progress: 'active_flow',
-  awaiting_input: 'awaiting_input',
-  pending_review: 'pending_review',
-  done: 'done',
-  cancelled: 'cancelled',
+  awaiting_approval: 'active_flow',
+  stopped: 'stopped',
   failed: 'failed',
+  done: 'done',
 }
-// Issue #4234：游标 statuses 口径同样由 STATUS_VIEW_MAP 派生（待处理+进行中共用一条
-// active_flow 游标 = 两列 api 集合并集，值仍为 'active,processing'，行为不变）
 const BOARD_CURSOR_STATUSES = {
-  active_flow: [...new Set([...TASK_STATUS_TO_API.pending, ...TASK_STATUS_TO_API.in_progress])].join(','),
-  awaiting_input: TASK_STATUS_TO_API.awaiting_input.join(','),
-  pending_review: TASK_STATUS_TO_API.pending_review.join(','),
-  done: TASK_STATUS_TO_API.done.join(','),
-  cancelled: TASK_STATUS_TO_API.cancelled.join(','),
+  active_flow: [
+    ...new Set([
+      ...TASK_STATUS_TO_API.pending,
+      ...TASK_STATUS_TO_API.in_progress,
+      ...TASK_STATUS_TO_API.awaiting_input,
+      ...TASK_STATUS_TO_API.pending_review,
+    ]),
+  ].join(','),
+  stopped: [...new Set([...TASK_STATUS_TO_API.stopped, ...TASK_STATUS_TO_API.cancelled])].join(','),
   failed: TASK_STATUS_TO_API.failed.join(','),
+  done: TASK_STATUS_TO_API.done.join(','),
 }
 const colCursor = reactive({}) // cursor -> {page, hasMore, loading, total, seq}
 // Issue #2649：整刷回合化（旧前端 issues.js 的语义等价迁移）
@@ -1858,6 +2261,9 @@ function onBoardScroll(colKey, ev) {
 // 列头计数：单列游标给「已加载/服务端总数」；共享游标（待处理+进行中）只给已加载数，
 // 因为一份 total 覆盖两列，直接展示会误导。
 function boardColCount(colKey) {
+  if (colKey === 'awaiting_approval') {
+    return String(pendingApprovalsList.value.length + unmatchedApprovalTasks.value.length)
+  }
   const loadedN = boardGrouped.value[colKey] ? boardGrouped.value[colKey].length : 0
   if (!boardPagedView.value) return String(loadedN)
   const key = BOARD_CURSOR_OF_COL[colKey]
@@ -1867,19 +2273,36 @@ function boardColCount(colKey) {
   return loadedN + '/' + cur.total
 }
 
+function stepProgressText(tk) {
+  if (tk && Number(tk.flow_steps_total) > 0) {
+    return `${Number(tk.flow_steps_completed) || 0}/${Number(tk.flow_steps_total)}`
+  }
+  const steps = Array.isArray(tk && tk.agent_statuses) ? tk.agent_statuses : []
+  if (!steps.length) return ''
+  const doneCnt = steps.filter((s) => s && (s.status === 'completed' || s.status === 'done')).length
+  return `${doneCnt}/${steps.length}`
+}
 function isRunning(tk) {
-  return (
-    mapStatusL(tk) === 'in_progress' &&
-    tk.is_running &&
-    ['vod', 'issue', 'coding', 'qa', 'sre'].includes(tk.stage || '')
-  )
+  return mapStatusL(tk) === 'in_progress' && !!tk.is_running
 }
 function stageLabel(tk) {
-  const st = tk.stage || ''
-  return STAGE_LABELS.value[st] || st || '—'
+  if (!tk) return 'Flow'
+  const ms = mapStatusL(tk)
+  if (ms === 'done' || tk.stage === 'done') return t('status.tag_completed') || '已完成'
+  if (tk.flow_step_label && String(tk.flow_step_label).toUpperCase() !== 'VOD') {
+    return tk.flow_step_label
+  }
+  if (tk.scene_name) return tk.scene_name
+  return 'Flow'
 }
 function stageColor(tk) {
-  return STAGE_COLORS[tk.stage || ''] || 'var(--t3)'
+  const ms = mapStatusL(tk)
+  if (ms === 'done') return 'var(--g)'
+  if (ms === 'failed') return '#ef4444'
+  if (ms === 'awaiting_input') return 'var(--or)'
+  if (ms === 'pending_review') return 'var(--g)'
+  if (ms === 'cancelled') return 'var(--t3)'
+  return 'var(--a)'
 }
 function stageStyle(tk) {
   const c = stageColor(tk)
@@ -1903,11 +2326,26 @@ const detailTarget = computed(
 const detailCardHtml = computed(() => {
   const tk = detailTarget.value
   if (!tk || tk.is_pr_event) return ''
-  // Issue #4234：详情状态点改走 mapStatusL 派生口径（与看板列/卡片同源）——
-  // status=active 且 stage 已在流水线内时不再误显「待处理」
-  const ms = mapStatusL(tk)
+  // 优先与当前 Flow Run 共享实时整体状态与当前步骤，避免老旧 issue.status/stage 滞后
+  const sameTask = !!pipeline.data && String(pipeline.taskId) === String(tk.id)
+  const fr = sameTask ? activeIssueFlowRun.value : null
+  const ms = fr
+    ? fr.status === 'running' || fr.status === 'pending'
+      ? 'in_progress'
+      : fr.status === 'awaiting_approval'
+        ? 'awaiting_input'
+        : fr.status === 'completed'
+          ? 'done'
+          : fr.status === 'failed'
+            ? 'failed'
+            : fr.status === 'stopped'
+              ? 'stopped'
+              : mapStatusL(tk)
+    : mapStatusL(tk)
   const isDone = ms === 'done'
   const isProc = ms === 'in_progress'
+  const isAwait = ms === 'awaiting_input'
+  const isStopped = ms === 'stopped'
   const isCancelled = ms === 'cancelled'
   const isFailed = ms === 'failed'
   const reasonText =
@@ -1919,16 +2357,23 @@ const detailCardHtml = computed(() => {
           ? t('status.reason_bot_takeover')
           : tk.completed_reason === 'user_cancelled'
             ? t('cancel_task') || '已取消'
-            : tk.completed_reason || ''
+            : tk.completed_reason === 'flow_stopped'
+              ? '（流程中途停止）'
+              : tk.completed_reason || ''
   const tagText = isCancelled
     ? t('status.tag_cancelled') || '已取消'
-    : isFailed
-      ? t('status.tag_failed') || '失败待处置'
-      : isDone
-        ? t('status.detail_completed') + reasonText
-        : isProc
-          ? t('status.detail_processing')
-          : t('status.detail_pending')
+    : isAwait && fr && fr.status === 'awaiting_approval'
+      ? '✋ 等待人工批准'
+      : isStopped
+        ? (t('status.tag_stopped') || '已中止') + (tk.completed_reason === 'flow_stopped' ? '（流程中途停止）' : '')
+        : isFailed
+          ? t('status.tag_failed') || '失败待处置'
+          : isDone
+            ? t('status.detail_completed') + reasonText
+            : isProc
+              ? t('status.detail_processing')
+              : t('status.detail_pending')
+  const curStepDisplay = (fr && fr.current_step_label) || stageLabel(tk)
   const sceneName = tk.scene_id ? tk.scene_name || tk.scene_id : '—'
   const sceneBadge =
     tk.scene_source === 'vod'
@@ -1947,13 +2392,15 @@ const detailCardHtml = computed(() => {
   const issueLink = vcsUrl(tk.repo_key, (tk.is_pr ? '/pull/' : '/issues/') + tk.issue_number)
   const statusColor = isDone
     ? 'var(--g)'
-    : isCancelled
-      ? 'var(--t3)'
-      : isFailed
-        ? '#ef4444'
-        : isProc
-          ? '#3b82f6'
-          : 'var(--t3)'
+    : isStopped
+      ? '#d97706'
+      : isCancelled
+        ? 'var(--t3)'
+        : isFailed
+          ? '#ef4444'
+          : isProc
+            ? '#3b82f6'
+            : 'var(--t3)'
   return `
     <div class="isk-card isk-card-rel">
       <div class="isk-card-tt">${esc(td('detail_title'))}</div>
@@ -1962,92 +2409,13 @@ const detailCardHtml = computed(() => {
       <div class="isk-row"><span>${esc(td('detail.assignee'))}</span><b title="${esc(cardOwner(tk))}">${esc(displayPerson(cardOwner(tk), cardOwnerNickname(tk)))}</b></div>
       <div class="isk-row"><span>${tk.is_pr ? 'PR' : 'Issue'}</span><b><a href="${esc(issueLink)}" target="_blank" rel="noopener" class="isk-link">#${tk.issue_number} ↗</a></b></div>
       <div class="isk-row"><span>${esc(td('detail.repo'))}</span><b>${esc(bareRepo(tk.repo_key))}</b></div>
-      <div class="isk-row"><span>Stage</span><b>${esc(stageLabel(tk))}</b></div>
+      <div class="isk-row"><span>当前步骤</span><b>${esc(curStepDisplay)}</b></div>
       <div class="isk-row"><span>${esc(t('pipeline_scene'))}</span><b>${esc(sceneName)}${sceneBadge}</b></div>
       <div class="isk-row"><span>${esc(t('task_mode'))}</span><b>${subtaskBadge}${esc(parentIssue)}</b></div>
       <div class="isk-row"><span>${esc(td('detail.created_at'))}</span><b>${esc(fmtLocal(tk.created_at).substring(0, 16))}</b></div>
       ${tk.completed_at ? `<div class="isk-row"><span>${esc(td('detail.completed_at'))}</span><b>${esc(fmtLocal(tk.completed_at).substring(0, 16))}</b></div>` : ''}
       ${tk.task_description ? `<div class="isk-row isk-row-col isk-row-last"><span style="margin-bottom:4px">${esc(td('detail.no_description') || '任务描述')}</span><div class="isk-desc">${esc(tk.task_description)}</div></div>` : ''}
     </div>`
-})
-
-// ═══════════ Agent 节点状态卡（Issue #126 等价） ═══════════
-const agentStatusCardHtml = computed(() => {
-  const tk = detailTarget.value
-  // PR 伪卡片仍不显示该卡（AC：PR 订阅卡无 AGENT 节点概念）
-  if (!tk || tk.is_pr_event) return ''
-  // Issue #4707：节点集合按本 Issue 实际场景派生——优先消费 pipeline.nodes（与下方
-  // 「流水线场景」卡同一批对象，天然按场景配置、任意视图/入口同一详情接口）；
-  // pipeline.data 未就绪（刷新在途/首帧）时，用该需求「上一帧」节点集合过滤
-  // tk.agent_statuses 兜底；从未成功加载过（无帧）→ 整卡不渲染，绝不回退固定 5 节点
-  // （否则 4 节点场景的 SRE 又被画回来）。
-  const sameTask = !!pipeline.data && String(pipeline.taskId) === String(tk.id)
-  const freshNodes = sameTask ? pipeline.data.nodes || [] : []
-  const frameNodes =
-    pipeline.frame && String(pipeline.frame.taskId) === String(tk.id)
-      ? pipeline.frame.nodes || []
-      : []
-  let statuses = []
-  if (freshNodes.length) statuses = rowsFromNodes(freshNodes)
-  else if (frameNodes.length) statuses = rowsFromStatuses(frameNodes, tk.agent_statuses)
-  if (!statuses.length) return ''
-  const sm = {
-    pending: {
-      color: 'var(--t3)',
-      bg: 'var(--chip-bg)',
-      icon: '○',
-      label: t('agent_status.pending'),
-    },
-    running: { color: '#3b82f6', bg: '#3b82f6', icon: '●', label: t('agent_status.running') },
-    completed: { color: 'var(--g)', bg: 'var(--g)', icon: '✓', label: t('agent_status.completed') },
-    failed: { color: '#ef4444', bg: '#ef4444', icon: '✕', label: t('agent_status.failed') },
-    failed_passed: {
-      color: 'var(--chart-warn)',
-      bg: 'var(--chart-warn)',
-      icon: '!',
-      label: t('agent_status.failed_passed'),
-    },
-    cancelled: {
-      color: 'var(--t3)',
-      bg: 'var(--chip-bg)',
-      icon: '⊘',
-      label: t('agent_status.cancelled'),
-    },
-    skipped: {
-      color: 'var(--t3)',
-      bg: 'var(--chip-bg)',
-      icon: '–',
-      label: t('agent_status.skipped'),
-    },
-  }
-  let html =
-    '<div class="isk-card"><div class="isk-card-tt">' + esc(t('agent_status.title')) + '</div>'
-  html += '<div class="isk-nodebar">'
-  statuses.forEach(function (s, i) {
-    const si = sm[s.status] || sm.pending
-    const isRunningS = s.status === 'running'
-    const isCompletedS = s.status === 'completed'
-    const isFailedS = s.status === 'failed'
-    const isPassedFailS = s.status === 'failed_passed'
-    // Pulse via a class: Vue renames @keyframes inside a scoped style block
-    // (iskPulse-<hash>) and never rewrites an inline animation name, so an
-    // inline `animation:iskPulse ...` silently stops matching and the dot
-    // stops breathing.
-    const pulseCls = isRunningS ? ' isk-pulse' : ''
-    const seq = s.latest_seq
-    const clickable = (isRunningS || isCompletedS || isFailedS || isPassedFailS) && seq
-    const clickAttr = clickable ? ` data-isk-jump="${seq}" style="cursor:pointer"` : ''
-    html += `<div class="isk-node"${clickAttr}>`
-    html += `<div class="isk-node-dot${pulseCls}" style="background:${si.bg}">${si.icon}</div>`
-    html += `<span class="isk-node-lbl" style="color:${si.color}">${esc(s.label || s.agent || '')}</span>`
-    html += '</div>'
-    if (i < statuses.length - 1) {
-      const lineCol = isCompletedS ? 'var(--g)' : isFailedS ? '#ef4444' : 'rgba(0,0,0,.1)'
-      html += `<div class="isk-node-line" style="background:${lineCol}"></div>`
-    }
-  })
-  html += '</div></div>'
-  return html
 })
 
 // ═══════════ Issue #539：需求级业务状态 + SRE 验收结论 ═══════════
@@ -2057,252 +2425,227 @@ const agentStatusCardHtml = computed(() => {
 const reviewBannerHtml = computed(() => {
   const data = pipelineData()
   const reviewStatus = data.review_status || ''
-  const sre = data.sre_result || null
-  const rr = (sre && sre.result_ref) || null
-  if (reviewStatus !== 'pending_review' && !rr) return ''
-  let html = ''
-  if (reviewStatus === 'pending_review') {
-    html +=
-      '<div class="isk-review-banner"><span class="isk-review-ic">◉</span><span><b>' +
-      esc(t('status.tag_pending_review')) +
-      '</b> — ' +
-      esc(td('review_status.pending_review_hint')) +
-      '</span></div>'
-  }
-  if (rr) {
-    const tr = (sre && sre.task_ref) || {}
-    let body
-    if (rr.status === 'available' && rr.summary) {
-      body = '<div class="isk-sre-summary">' + esc(String(rr.summary)) + '</div>'
-    } else if (rr.status === 'pending') {
-      body = '<div class="isk-sre-muted">' + esc(td('review_status.sre_pending')) + '</div>'
-    } else {
-      body = '<div class="isk-sre-muted">' + esc(td('review_status.sre_unavailable')) + '</div>'
-    }
-    let trLine = ''
-    if (tr.task_id) {
-      trLine =
-        '<div class="isk-sre-tref">' +
-        esc(td('review_status.sre_task_ref')) +
-        ': <b>' +
-        esc(String(tr.task_id)) +
-        '</b>' +
-        (tr.task_status ? ' (' + esc(String(tr.task_status)) + ')' : '') +
-        '</div>'
-    }
-    html +=
-      '<div class="isk-card"><div class="isk-card-tt">' +
-      esc(td('review_status.sre_result_title')) +
-      '</div>' +
-      body +
-      trLine +
-      '</div>'
-  }
-  return html
+  if (reviewStatus !== 'pending_review') return ''
+  return (
+    '<div class="isk-review-banner"><span class="isk-review-ic">◉</span><span><b>' +
+    esc(t('status.tag_pending_review')) +
+    '</b> — ' +
+    esc(td('review_status.pending_review_hint')) +
+    '</span></div>'
+  )
 })
 
 // ═══════════ 流水线卡片（等价老 _renderPipelineSection，data-isk-act 委托） ═══════════
 function pipelineData() {
-  // Issue #4707：data 若属于别的需求（切换详情时旧帧按「保留旧帧」策略仍在），对本需求视为空，
-  // 避免把上一条需求的流水线/节点画到当前卡片上；「保留旧帧」只服务本需求刷新在途/失败。
   const tk = detailTarget.value
   if (tk && pipeline.taskId !== null && String(pipeline.taskId) !== String(tk.id)) return {}
   return pipeline.data || {}
 }
-const pipelineCardHtml = computed(() => {
+
+// ═══════════ Flow Run 视图（按单次触发聚合 + 点击步骤展开详情） ═══════════
+const issueFlowRunIdx = ref(0)
+const issueSelectedStepId = ref('')
+const issueStepEventCache = ref({})
+
+const issueFlowRuns = computed(() => {
   const data = pipelineData()
-  const nodes = data.nodes || []
-  const events = data.events || []
-  if (!nodes.length && !events.length) return ''
-  let html = '<div class="isk-card isk-card-click" data-isk-act="pipepage">'
-  html += '<div class="isk-card-tt">' + esc(t('pipeline_scene')) + '</div>'
-  // Issue #329: 接续来源标注
-  const sourceIssue =
-    data.source_issue_number ||
-    (data.carried_context && data.carried_context.source_issue_number) ||
-    ''
-  const sourceScene =
-    (data.carried_context && data.carried_context.source_scene_name) ||
-    (data.carried_context && data.carried_context.source_scene_id) ||
-    ''
-  if (sourceIssue) {
-    let label = '⇄ 接续自 #' + sourceIssue
-    if (sourceScene) label += '（' + sourceScene + '）'
-    html += `<div class="isk-contin">${label}</div>`
-  }
-  // Issue #2432：失败节点提示（失败状态 + 失败节点名，不展示失败原因）
-  if (data.failed_node_name) {
-    html +=
-      '<div style="font-size:11px;color:var(--r);background:rgba(255,59,48,.08);' +
-      'border-radius:8px;padding:6px 10px;margin-bottom:10px"><b>' +
-      esc(tp('status_failed')) +
-      '</b> · ' +
-      esc(String(data.failed_node_name)) +
-      '</div>'
-  }
-  // 节点进度条
-  if (nodes.length > 0) {
-    html += '<div class="isk-flowbar">'
-    nodes.forEach(function (n, i) {
-      const ns = n.node_status
-      const isCompleted = ns === 'completed' || ns === 2
-      const isCurrent = ns === 'current' || ns === 1
-      const isFailed = ns === 'failed' || ns === 3
-      // Issue #6539: failed earlier, later stages already advanced.
-      const isPassedFail = ns === 'failed_passed' || ns === 6
-      const isCancelledN = ns === 'cancelled' || ns === 4
-      const isSkipped = ns === 'skipped' || ns === 5
-      const col = isCompleted
-        ? 'var(--g)'
-        : isCurrent
-          ? 'var(--a-text)'
-          : isFailed
-            ? 'var(--r)'
-            : isPassedFail
-              ? 'var(--chart-warn)'
-              : isCancelledN
-                ? 'var(--t3)'
-                : isSkipped
-                  ? 'var(--t3)'
-                  : 'var(--t3)'
-      const bg = isCompleted
-        ? 'var(--g)'
-        : isCurrent
-          ? 'var(--a-text)'
-          : isFailed
-            ? 'var(--r)'
-            : isPassedFail
-              ? 'var(--chart-warn)'
-              : isCancelledN
-                ? 'var(--t3)'
-                : isSkipped
-                  ? 'var(--t3)'
-                  : 'var(--chip-bg)'
-      // Pulse via a class, for the same reason as the agent-status dots above.
-      const pulseCls = isCurrent ? ' isk-pulse' : ''
-      const nodeSeq = (n.latest_event && n.latest_event.seq) || ''
-      // Issue #566：failed/cancelled 终态节点也可点进事件详情执行重新派发
-      const clickable = isCurrent || isCompleted || isFailed || isPassedFail || isCancelledN
-      const clickAttr = clickable
-        ? nodeSeq
-          ? ` data-isk-jump="${nodeSeq}"`
-          : ' data-isk-act="pipepage"'
-        : ''
-      const cursor = clickable ? ';cursor:pointer' : ''
-      const icon = isCompleted
-        ? '✓'
-        : isFailed
-          ? '✕'
-          : isPassedFail
-            ? '!'
-            : isCancelledN
-              ? '⊘'
-              : isSkipped
-                ? '–'
-                : i + 1
-      html += `<div class="isk-fnode"${clickAttr} style="cursor:${clickable ? 'pointer' : 'default'}">`
-      html += `<div class="isk-fdot${pulseCls}" style="background:${bg}">${icon}</div>`
-      html += `<span class="isk-flbl" style="color:${col}${cursor}">${esc(n.name || n.id || '')}`
-      if (isPassedFail) {
-        html += `<span style="font-size:10px;color:var(--chart-warn);margin-left:4px">${esc(tp('status_failed_passed'))}</span>`
-      }
-      html += '</span>'
-      html += '</div>'
-      if (i < nodes.length - 1) {
-        const nextNs = nodes[i + 1].node_status
-        const nextCompleted = nextNs === 'completed' || nextNs === 2
-        const lineCol = nextCompleted || isCompleted ? 'var(--g)' : 'rgba(0,0,0,.1)'
-        html += `<div class="isk-fline" style="background:${lineCol}"></div>`
-      }
-    })
-    html += '</div>'
-  }
-  // 事件历史
-  if (events.length > 0) {
-    html += '<div class="isk-card-tt isk-mt4">' + esc(t('event_history')) + '</div>'
-    html += '<div class="isk-evlist">'
-    // 系统留痕行折叠：能定位到原事件的就整条隐藏（信息并到原事件行尾的「已重派」徽标），
-    // 原事件不在本次窗口内时降级成一条可跳转到原事件的紧凑行。
-    const _visibleSeq = {}
-    events.forEach(function (e) {
-      if (!isSystemTraceEvent(e)) _visibleSeq[String(e.seq)] = true
-    })
-    const _rows = []
-    events.forEach(function (e) {
-      if (isSystemTraceEvent(e)) {
-        const origin = e.origin_event_seq ? String(e.origin_event_seq) : ''
-        if (origin && _visibleSeq[origin]) return
-        _rows.push({ e: e, trace: true })
-        return
-      }
-      _rows.push({ e: e })
-    })
-    _rows.forEach(function (row, i) {
-      const e = row.e
-      const isTrace = !!row.trace
-      const isLast = i === _rows.length - 1
-      const statusCol =
-        e.status === 'completed'
-          ? 'var(--g)'
-          : e.status === 'failed'
-            ? '#ef4444'
-            : e.status === 'cancelled'
-              ? 'var(--t3)'
-              : '#3b82f6'
-      const statusIcon =
-        e.status === 'completed'
-          ? '✓'
-          : e.status === 'failed'
-            ? '✕'
-            : e.status === 'cancelled'
-              ? '○'
-              : '●'
-      const isCrossScene =
-        e.event_type === 'cross_scene_handoff' || e.event_type === 'assignee_changed'
-      const crossIcon = isCrossScene ? '⇄ ' : ''
-      const crossBadge =
-        isCrossScene && e.scene_id
-          ? ' <span class="isk-cross-badge">' + esc(e.scene_id) + '</span>'
-          : ''
-      const retryBadge = traceBadges(e)
-      // 留痕行点击落到它指向的原事件（那里才有引擎与执行日志）
-      const evSeq = isTrace
-        ? e.origin_event_seq || e.seq || ''
-        : e.seq || ''
-      const evAttr = evSeq ? ` data-isk-jump="${evSeq}"` : ''
-      const typeLabel = isTrace
-        ? traceKindLabel(e.trace_kind) + (e.origin_event_seq ? ' → #' + e.origin_event_seq : '')
-        : e.agent_type || e.event_type || ''
-      html += `<div class="isk-evrow"${evAttr}>`
-      html += '<div class="isk-ev-left">'
-      html += `<div class="isk-ev-dot" style="color:${statusCol};background:color-mix(in srgb, ${statusCol} 10%, transparent)">${statusIcon}</div>`
-      if (!isLast) html += '<div class="isk-ev-line"></div>'
-      html += '</div>'
-      html += '<div class="isk-ev-main">'
-      html += `<div class="isk-ev-head"><span class="isk-ev-type">${crossIcon}${esc(typeLabel)}${crossBadge}${retryBadge}</span><span class="isk-ev-time">${esc(fmtEventTime(e.created_at))}</span></div>`
-      if (e.title) html += `<div class="isk-ev-title">${esc(e.title)}</div>`
-      if (e.summary) html += `<div class="isk-ev-sum">${esc(e.summary)}</div>`
-      html += '</div></div>'
-    })
-    html += '</div>'
-  }
-  html += '</div>'
-  return html
+  return Array.isArray(data.flow_runs) ? data.flow_runs : []
 })
-// 流水线卡片内点击：委托分发（v-html 坑，批8同款）
-function onPipelineClick(ev) {
-  const jump = ev.target.closest('[data-isk-jump]')
-  if (jump) {
-    ev.stopPropagation()
-    jumpToNodeEvent(Number(jump.dataset.iskJump))
-    return
+const activeIssueFlowRun = computed(() => {
+  const list = issueFlowRuns.value
+  if (!list.length) return null
+  return list[issueFlowRunIdx.value] || list[0]
+})
+
+function issueRunStatusText(st) {
+  if (st === 'running') return '运行中'
+  if (st === 'completed') return '已完成'
+  if (st === 'stopped') return '已中止'
+  if (st === 'failed') return '失败'
+  return '等待中'
+}
+function fmtIssueDur(d) {
+  return d ? (d >= 60 ? Math.floor(d / 60) + 'm ' + Math.round(d % 60) + 's' : d + 's') : '—'
+}
+function issueFlowStatusColor(sc) {
+  return sc === 2 ? '#22c55e' : sc === 1 ? '#3b82f6' : sc === 3 ? '#ef4444' : '#94a3b8'
+}
+function issueFlowStatusLabel(sc, kind) {
+  if (kind === 'trigger') return sc >= 2 ? '已触发' : '监听中'
+  if (sc === 1) return '进行中'
+  if (sc === 2) return '已完成'
+  if (sc === 3) return '失败'
+  return '待处理'
+}
+
+const issueFlowPreview = computed(() => {
+  const fr = activeIssueFlowRun.value
+  const fg = fr && fr.flow_graph
+  if (!fg || !Array.isArray(fg.nodes) || !fg.nodes.length) return null
+  const stepStates = fr.step_states || {}
+  const rawNodes = fg.nodes
+  let minX = Infinity
+  let minY = Infinity
+  for (const n of rawNodes) {
+    minX = Math.min(minX, Number(n.x || 0))
+    minY = Math.min(minY, Number(n.y || 0))
   }
-  const act = ev.target.closest('[data-isk-act="pipepage"]')
-  if (act) {
-    ev.stopPropagation()
-    jumpToPipePage()
+  if (!isFinite(minX)) minX = 0
+  if (!isFinite(minY)) minY = 0
+  const SCALE_X = 0.62
+  const SCALE_Y = 0.58
+  const PAD = 14
+  const mapped = rawNodes.map((n) => {
+    const kind = n.kind || 'agent_step'
+    const w = kind === 'trigger' ? 142 : 172
+    const h = 78
+    const px = Math.round((Number(n.x || 0) - minX) * SCALE_X) + PAD
+    const py = Math.round((Number(n.y || 0) - minY) * SCALE_Y) + PAD
+    const ss = stepStates[n.id] || {}
+    const status = typeof ss.status === 'number' ? ss.status : 0
+    const icon = kind === 'trigger' ? '⚡' : kind === 'action' ? '📡' : '🤖'
+    const barColor =
+      kind === 'trigger'
+        ? 'linear-gradient(90deg, #f59e0b, #ef4444)'
+        : kind === 'action'
+          ? 'linear-gradient(90deg, #10b981, #14b8a6)'
+          : 'linear-gradient(90deg, #2563eb, #3b82f6)'
+    const sub =
+      kind === 'trigger'
+        ? n.event_type || 'trigger'
+        : kind === 'action'
+          ? n.action_type || 'action'
+          : n.skill_display_name || n.skill || '主 Agent'
+    return {
+      id: n.id,
+      kind,
+      label: n.label || n.id,
+      px,
+      py,
+      w,
+      h,
+      status,
+      icon,
+      barColor,
+      sub,
+      seq: ss.seq || 0,
+      started_at: ss.started_at || '',
+      completed_at: ss.completed_at || '',
+      duration: ss.duration || null,
+      summary: ss.summary || '',
+      result: ss.result || '',
+      error: ss.error || '',
+      skill: ss.skill || n.skill_display_name || n.skill || '',
+      dotColor: issueFlowStatusColor(status),
+      statusText: issueFlowStatusLabel(status, kind),
+    }
+  })
+  const sortedByPos = mapped.slice().sort((a, b) => a.py - b.py || a.px - b.px)
+  for (let i = 0; i < sortedByPos.length; i++) {
+    const cur = sortedByPos[i]
+    for (let j = 0; j < i; j++) {
+      const prev = sortedByPos[j]
+      const xOverlap = cur.px < prev.px + prev.w + 14 && cur.px + cur.w + 14 > prev.px
+      if (xOverlap && cur.py < prev.py + prev.h + 12) {
+        cur.py = prev.py + prev.h + 12
+      }
+    }
+  }
+  const byId = {}
+  let maxW = 460
+  let maxH = 112
+  for (const fn of mapped) {
+    byId[fn.id] = fn
+    maxW = Math.max(maxW, fn.px + fn.w + PAD)
+    maxH = Math.max(maxH, fn.py + fn.h + PAD)
+  }
+  const edges = (fg.edges || [])
+    .map((e) => {
+      const s = byId[e.from]
+      const d = byId[e.to]
+      if (!s || !d) return null
+      const x1 = s.px + s.w
+      const y1 = s.py + s.h / 2
+      const x2 = d.px
+      const y2 = d.py + d.h / 2
+      const dx = Math.max(30, Math.abs(x2 - x1) * 0.45)
+      return {
+        id: e.id,
+        d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`,
+        active: s.status >= 1 && d.status >= 1,
+      }
+    })
+    .filter(Boolean)
+  return { nodes: mapped, edges, width: maxW, height: maxH }
+})
+
+const activeIssueStep = computed(() => {
+  if (!issueSelectedStepId.value || !issueFlowPreview.value) return null
+  return issueFlowPreview.value.nodes.find((n) => n.id === issueSelectedStepId.value) || null
+})
+const activeIssueStepDetail = computed(() => {
+  const st = activeIssueStep.value
+  if (!st) return null
+  if (st.kind === 'trigger' || st.kind === 'action') {
+    if (st.result || st.error) {
+      return { loading: false, output: st.result || '', error: st.error || '' }
+    }
+    if (st.kind === 'action' && st.seq) {
+      return issueStepEventCache.value[String(st.seq)] || null
+    }
+    return null
+  }
+  if (!st.seq) return null
+  return issueStepEventCache.value[String(st.seq)] || null
+})
+
+function fetchIssueStepEvent(seq) {
+  const key = String(seq || '')
+  if (!key || !G.API || issueStepEventCache.value[key]) return
+  issueStepEventCache.value = Object.assign({}, issueStepEventCache.value, {
+    [key]: { loading: true, output: '', error: '' },
+  })
+  G.API.get('/events/' + encodeURIComponent(key))
+    .then(function (d) {
+      const ev = (d && d.event) || d || {}
+      const out = ev.result || ev.output || ev.summary || ev.log || ''
+      const err = ev.error || ''
+      issueStepEventCache.value = Object.assign({}, issueStepEventCache.value, {
+        [key]: { loading: false, output: String(out || ''), error: String(err || '') },
+      })
+    })
+    .catch(function () {
+      issueStepEventCache.value = Object.assign({}, issueStepEventCache.value, {
+        [key]: { loading: false, output: '', error: '' },
+      })
+    })
+}
+
+function selectIssueFlowRun(idx) {
+  issueFlowRunIdx.value = idx
+  const fr = issueFlowRuns.value[idx]
+  issueSelectedStepId.value = (fr && fr.current_step_id) || ''
+  if (issueSelectedStepId.value && fr && fr.step_states && fr.step_states[issueSelectedStepId.value]) {
+    const seq = fr.step_states[issueSelectedStepId.value].seq
+    if (seq) fetchIssueStepEvent(seq)
   }
 }
+
+function clickIssueFlowStep(fn) {
+  if (!fn) return
+  issueSelectedStepId.value = issueSelectedStepId.value === fn.id ? '' : fn.id
+  if (issueSelectedStepId.value && fn.seq) {
+    fetchIssueStepEvent(fn.seq)
+  }
+}
+
+watch(
+  () => pipeline.taskId,
+  () => {
+    issueFlowRunIdx.value = 0
+    issueSelectedStepId.value = ''
+  }
+)
 function jumpToNodeEvent(seq) {
   if (!seq) return
   G.window._taskDetailFromScene = null
@@ -2731,15 +3074,17 @@ function loadDetailExtras(tk) {
   pipeline.loading = true
   const reqTaskId = tk.id
   API()
-    .get('/issues/' + tk.id + '/pipeline')
+    .get('/pipeline/flow-runs?task_id=' + encodeURIComponent(tk.id))
     .then(function (data) {
       pipeline.loading = false
       pipeline.data = data
       pipeline.taskId = reqTaskId
+      syncTaskFromFlowRun(reqTaskId, data)
       if (data && (data.nodes || []).length) {
         // 上一帧节点集合：pipeline.data 未就绪时按它过滤 agent_statuses 兜底（Issue #4707）
         pipeline.frame = { taskId: reqTaskId, nodes: data.nodes }
       }
+      armPollTimer()
     })
     .catch(function () {
       // 失败保留旧帧：pipeline.data / pipeline.frame 都不动
@@ -2891,6 +3236,47 @@ function adminConfirmTaskDone(tk, event) {
             return t('operation_failed', { msg: (e.detail && e.detail.message) || e.message })
           }
         )
+      },
+    },
+    event
+  )
+}
+function canDeleteTask(tk) {
+  if (!tk || !tk.id || tk.is_pr_event) return false
+  if (isRunning(tk)) return false
+  return tk.status !== 'processing'
+}
+function deleteTask(tk, event) {
+  if (!canDeleteTask(tk)) return
+  grapeConfirm(
+    {
+      title: '删除需求卡片',
+      message: '确定从需求中心删除该需求卡片吗？（仅移除本地需求记录，不会删除代码仓远端 Issue）',
+      confirmText: '删除',
+      danger: true,
+      onConfirm: function () {
+        API()
+          .del('/issues/' + tk.id)
+          .then(function () {
+            const delId = String(tk.id)
+            tasks.value = tasks.value.filter(function (item) {
+              return String(item.id) !== delId
+            })
+            if (sel.value && String(sel.value.id) === delId) sel.value = null
+            if (detailView.value && String(detailView.value.id) === delId) detailView.value = null
+            app().showToast('已删除需求卡片')
+            if (boardPagedView.value) {
+              resetBoardCursors()
+              loadBoardAll()
+            } else {
+              loadTasks(true)
+            }
+          })
+          .catch(function (e) {
+            app().showToast(
+              t('operation_failed', { msg: (e.detail && e.detail.message) || e.message || e })
+            )
+          })
       },
     },
     event
@@ -3901,23 +4287,92 @@ function notePollFailure(e) {
     if (pollTimer) armPollTimer()
   }
 }
+function syncTaskFromFlowRun(taskId, pipeResp) {
+  const fr = pipeResp && (pipeResp.flow_run || (Array.isArray(pipeResp.flow_runs) && pipeResp.flow_runs[0]))
+  if (!fr || !taskId) return
+  const nextStatus =
+    fr.status === 'running' || fr.status === 'pending'
+      ? 'processing'
+      : fr.status === 'awaiting_approval'
+        ? 'awaiting_input'
+        : fr.status === 'completed'
+          ? 'completed'
+          : fr.status === 'failed'
+            ? 'failed'
+            : fr.status === 'stopped'
+              ? 'stopped'
+              : ''
+  if (!nextStatus) return
+  const applyTo = function (obj) {
+    if (!obj || String(obj.id) !== String(taskId)) return
+    if (obj.status !== 'cancelled') obj.status = nextStatus
+    if (fr.current_step_label) {
+      obj.stage = fr.current_step_label
+      obj.flow_step_label = fr.current_step_label
+    }
+    if (typeof fr.steps_total === 'number' && fr.steps_total > 0) {
+      obj.flow_steps_total = fr.steps_total
+      obj.flow_steps_completed = Number(fr.steps_completed) || 0
+    }
+    obj.is_running = fr.status === 'running'
+  }
+  applyTo(detailView.value)
+  applyTo(sel.value)
+  tasks.value.forEach(applyTo)
+}
+let _pipeRefreshBusy = false
+function refreshActivePipeline() {
+  const tk = detailTarget.value
+  if (!tk || tk.is_pr_event || _pipeRefreshBusy) return
+  _pipeRefreshBusy = true
+  const reqTaskId = tk.id
+  API()
+    .get('/pipeline/flow-runs?task_id=' + encodeURIComponent(tk.id))
+    .then(function (data) {
+      _pipeRefreshBusy = false
+      if (!detailTarget.value || String(detailTarget.value.id) !== String(reqTaskId)) return
+      pipeline.data = data
+      pipeline.taskId = reqTaskId
+      syncTaskFromFlowRun(reqTaskId, data)
+    })
+    .catch(function () {
+      _pipeRefreshBusy = false
+    })
+}
+function hasActiveFlowDetail() {
+  const tk = detailTarget.value
+  if (!tk || tk.is_pr_event) return false
+  const sameTask = !!pipeline.data && String(pipeline.taskId) === String(tk.id)
+  const fr = sameTask ? activeIssueFlowRun.value : null
+  return !!(fr && (fr.status === 'running' || fr.status === 'pending' || fr.status === 'awaiting_approval'))
+}
 // Issue #3734：按当前节奏挂表（先清旧 timer，确保任何路径都不会双定时器）
+// 有进行中的 Flow 详情时自动切到 6s 快轮询，否则回退标准 POLL_INTERVAL_MS
 function armPollTimer() {
   if (pollTimer) clearInterval(pollTimer)
   pollTimer = null
-  if (!sessionExpired.value) pollTimer = setInterval(pollTick, pollIntervalMs)
+  if (sessionExpired.value) return
+  const effMs = hasActiveFlowDetail() ? Math.min(pollIntervalMs, 6000) : pollIntervalMs
+  pollTimer = setInterval(pollTick, effMs)
 }
 function pollTick() {
   if (sessionExpired.value) {
     stopPoll()
     return
   }
-  const needRefresh = tasks.value.some(function (tk) {
-    return (
-      ((tk.status === 'active' || tk.status === 'processing') && tk.scene_source !== 'vod') ||
-      tk.status === 'processing'
-    )
-  })
+  const activeDetail = hasActiveFlowDetail()
+  if (activeDetail) {
+    refreshActivePipeline()
+  }
+  const needRefresh =
+    activeDetail ||
+    tasks.value.some(function (tk) {
+      return (
+        ((tk.status === 'active' || tk.status === 'processing' || tk.status === 'awaiting_input') &&
+          tk.scene_source !== 'vod') ||
+        tk.status === 'processing'
+      )
+    })
   if (needRefresh) {
     // Issue #926：分屏视图只刷新第 1 屏做增量对账，不重置已滚动加载的分屏
     if (boardPagedView.value) loadBoardAll({ merge: true })
@@ -4014,6 +4469,8 @@ onMounted(function () {
   G.window._pendingTaskDetailId = null
   loadTasks()
   loadTakeovers()
+  loadApprovals()
+  approvalPollTimer = setInterval(loadApprovals, 15000)
   startPoll()
   loadDeployLink()
   armLoadWatchdog()
@@ -4022,6 +4479,7 @@ onBeforeUnmount(function () {
   G.window.removeEventListener('grape:session-expired', onSessionExpired)
   disarmLoadWatchdog()
   stopPoll()
+  if (approvalPollTimer) clearInterval(approvalPollTimer)
   teardownListObserver()
   if (deployLongPressTimer) clearTimeout(deployLongPressTimer)
 })
@@ -4767,6 +5225,58 @@ onBeforeUnmount(function () {
   margin-top: -12px;
 }
 /* 看板 */
+.isk-board-outer {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+.isk-flow-onboard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 0.5px solid var(--b, #e8e8ed);
+  background: var(--s, rgba(255, 255, 255, 0.72));
+  flex-shrink: 0;
+}
+.isk-flow-onboard-l {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.isk-flow-onboard-ico {
+  font-size: 20px;
+  line-height: 1;
+}
+.isk-flow-onboard-t {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--t1);
+}
+.isk-flow-onboard-sub {
+  font-size: 12px;
+  color: var(--t3);
+  margin-top: 2px;
+}
+.isk-flow-onboard-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.isk-bcard-step {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--a);
+  background: color-mix(in srgb, var(--a) 10%, transparent);
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
 .isk-boardwrap {
   position: relative;
   flex: 1;
@@ -4818,14 +5328,9 @@ onBeforeUnmount(function () {
   font-size: 12px;
 }
 .isk-board-col {
-  /* Issue #5539: 7 status columns x min 240px = 1740px, while a 1440 viewport
-     gives the board ~1138px -- the last column is clipped in half with no
-     scroll hint, which reads as "broken layout". Narrow the base to 168px
-     (7 cols ~ 1124px) so 1440 fits on one screen; <=1280 still falls back
-     to horizontal scrolling. */
-  min-width: 152px;
-  max-width: 300px;
-  flex: 1 1 152px;
+  min-width: 220px;
+  max-width: none;
+  flex: 1 1 0;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -4974,6 +5479,26 @@ onBeforeUnmount(function () {
 .isk-bcard-meta span:last-child {
   margin-left: auto;
   white-space: nowrap;
+}
+.isk-bcard-del {
+  opacity: 0;
+  border: none;
+  background: transparent;
+  color: var(--t3, #86868b);
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: opacity 0.15s, background 0.15s, color 0.15s;
+}
+.isk-bcard:hover .isk-bcard-del,
+.isk-bcard-del:focus-visible {
+  opacity: 1;
+}
+.isk-bcard-del:hover {
+  background: rgba(239, 68, 68, 0.12);
+  color: #ef4444;
 }
 /* 全屏详情页 */
 .isk-detailpage {
@@ -5361,5 +5886,561 @@ onBeforeUnmount(function () {
 .isk :deep(.isk-fdot.isk-pulse),
 .isk :deep(.isk-node-dot.isk-pulse) {
   animation: iskPulse 1.2s ease-in-out infinite;
+}
+.isk-flow-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.isk-flow-link-btn {
+  border: 1px solid var(--bd, rgba(0, 0, 0, 0.1));
+  background: var(--bg2, #f8fafc);
+  color: var(--a, #0071e3);
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.isk-run-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--bg2, #f1f5f9);
+  color: var(--t2, #475569);
+}
+.isk-run-badge.is-running {
+  background: rgba(59, 130, 246, 0.12);
+  color: #2563eb;
+}
+.isk-run-badge.is-completed {
+  background: rgba(34, 197, 94, 0.12);
+  color: #15803d;
+}
+.isk-run-badge.is-stopped {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+.isk-run-badge.is-failed {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+.isk-run-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.isk-run-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--bd, rgba(0, 0, 0, 0.1));
+  background: var(--bg2, #f8fafc);
+  font-size: 11px;
+  cursor: pointer;
+  color: var(--t2, #475569);
+}
+.isk-run-tab.active {
+  border-color: #2563eb;
+  background: rgba(59, 130, 246, 0.1);
+  color: #2563eb;
+  font-weight: 600;
+}
+.isk-run-tab .d {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+.isk-run-tab .d.is-running { background: #3b82f6; }
+.isk-run-tab .d.is-completed { background: #22c55e; }
+.isk-run-tab .d.is-stopped { background: #f59e0b; }
+.isk-run-tab .d.is-failed { background: #ef4444; }
+.isk-run-tab-prog {
+  opacity: 0.75;
+}
+.isk-flow-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--t2, #475569);
+  margin-bottom: 10px;
+}
+.isk-flow-stage-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--bd, rgba(0, 0, 0, 0.08));
+  border-radius: 10px;
+  background: var(--bg2, #f8fafc);
+}
+.isk-flow-stage {
+  position: relative;
+}
+.isk-flow-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: rgba(100, 116, 139, 0.55);
+}
+.isk-flow-edge.is-active {
+  color: #3b82f6;
+}
+.isk-flow-edge-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+}
+.isk-fnd {
+  position: absolute;
+  border-radius: 9px;
+  border: 1px solid var(--bd, rgba(0, 0, 0, 0.1));
+  background: var(--bg1, #fff);
+  padding: 8px 10px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+  overflow: hidden;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.isk-fnd.is-dim { opacity: 0.65; }
+.isk-fnd.is-run { border-color: rgba(59, 130, 246, 0.55); box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.16); }
+.isk-fnd.is-done { border-color: rgba(34, 197, 94, 0.45); }
+.isk-fnd.is-err { border-color: rgba(239, 68, 68, 0.5); }
+.isk-fnd.is-selected { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.28); }
+.isk-fnd-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 3px;
+}
+.isk-fnd-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.isk-fnd-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.isk-fnd-sub {
+  font-size: 11px;
+  color: var(--t3, #64748b);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.isk-fnd-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--t2, #475569);
+}
+.isk-fnd-status .d {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.isk-step-detail {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--bd, rgba(0, 0, 0, 0.08));
+  background: var(--bg1, #fff);
+}
+.isk-step-detail-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.isk-step-detail-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+}
+.isk-step-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.isk-step-st {
+  font-size: 12px;
+  font-weight: 600;
+}
+.isk-step-detail-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.isk-step-close {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--t3, #64748b);
+  font-size: 13px;
+  padding: 2px 5px;
+}
+.isk-step-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11px;
+  color: var(--t2, #475569);
+  margin-bottom: 6px;
+}
+.isk-step-sum {
+  font-size: 12px;
+  color: var(--t1, #1e293b);
+  background: var(--bg2, #f8fafc);
+  border-radius: 7px;
+  padding: 7px 9px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.isk-step-err {
+  font-size: 12px;
+  color: #dc2626;
+  margin-top: 6px;
+}
+.isk-step-pre {
+  margin: 7px 0 0;
+  padding: 9px;
+  border-radius: 7px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-size: 11px;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ═══ 待批准（Manual Approval）UI ═══ */
+.isk-apr-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 5px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.isk-apr-panel {
+  padding: 16px 0 28px;
+}
+.isk-apr-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.isk-apr-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.isk-apr-ftab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: var(--card, #fff);
+  color: var(--muted, #64748b);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.isk-apr-ftab.on {
+  border-color: #3b82f6;
+  background: rgba(59, 130, 246, 0.08);
+  color: #2563eb;
+  font-weight: 600;
+}
+.isk-apr-fcount {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+.isk-apr-empty {
+  text-align: center;
+  padding: 56px 20px;
+  border: 1px dashed var(--border, #cbd5e1);
+  border-radius: 12px;
+  background: var(--card, #fff);
+  color: var(--muted, #64748b);
+}
+.isk-apr-empty-ic {
+  font-size: 32px;
+  margin-bottom: 10px;
+}
+.isk-apr-empty-t {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text, #1e293b);
+  margin-bottom: 6px;
+}
+.isk-apr-empty-sub {
+  font-size: 13px;
+  max-width: 460px;
+  margin: 0 auto;
+  line-height: 1.5;
+}
+.isk-apr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.isk-apr-card {
+  padding: 16px 18px;
+  border-radius: 12px;
+  border: 1px solid var(--border, #e2e8f0);
+  background: var(--card, #fff);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+.isk-apr-card.is-pending {
+  border-left: 4px solid #f59e0b;
+}
+.isk-apr-card.is-approved {
+  border-left: 4px solid #10b981;
+}
+.isk-apr-card.is-rejected {
+  border-left: 4px solid #ef4444;
+}
+.isk-apr-card-hd {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.isk-apr-card-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.isk-apr-status-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.isk-apr-status-pill.st-pending {
+  background: #fef3c7;
+  color: #b45309;
+}
+.isk-apr-status-pill.st-approved {
+  background: #d1fae5;
+  color: #047857;
+}
+.isk-apr-status-pill.st-rejected {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+.isk-apr-card-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text, #0f172a);
+}
+.isk-apr-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted, #64748b);
+}
+.isk-apr-tag {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bg-soft, #f1f5f9);
+  color: var(--text-soft, #475569);
+  font-size: 11px;
+}
+.isk-apr-summary {
+  margin-top: 10px;
+  font-size: 13.5px;
+  color: var(--text, #334155);
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+.isk-apr-details {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-soft, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+  color: var(--text, #334155);
+  font-size: 12px;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.isk-apr-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border, #f1f5f9);
+}
+.isk-apr-comment-input {
+  flex: 1;
+  min-width: 180px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--bg, #fff);
+  color: var(--text, #0f172a);
+  font-size: 13px;
+}
+.isk-apr-btn {
+  padding: 7px 14px;
+  border-radius: 8px;
+  border: none;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.isk-apr-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.isk-apr-btn-approve {
+  background: #10b981;
+  color: #fff;
+}
+.isk-apr-btn-approve:hover:not(:disabled) {
+  background: #059669;
+}
+.isk-apr-btn-reject {
+  background: #ef4444;
+  color: #fff;
+}
+.isk-apr-btn-reject:hover:not(:disabled) {
+  background: #dc2626;
+}
+.isk-apr-decided-info {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border, #f1f5f9);
+  font-size: 12px;
+  color: var(--muted, #64748b);
+}
+.isk-apr-decided-comment {
+  color: var(--text, #334155);
+}
+.isk-apr-bcard {
+  border-left: 3px solid #8b5cf6;
+  cursor: default;
+}
+.isk-apr-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(139, 92, 246, 0.12);
+  color: #7c3aed;
+  font-size: 11px;
+  font-weight: 600;
+  margin-right: 4px;
+}
+.isk-apr-mode {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-soft, #f1f5f9);
+  color: var(--muted, #64748b);
+  font-size: 10.5px;
+}
+.isk-apr-bsum {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-soft, #475569);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.isk-apr-bdet {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--muted, #64748b);
+}
+.isk-apr-bdet summary {
+  cursor: pointer;
+  color: #2563eb;
+  user-select: none;
+}
+.isk-apr-bdet pre {
+  margin: 6px 0 0;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: var(--bg-soft, #f8fafc);
+  border: 1px solid var(--border, #e2e8f0);
+  color: var(--text, #334155);
+  font-size: 11px;
+  max-height: 150px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.isk-apr-bact {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border, #f1f5f9);
+}
+.isk-apr-binput {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, #cbd5e1);
+  background: var(--bg, #fff);
+  color: var(--text, #0f172a);
+  font-size: 12px;
+}
+.isk-apr-bbtns {
+  display: flex;
+  gap: 6px;
+}
+.isk-apr-bbtns .isk-apr-btn {
+  flex: 1;
+  padding: 5px 8px;
+  font-size: 12px;
 }
 </style>
