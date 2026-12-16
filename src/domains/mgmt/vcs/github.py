@@ -20,7 +20,7 @@ class GitHubProvider(GenericVcsProvider):
 
     def fetch_archive(self, owner, repo, branch="", token=""):
         """来源仓归档：head sha + zipball（不可变 ref，避免 TOCTOU）。"""
-        from src.domains.mgmt.plugin_market.source_consistency import (
+        from src.domains.mgmt.vcs.archive_fetch import (
             _download_github_archive, _github_head)
 
         branch_used, head_sha = _github_head(owner, repo, token, (branch or "").strip())

@@ -27,7 +27,7 @@ class GitCodeProvider(GenericVcsProvider):
 
     def fetch_archive(self, owner, repo, branch="", token=""):
         """来源仓归档：v5 分支归档（与 source_consistency 双读口径同源）。"""
-        from src.domains.mgmt.plugin_market.source_consistency import _gitcode_snapshot
+        from src.domains.mgmt.vcs.archive_fetch import _gitcode_snapshot
 
         branch_used, head_sha, archive = _gitcode_snapshot(
             owner, repo, (branch or "").strip(), token)
