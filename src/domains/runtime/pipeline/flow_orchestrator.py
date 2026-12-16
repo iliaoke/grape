@@ -49,7 +49,6 @@ def normalize_flow_graph(flow_graph: dict | None) -> dict:
         "engine_runtime_uids": list(main_agent.get("engine_runtime_uids") or []),
         "engine_selector": dict(main_agent.get("engine_selector") or {}),
         "shared_skills": [str(s) for s in (main_agent.get("shared_skills") or []) if s],
-        "shared_plugins": [str(p) for p in (main_agent.get("shared_plugins") or []) if p],
     }
 
     norm_nodes: list[dict] = []
@@ -111,9 +110,6 @@ def normalize_flow_graph(flow_graph: dict | None) -> dict:
                 "skill_display_name": str(raw.get("skill_display_name") or ""),
                 "soul": str(raw.get("soul") or ""),
                 "soul_name": str(raw.get("soul_name") or ""),
-                "plugins": [str(p) for p in (raw.get("plugins") or []) if p],
-                "plugin_pending": list(raw.get("plugin_pending") or []),
-                "plugin_user_confirmed": list(raw.get("plugin_user_confirmed") or []),
                 "inherit_main_engine": True,
                 "engine_runtime_ids": [],
                 "engine_runtime_uids": [],
@@ -351,7 +347,6 @@ def run_flow_downstream_actions(
             next_agent_targets.append(item)
 
     return {
-        "action_results": [],
         "next_agent_targets": next_agent_targets,
         "route_decision": decision,
         "context": dict(context) if isinstance(context, dict) else {},
@@ -480,20 +475,11 @@ def extract_step_artifacts(
         if uniq_files:
             artifacts["changed_files"] = uniq_files
 
-    # 5. 路由决策与后置动作摘要
+    # 5. 路由决策摘要
     if isinstance(route_decision, dict) and route_decision.get("action"):
         artifacts["route_action"] = str(route_decision.get("action"))
         if route_decision.get("reason"):
             artifacts["route_reason"] = str(route_decision.get("reason"))[:300]
-    if action_results:
-        artifacts["actions_executed"] = [
-            {
-                "action": str(ar.get("action_type") or ar.get("node_id") or ""),
-                "ok": bool((ar.get("result") or {}).get("ok")) if isinstance(ar.get("result"), dict) else True,
-            }
-            for ar in action_results
-            if isinstance(ar, dict)
-        ]
     if event_seq:
         artifacts["event_seq"] = int(event_seq)
 
@@ -1809,7 +1795,6 @@ def run_flow_from_trigger(
                 pr_num=pr_num,
                 token=token,
             )
-            all_actions.extend(res.get("action_results") or [])
             ctx = res.get("context") or ctx
             for item in res.get("next_agent_targets") or []:
                 sid = str((item.get("step") or {}).get("id") or "")
@@ -1817,7 +1802,6 @@ def run_flow_from_trigger(
                     seen_agents.add(sid)
                     all_agents.append(item)
     return {
-        "action_results": all_actions,
         "next_agent_targets": all_agents,
         "context": ctx,
     }
@@ -1958,8 +1942,6 @@ def run_flow_post_completion(
             f"run={_early_run_id or event_seq} step={step_id}"
         )
         return {
-            "cap_results": [],
-            "action_results": [],
             "route_decision": {"action": "stop", "reason": "user_stopped"},
             "dispatched": [],
             "stopped": True,
@@ -2200,17 +2182,9 @@ def run_flow_post_completion(
             issue_num_val = int(clean_issue) if clean_issue.isdigit() else clean_issue
             _route_dec = flow_res.get("route_decision") or {}
             _raw_downstream = resolve_downstream_steps(flow_graph, str(step_id or ""))
-            _executed_action_ids = {
-                str(a.get("step_id") or a.get("node_id") or "")
-                for a in (flow_res.get("action_results") or [])
-                if isinstance(a, dict)
-            }
             _has_unexecuted_downstream = any(
                 (x.get("step") or {}).get("enabled") is not False
-                and (
-                    (x.get("step") or {}).get("kind") == "agent_step"
-                    or str((x.get("step") or {}).get("id") or "") not in _executed_action_ids
-                )
+                and (x.get("step") or {}).get("kind") == "agent_step"
                 for x in _raw_downstream
             )
             _is_early_stop = _has_unexecuted_downstream or (
@@ -2298,8 +2272,6 @@ def run_flow_post_completion(
             log.warning(f"{source_tag} flow mark issue terminal skipped: {exc}")
 
     return {
-        "cap_results": [],
-        "action_results": flow_res.get("action_results") or [],
         "route_decision": flow_res.get("route_decision"),
         "dispatched": dispatched,
     }
@@ -3502,69 +3474,13 @@ def build_flow_runs_from_events(
                         "skill": str(n.get("skill_display_name") or n.get("skill") or ""),
                     }
 
-        # 再处理 action 节点（优先读取真实 flow_action 执行记录，不再仅凭上游完成假报已完成）
-        for n in fg_nodes:
-            if n.get("kind") != "action":
-                continue
-            nid = str(n.get("id") or "")
-            enabled = n.get("enabled") is not False
-            label = str(n.get("label") or nid)
-            act_type = str(n.get("action_type") or "")
-            if enabled:
-                steps_total += 1
-            act_pair = ev_by_step_id.get(nid)
-            if act_pair:
-                a_ev, a_pl = act_pair
-                a_seq = int(a_ev.get("seq") or 0)
-                st_code = _map_ev_status_to_code(a_ev.get("status"))
-                if st_code == 2 and enabled:
-                    steps_completed += 1
-                elif st_code == 3 and enabled:
-                    has_failed = True
-                    steps_failed += 1
-                ar_obj = a_pl.get("action_result") if isinstance(a_pl.get("action_result"), dict) else {}
-                step_states[nid] = {
-                    "id": nid,
-                    "kind": "action",
-                    "action_type": act_type,
-                    "label": label,
-                    "status": st_code,
-                    "seq": a_seq,
-                    "started_at": a_ev.get("created_at") or "",
-                    "completed_at": a_ev.get("completed_at") or a_ev.get("created_at") or "",
-                    "duration": a_ev.get("duration"),
-                    "summary": str(a_ev.get("summary") or ("执行成功" if st_code == 2 else "执行失败")),
-                    "result": str(a_ev.get("result") or "")[:3000],
-                    "error": str(ar_obj.get("error") or ""),
-                }
-            else:
-                in_edges = [e for e in fg_edges if str(e.get("to") or "") == nid]
-                upstream_done = any(
-                    (step_states.get(str(e.get("from") or "")) or {}).get("status") == 2
-                    for e in in_edges
-                )
-                step_states[nid] = {
-                    "id": nid,
-                    "kind": "action",
-                    "action_type": act_type,
-                    "label": label,
-                    "status": 0,
-                    "seq": 0,
-                    "started_at": "",
-                    "completed_at": "",
-                    "duration": None,
-                    "summary": "未记录插件执行结果（请查看最新一次运行）" if upstream_done else "等待上游完成",
-                    "result": "",
-                    "error": "",
-                }
-
         if not current_step_label:
             current_step_label = first_agent_label or "项目主 Agent"
 
         enabled_node_ids = {
             str(n.get("id") or "")
             for n in fg_nodes
-            if n.get("kind") in ("agent_step", "action") and n.get("enabled") is not False
+            if n.get("kind") == "agent_step" and n.get("enabled") is not False
         }
         nodes_with_enabled_downstream = {
             str(e.get("from") or "")
