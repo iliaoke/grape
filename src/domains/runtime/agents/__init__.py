@@ -1,7 +1,7 @@
-from .base import AgentBackend
-from .opencode import OpencodeBackend
-from .codearts import CodeArtsBackend, probe_env, write_trust_settings
-from .atomcode import AtomCodeBackend
+from ..engine.base import AgentRuntime as AgentBackend
+from ..engine.opencode import OpencodeRuntime as OpencodeBackend
+from ..engine.codearts import CodeArtsRuntime as CodeArtsBackend, probe_env, write_trust_settings
+from ..engine.atomcode import AtomCodeRuntime as AtomCodeBackend
 from .executor import stream_agent, get_backend, stream_opencode
 
 __all__ = [

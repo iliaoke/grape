@@ -3,14 +3,14 @@ from src.kernel.user_ids import has_user_id
 import os, subprocess, json, time, signal, contextlib, shutil, threading, tempfile, uuid
 from typing import Generator, AsyncGenerator
 from src.kernel.config import log
-from .base import AgentBackend
-from .opencode import OpencodeBackend
-from .codearts import CodeArtsBackend
-from .hermes import HermesBackend
-from .codex import CodexBackend
-from .dsh import DshBackend
-from .atomcode import AtomCodeBackend
-from .hwcloud import HwcloudBackend
+from ..engine.base import AgentRuntime as AgentBackend
+from ..engine.opencode import OpencodeRuntime as OpencodeBackend
+from ..engine.codearts import CodeArtsRuntime as CodeArtsBackend
+from ..engine.hermes import HermesRuntime as HermesBackend
+from ..engine.codex import CodexRuntime as CodexBackend
+from ..engine.dsh import DshRuntime as DshBackend
+from ..engine.atomcode import AtomCodeRuntime as AtomCodeBackend
+from ..engine.hwcloud import HwcloudRuntime as HwcloudBackend
 from .aishell_acp import AishellDshACPBackend
 from .mock_acp import MockACPBackend
 from .codearts_acp import CodeArtsACPBackend
@@ -21,6 +21,69 @@ _SESSION_AUTH_FILE_GLOB = ".grape-sess-*.tok"
 # 正常任务最长也远低于该阈值；只有崩溃后长期残留的 token 才会被清扫，
 # 避免同 cwd 并发任务仍在运行时被后续任务误删。
 _SESSION_AUTH_FILE_STALE_SECONDS = 6 * 60 * 60
+_TOOL_RESULT_OUTPUT_LIMIT = 8192
+
+
+def _build_tool_result_event(
+    *,
+    tool: str = "",
+    output: object = "",
+    error: object = "",
+    status: str = "",
+    exit_code: object = None,
+    tool_call_id: str = "",
+    is_error: bool = False,
+    redact_fn=None,
+    limit: int = _TOOL_RESULT_OUTPUT_LIMIT,
+) -> dict | None:
+    """将工具执行结果规范化为脱敏、限长的 tool_result 结构化载荷。"""
+    def _as_text(val: object) -> str:
+        if val is None or val == "":
+            return ""
+        if isinstance(val, str):
+            return val
+        return json.dumps(val, ensure_ascii=False, default=str)
+
+    out_text = _as_text(output)
+    err_text = _as_text(error)
+    status_str = str(status or "").strip().lower()
+    has_err = bool(
+        is_error
+        or err_text
+        or status_str == "error"
+        or (exit_code is not None and str(exit_code) != "0")
+    )
+    if out_text and err_text:
+        combined = f"{out_text}\n[error] {err_text}"
+    elif err_text:
+        combined = err_text
+    elif out_text:
+        combined = out_text
+    elif has_err:
+        parts = [f"Tool {tool or 'tool'} failed"]
+        if status_str:
+            parts.append(f"status={status_str}")
+        if exit_code is not None:
+            parts.append(f"exit_code={exit_code}")
+        combined = " (" .join([parts[0], ", ".join(parts[1:])]) + ")" if len(parts) > 1 else parts[0]
+    else:
+        return None
+
+    if redact_fn is not None:
+        combined = redact_fn(combined)
+    if len(combined) > limit:
+        suffix = "\n…[truncated]"
+        combined = combined[: max(0, limit - len(suffix))] + suffix
+
+    payload: dict = {
+        "tool": str(tool or ""),
+        "output": combined,
+        "is_error": has_err,
+        "tool_call_id": str(tool_call_id or ""),
+    }
+    if exit_code is not None:
+        payload["exit_code"] = exit_code
+    return payload
 
 
 def _note_bwrap_fail_once(message: str) -> None:
@@ -848,10 +911,10 @@ def _stream_acp(prompt, cwd, session_id, event_type, backend,
     _check_auth_env_contract(env, file_channel=_auth_file_channel, label=label,
                              backend_name=(getattr(backend, "name", "") or ""))
 
-    # 技能路径占位符替换（direct 模式：按 skills/<agent_type>/<skill>/ 的结构解析）
+    # 技能路径占位符替换（优先使用任务已物化的 DEVOPS_SKILLS_DIR，兜底全局 SKILLS_DIR）
     try:
         from src.kernel.config import replace_skill_dir_placeholders
-        prompt = replace_skill_dir_placeholders(prompt)
+        prompt = replace_skill_dir_placeholders(prompt, base_dir=env.get("DEVOPS_SKILLS_DIR", ""))
     except Exception:
         pass
 
@@ -1951,11 +2014,10 @@ def _stream_agent_impl(prompt: str, cwd: str, session_id: str = "",
     _check_auth_env_contract(env, file_channel=_auth_file_channel, label=label,
                              backend_name=(getattr(backend, "name", "") or ""))
 
-    # 技能路径占位符：worker 侧已在物化时把 {{SKILL_DIR}} 替换为随任务下发的目录；
-    # direct（服务端本地）执行在此按 skills/<agent_type>/<skill>/ 结构解析，使 read tool 能找到技能文件。
+    # 技能路径占位符：优先使用当前任务已物化的 DEVOPS_SKILLS_DIR，兜底全局 SKILLS_DIR
     try:
         from src.kernel.config import replace_skill_dir_placeholders
-        prompt = replace_skill_dir_placeholders(prompt)
+        prompt = replace_skill_dir_placeholders(prompt, base_dir=env.get("DEVOPS_SKILLS_DIR", ""))
     except Exception:
         pass
 
@@ -2240,10 +2302,24 @@ def _stream_agent_impl(prompt: str, cwd: str, session_id: str = "",
                     elif et == "tool_use":
                         _tool_count += 1
                         # M1 结构化：yield dict（tool/input），供 evaluate 与档案记录使用
-                        yield ("tool_use", {
+                        _tu_payload = {
                             "tool": parsed.get("tool", ""),
                             "input": _redact(json.dumps(parsed.get("input", {}), ensure_ascii=False, default=str), _tokens),
-                        })
+                        }
+                        if parsed.get("tool_call_id"):
+                            _tu_payload["tool_call_id"] = str(parsed.get("tool_call_id"))
+                        yield ("tool_use", _tu_payload)
+                        _tr_payload = _build_tool_result_event(
+                            tool=parsed.get("tool", ""),
+                            output=parsed.get("output", ""),
+                            error=parsed.get("error", ""),
+                            status=parsed.get("status", ""),
+                            exit_code=parsed.get("exit_code"),
+                            tool_call_id=parsed.get("tool_call_id", ""),
+                            redact_fn=lambda s: _redact(s, _tokens),
+                        )
+                        if _tr_payload is not None:
+                            yield ("tool_result", _tr_payload)
                     elif et == "step_finish":
                         if backend.name == "atomcode" and parsed.get("usage"):
                             _usage_seen = True
@@ -2253,7 +2329,20 @@ def _stream_agent_impl(prompt: str, cwd: str, session_id: str = "",
                     elif et == "error":
                         _record_error(parsed)
                         yield ("error", _redact(parsed["message"], _tokens))
-                    elif et in ("tool_finish", "tool_result", "api_call", "api_response", "session"):
+                    elif et == "tool_result":
+                        _tr_payload = _build_tool_result_event(
+                            tool=parsed.get("tool", ""),
+                            output=parsed.get("output") if parsed.get("output") is not None else (parsed.get("text") or parsed.get("content") or ""),
+                            error=parsed.get("error", ""),
+                            status=parsed.get("status", ""),
+                            exit_code=parsed.get("exit_code"),
+                            tool_call_id=parsed.get("tool_call_id", ""),
+                            is_error=bool(parsed.get("is_error") or parsed.get("isError")),
+                            redact_fn=lambda s: _redact(s, _tokens),
+                        )
+                        if _tr_payload is not None:
+                            yield ("tool_result", _tr_payload)
+                    elif et in ("tool_finish", "api_call", "api_response", "session"):
                         # Hermes verbose 模式新事件类型：直接转发 text 字段
                         _txt = parsed.get("text", "")
                         if _txt:
@@ -3587,7 +3676,44 @@ def _run_cloud_sandbox(sandbox, backend, prompt, cwd, proc_env, session_id,
         elif _et == "step_finish":
             _tok = _p.get("tokens", "")
             _out.append(("step_finish", f"tokens={_tok}" if _tok else ""))
-        elif _et in ("tool_use", "tool_finish", "tool_result"):
+        elif _et == "tool_use":
+            if _p.get("tool") or _p.get("input") is not None:
+                _tu_p = {
+                    "tool": _p.get("tool", ""),
+                    "input": _redact_text(json.dumps(_p.get("input", {}), ensure_ascii=False, default=str)),
+                }
+                if _p.get("tool_call_id"):
+                    _tu_p["tool_call_id"] = str(_p.get("tool_call_id"))
+                _out.append(("tool_use", _tu_p))
+            else:
+                _txt = _p.get("text", "") or _p.get("message", "")
+                if _txt:
+                    _out.append(("tool_use", _redact_text(_txt)))
+            _tr_p = _build_tool_result_event(
+                tool=_p.get("tool", ""),
+                output=_p.get("output", ""),
+                error=_p.get("error", ""),
+                status=_p.get("status", ""),
+                exit_code=_p.get("exit_code"),
+                tool_call_id=_p.get("tool_call_id", ""),
+                redact_fn=_redact_text,
+            )
+            if _tr_p is not None:
+                _out.append(("tool_result", _tr_p))
+        elif _et == "tool_result":
+            _tr_p = _build_tool_result_event(
+                tool=_p.get("tool", ""),
+                output=_p.get("output") if _p.get("output") is not None else (_p.get("text") or _p.get("content") or _p.get("message") or ""),
+                error=_p.get("error", ""),
+                status=_p.get("status", ""),
+                exit_code=_p.get("exit_code"),
+                tool_call_id=_p.get("tool_call_id", ""),
+                is_error=bool(_p.get("is_error") or _p.get("isError")),
+                redact_fn=_redact_text,
+            )
+            if _tr_p is not None:
+                _out.append(("tool_result", _tr_p))
+        elif _et == "tool_finish":
             _txt = _p.get("text", "") or _p.get("message", "")
             if _txt:
                 _out.append((_et, _redact_text(_txt)))
@@ -3678,6 +3804,17 @@ def _run_cloud_sandbox(sandbox, backend, prompt, cwd, proc_env, session_id,
                     yield ("tool_use", {"tool": item.get("tool", ""),
                                         "input": item.get("input", {}),
                                         "tool_call_id": item.get("tool_call_id", "")})
+                    _tr_pty = _build_tool_result_event(
+                        tool=item.get("tool", ""),
+                        output=item.get("output", ""),
+                        error=item.get("error", ""),
+                        status=item.get("status", ""),
+                        exit_code=item.get("exit_code"),
+                        tool_call_id=item.get("tool_call_id", ""),
+                        redact_fn=_redact_text,
+                    )
+                    if _tr_pty is not None:
+                        yield ("tool_result", _tr_pty)
                 elif evt_type == "tool_finish":
                     # issue #3819：str → dict 契约（text/tool/tool_call_id），与
                     # 三适配器 tool_finish 事件一致，供日志/前端按 id 关联 tool_use。
@@ -3687,7 +3824,21 @@ def _run_cloud_sandbox(sandbox, backend, prompt, cwd, proc_env, session_id,
                         "tool_call_id": item.get("tool_call_id", ""),
                     })
                 elif evt_type == "tool_result":
-                    yield ("tool_result", _redact_text(item.get("content", "")))
+                    if any(k in item for k in ("tool", "output", "error", "is_error", "exit_code", "tool_call_id")):
+                        _tr_pty = _build_tool_result_event(
+                            tool=item.get("tool", ""),
+                            output=item.get("output") if item.get("output") is not None else item.get("content", ""),
+                            error=item.get("error", ""),
+                            status=item.get("status", ""),
+                            exit_code=item.get("exit_code"),
+                            tool_call_id=item.get("tool_call_id", ""),
+                            is_error=bool(item.get("is_error") or item.get("isError")),
+                            redact_fn=_redact_text,
+                        )
+                        if _tr_pty is not None:
+                            yield ("tool_result", _tr_pty)
+                    else:
+                        yield ("tool_result", _redact_text(item.get("content", ""))[:_TOOL_RESULT_OUTPUT_LIMIT])
                 elif evt_type == "error":
                     # 引擎报错——yield 给上层，不丢弃
                     _err_msg = _redact_text(item.get("content", ""))
