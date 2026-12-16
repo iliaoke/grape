@@ -13,6 +13,8 @@ import json
 import sqlite3
 import threading
 
+from src.domains.runtime.pipeline import flow_context as fc
+from src.domains.runtime.pipeline import flow_graph as fg_mod
 from src.domains.runtime.pipeline import flow_orchestrator as fo
 from src.domains.runtime.pipeline import flow_state as fs
 from src.domains.runtime.routes import a2a_protocol as a2a
@@ -38,10 +40,10 @@ def test_approvals_routes_enforce_auth_and_human_only_decide():
 def test_persistent_stop_and_normalized_fanin_join_barrier():
     conn, lock = _make_memory_db()
     fs._FLOW_STATE_TABLES_READY = False
-    fo._FLOW_CTX_TABLE_READY = False
+    fc._FLOW_CTX_TABLE_READY = False
     try:
         fs.ensure_flow_state_tables(db=conn, db_lock=lock)
-        fo._ensure_flow_run_context_table(conn, lock)
+        fc._ensure_flow_run_context_table(conn, lock)
 
         fs.mark_flow_run_stopped("run_stop_1", actor="tester", repo_key="gitcode:u/r", root_seq=1, db=conn, db_lock=lock)
         assert fs.is_flow_run_stopped("run_stop_1", db=conn, db_lock=lock) is True
@@ -74,7 +76,15 @@ def test_persistent_stop_and_normalized_fanin_join_barrier():
         assert not ok3 and reason3 == "already_claimed"
     finally:
         fs._FLOW_STATE_TABLES_READY = False
-        fo._FLOW_CTX_TABLE_READY = False
+        fc._FLOW_CTX_TABLE_READY = False
+
+
+def test_flow_metadata_ssot_contract():
+    assert fg_mod.BUILTIN_FLOW_SCENE_ID == "builtin"
+    trig_vals = {t["value"] for t in fg_mod.TRIGGER_EVENT_METADATA}
+    assert {"issue_opened", "note_hook_pr", "a2a_message", "manual"}.issubset(trig_vals)
+    ctx_keys = {k["key"] for k in fg_mod.CONTEXT_KEY_METADATA}
+    assert {"issue.title", "upstream.summary", "a2a.payload"}.issubset(ctx_keys)
 
 
 def test_a2a_flow_grouping_trigger_match_and_flow_run_id_index_lookup():
