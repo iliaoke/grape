@@ -535,7 +535,7 @@ def _get_issue_pipeline(repo_key: str, issue_id: str, events: list,
         from src.domains.runtime.pipeline.event_pipeline import get_agent_display_name
         current_owner = get_agent_display_name(_owner_agent)
 
-    stage = (_st.get("stage") if _st else "") or "vod"
+    stage = (_st.get("stage") if _st else "") or ""
     # Issue 级开发场景（从 stage_map 取，不再回退 get_issue_scene）
     # PR 订阅事件不写 issue_state，回退从 events 表 scene_id 列取
     scene_id = (_st.get("scene_id") if _st else "") or _scene_id or ""
