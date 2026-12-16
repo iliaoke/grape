@@ -68,7 +68,33 @@ def _shutdown(p1, p2):
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--dev":
-        uvicorn.run("src.api.main:app", host="0.0.0.0", port=3000, reload=True)
+        # Windows 后台无控制台（非 TTY）启动时，uvicorn 默认的 CTRL_C_EVENT 无法送达子进程，
+        # 会导致 reloader 永久阻塞在 process.join()，热重载失效。此处改为 terminate() + join()。
+        if sys.platform == "win32" and not sys.stdout.isatty():
+            from uvicorn.supervisors import basereload as _br
+
+            def _win_non_tty_restart(self) -> None:
+                self.is_restarting = True
+                self.process.terminate()
+                self.process.join(timeout=10)
+                if self.process.is_alive():
+                    self.process.kill()
+                    self.process.join(timeout=5)
+                self.process = _br.get_subprocess(
+                    config=self.config, target=self.target, sockets=self.sockets
+                )
+                self.process.start()
+
+            _br.BaseReload.restart = _win_non_tty_restart  # type: ignore[method-assign]
+
+        uvicorn.run(
+            "src.api.main:app",
+            host="0.0.0.0",
+            port=3000,
+            reload=True,
+            reload_dirs=["src"],
+            reload_excludes=["src/api/frontend/app/node_modules", "src/api/frontend/static-dist"],
+        )
         sys.exit(0)
 
     p1 = multiprocessing.Process(target=_start_main, name="main-api")

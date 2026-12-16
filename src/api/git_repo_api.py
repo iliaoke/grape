@@ -1798,9 +1798,17 @@ def _repo_token_identity(provider: str, owner: str, repo: str) -> "tuple[str, st
     _owner = _strip_owner_prefix(provider, owner)
     # Issue #4087：出站前硬校验 owner/repo——空段/含 '/' → 400 INVALID_REPO_FULL_NAME，
     # bot 账号当 owner → 400 REPO_OWNER_IS_BOT；不让畸形身份拼进上游路径。
-    from src.kernel.repo_key import validate_owner_repo
+    from src.kernel.repo_key import validate_owner_repo, resolve_repo_key_ci, to_repo_key
     _ident_err = validate_owner_repo(_owner, repo, _bot_account_usernames(provider, _owner),
                                      provider=provider)
+    if _ident_err == "REPO_OWNER_IS_BOT":
+        # 个人仓库常见场景：仓库属主同时作为全局 bot 账号配置。若 owner/repo 已在仓登记表
+        # 显式托管（如 github:iliaoke/AntiGravity-Unlocked），则 owner 为真实属主，放行。
+        try:
+            if resolve_repo_key_ci(to_repo_key(f"{_owner}/{repo}", provider)):
+                _ident_err = ""
+        except Exception:
+            pass
     if _ident_err:
         log.warning(f"repo_identity.reject_outbound {_ident_err} provider={provider} "
                     f"owner={_owner!r} repo={repo!r}")
