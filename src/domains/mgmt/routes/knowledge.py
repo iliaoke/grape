@@ -623,7 +623,6 @@ def get_knowledge_detail(knowledge_id: int, user: dict = Depends(get_current_use
         scene_name = r[6] or ""
         scene_description = r[7] or ""
         scene_display_name = r[8] or scene_name
-        # 优先使用 flow_graph_json 内的 agent_step 节点，无 Flow 配置时回退 nodes_json
         pipeline_chain = ""
         if len(r) > 11 and r[11]:
             try:
@@ -635,12 +634,6 @@ def get_knowledge_detail(knowledge_id: int, user: dict = Depends(get_current_use
                     if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("enabled", True) is not False
                 ]
                 pipeline_chain = " → ".join(x for x in fg_labels if x)
-            except Exception:
-                pass
-        if not pipeline_chain and r[10]:
-            try:
-                nodes = json.loads(r[10])
-                pipeline_chain = " → ".join(n.get("tag", n.get("id", "")) for n in nodes if n.get("enabled", True))
             except Exception:
                 pass
         ref_list.append({
