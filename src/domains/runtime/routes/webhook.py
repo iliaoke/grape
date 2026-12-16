@@ -3520,7 +3520,7 @@ def _cross_pipeline_handoff(
         # Issue #5443：空 context 兜底尾句同样随目标场景 issue 节点技能自适应，
         # 复盘/评审类场景不再预设 Spec 概念（原固定「Spec 参考: ...」）。
         from src.kernel.handoff_instruction import resolve_issue_handoff_instruction
-        _instr_5443 = resolve_issue_handoff_instruction((target_cfg or {}).get("flow_graph") or target_nodes)
+        _instr_5443 = resolve_issue_handoff_instruction((target_cfg or {}).get("flow_graph") or [])
         _base_5443 = (f"跨流水线接续：来源 Issue #{_cc.get('source_issue_number', issue_number)}，"
                       f"目标场景 {target_scene_id}，评级 {_cc.get('rating', 'N/A')}。")
         if _instr_5443["mentions_spec"]:
