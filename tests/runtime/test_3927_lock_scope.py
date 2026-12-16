@@ -673,16 +673,6 @@ class TestAutoAdvanceAsync:
         monkeypatch.setenv("COMPLETE_A2A_ASYNC", "1")
         assert svc._auto_advance_async_enabled() is True
 
-    def test_schedule_runs_in_background_when_enabled(self, monkeypatch):
-        from src.domains.runtime.engine import service as svc
-
-        monkeypatch.setenv("COMPLETE_A2A_ASYNC", "1")
-        done = threading.Event()
-        monkeypatch.setattr(svc, "_run_auto_advance_after_complete",
-                            lambda *a, **kw: done.set())
-        out = svc._schedule_auto_advance_after_complete({"id": "3927-async"}, None, "")
-        assert out is None, "异步模式不应在请求线程内返回推进结果"
-        assert done.wait(1.0), "后台 A2A 推进线程未启动"
 
 
 # -------------------------------------------------------- slow lock metrics

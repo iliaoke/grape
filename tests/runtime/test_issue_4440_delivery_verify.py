@@ -226,8 +226,6 @@ def _worker_hooks(monkeypatch):
     import src.domains.runtime.engine.backend_health as backend_health
     advances = []
     notes = []
-    monkeypatch.setattr(svc, "_schedule_auto_advance_after_complete",
-                        lambda *a, **k: advances.append(a))
     monkeypatch.setattr(backend_health, "note_task_success",
                         lambda rid: notes.append(rid))
     monkeypatch.setattr(event_archive, "finalize_event_archive", lambda *a, **k: None)
@@ -496,8 +494,6 @@ def _direct_env(monkeypatch, tmp_path):
     monkeypatch.setattr(svc, "update_task_status", _upd_status)
     monkeypatch.setattr(svc, "set_task_signal", lambda *a, **k: None)
     monkeypatch.setattr(svc, "get_task", lambda tid: {})
-    monkeypatch.setattr(svc, "run_auto_advance_hook",
-                        lambda *a, **k: (advances.append(a) or {"action": ""}))
     monkeypatch.setattr(pb, "build_devops_agent_prompt", lambda *a, **k: "p")
     monkeypatch.setattr(pb, "resolve_task_server_env", lambda rid: {})
     monkeypatch.setattr(instances, "runtime_instance_name", lambda rid: "oc-test")
@@ -644,12 +640,6 @@ class TestSharedEntrySourceGuard:
         assert "verify_coding_delivery" in svc_src, "worker 收尾必须调用统一核实入口"
         assert "verify_coding_delivery" in de_src, "direct 收尾必须调用统一核实入口"
 
-    def test_worker_gate_before_auto_advance(self):
-        """核实必须在成功判定/自动推进之前（exit_code 覆盖先于 completed 分支）。"""
-        import src.domains.runtime.engine.service as svc
-        src = inspect.getsource(svc.complete_task)
-        assert src.index("verify_coding_delivery") < src.index(
-            "_schedule_auto_advance_after_complete"), "核实入口必须在自动推进之前"
 
     def test_direct_gate_before_terminal_write(self):
         import src.domains.runtime.engine.direct_executor as de

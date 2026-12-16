@@ -288,8 +288,6 @@ def _iso(monkeypatch):
     monkeypatch.setattr(sg, "handle_task_failure", lambda *a, **k: None)
     monkeypatch.setattr(sr, "handle_task_failure", lambda *a, **k: None)
     monkeypatch.setattr(ssr, "handle_task_failure", lambda *a, **k: None)
-    monkeypatch.setattr(svc, "_schedule_auto_advance_after_complete",
-                        lambda *a, **k: None)
     monkeypatch.setattr(svc, "_notify_terminal_failure", lambda *a, **k: None)
     return svc
 

@@ -163,7 +163,6 @@ def _fake_modules(tmp_path, captured, *, linked_repos, task_errors, done_event):
     service = mock.MagicMock(name="service")
     service.get_task.return_value = {}
     service._task_errors_json.return_value = list(task_errors)
-    service.run_auto_advance_hook.return_value = {}
     service.update_task_status.side_effect = (
         lambda tid, status, **kw: captured.setdefault("task_status_calls", []).append(
             {"task_id": tid, "status": status, **kw}))

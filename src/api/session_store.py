@@ -415,23 +415,8 @@ def set_operator_scene_name(repo_key: str, issue_id: str, scene_name: str) -> No
     log.info(f"OperatorSceneName: repo={repo_key} issue={issue_id} name={_name}")
 
 
-def set_scene_override_flag(repo_key: str, issue_id: str, allowed: bool):
-    """设置 Issue 是否允许 VOD 覆盖场景（allow_scene_override）。Phase C3：仅写 issue 单表。"""
-    val = 1 if allowed else 0
-    _sync_issue_fields(repo_key, issue_id, {"allow_scene_override": val}, ensure_row=True)
-    log.info(f"SceneOverride: repo={repo_key} issue={issue_id} allowed={val}")
 
 
-def get_scene_override_flag(repo_key: str, issue_id: str) -> bool:
-    """读取 Issue 是否允许 VOD 覆盖场景。默认 False。Phase C3：读 issue 单表。"""
-    _num = _issue_num_or_ident(issue_id)
-    if _num:
-        try:
-            row = rt.read_one_any("issue_card_row", (repo_key, _num))
-            return bool(row[9]) if row and row[9] else False
-        except Exception:
-            return False
-    return False
 
 
 def set_parent_issue(repo_key: str, issue_id: str, parent_issue_id: str):
@@ -455,24 +440,10 @@ def set_subtask_mode(repo_key: str, issue_id: str, enabled: bool = True):
     log.info(f"SubtaskMode: repo={repo_key} issue={issue_id} enabled={enabled}")
 
 
-def is_subtask(repo_key: str, issue_id: str) -> bool:
-    """判断 Issue 是否为子任务（parent_issue_id 非空）。"""
-    return bool(get_parent_issue(repo_key, issue_id))
 
 
-def is_subtask_mode_enabled(repo_key: str, issue_id: str) -> bool:
-    """判断 Issue 是否启用了多任务模式（父任务标记）。"""
-    st = get_issue_stage(repo_key, issue_id)
-    return bool((st or {}).get("is_subtask_mode", 0))
 
 
-def get_subtask_issues(repo_key: str, parent_issue_id: str) -> list[dict]:
-    """查询父任务的所有子任务（issue 单表）。返回 issue_id/stage/owner_agent。"""
-    _pid = parent_issue_id or ""
-    if _pid and not str(_pid).startswith("#"):
-        _pid = "#" + str(_pid)
-    rows = rt.read_all_any("issue_children_by_parent", (repo_key, _pid))
-    return [{"issue_id": "#" + str(r[0]), "stage": r[1], "owner_agent": r[2]} for r in rows]
 
 
 def list_release_subissues(repo_key: str, parent_issue_number: int) -> list[dict]:

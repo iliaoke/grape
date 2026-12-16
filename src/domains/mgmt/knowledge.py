@@ -885,10 +885,6 @@ def _is_credential_file(rel_path: str) -> bool:
         return True
     return any(sub in name for sub in _CREDENTIAL_SUBSTRINGS)
 
-def member_files(repo_key: str) -> dict:
-    """[Issue #95 废弃] 用户上传知识统一由 member_files_pi 走 ref 表注入，此函数保留向后兼容但不再被调用。"""
-    return {}
-
 def member_files_pi(repo_key: str, agent_type: str = "", issue_num: int = 0, scene_id: str = "") -> dict:
     """查 ref 表返回关联的用户知识（source='manual'），key 相对 project-info 目录。
 
@@ -939,10 +935,6 @@ def member_files_pi(repo_key: str, agent_type: str = "", issue_num: int = 0, sce
     except Exception:
         pass  # ref 表异常时 member 不注入（符合"没关联不注入"设计）
     return files
-
-def agent_files(repo_key: str, agent_type: str = "") -> dict:
-    """[Issue #95 废弃] 用户上传知识统一由 member_files_pi 走 ref 表注入，此函数保留向后兼容但不再被调用。"""
-    return {}
 
 def _knowledge_sync_pass(storage):
     """一次知识同步（同步实现，必须在工作线程执行，禁止在事件循环里跑）。

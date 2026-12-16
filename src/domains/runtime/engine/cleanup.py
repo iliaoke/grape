@@ -612,30 +612,6 @@ def _stale_session_dirs(ttl: float) -> list[str]:
     except Exception as e:
         log.warning(f"sweeper chat dir scan failed: {e}")
 
-    # --- chat 旧残留目录（WORKSPACE_DIR/chat/）---
-    # 2026-08-27 修复前 chat.py/tasks.py 曾误用 WORKSPACE_DIR 而非 CHAT_CWD_BASE，
-    # 导致部分 chat 目录创建在 {WORKSPACE_DIR}/chat/ 下。新代码不再写入此路径，
-    # 但 sweeper 需扫描兜底清理，否则孤儿目录永久堆积。
-    try:
-        legacy_chat_base = os.path.join(config.WORKSPACE_DIR, "chat")
-        if os.path.isdir(legacy_chat_base):
-            for user_dir in os.listdir(legacy_chat_base):
-                user_path = os.path.join(legacy_chat_base, user_dir)
-                if not os.path.isdir(user_path):
-                    continue
-                for conv_dir in os.listdir(user_path):
-                    conv_path = os.path.join(user_path, conv_dir)
-                    if not os.path.isdir(conv_path):
-                        continue
-                    _check_dir(conv_path)
-            try:
-                if not os.listdir(legacy_chat_base):
-                    os.rmdir(legacy_chat_base)
-            except Exception as e:  # noqa: BLE001 - 空目录残留清理 best-effort
-                log.debug(f"sweeper: legacy chat dir cleanup skipped {legacy_chat_base!r}: {e}")
-    except Exception as e:
-        log.warning(f"sweeper legacy chat dir scan failed: {e}")
-
     try:
         feishu_base = os.path.join(config.WORKSPACE_DIR, "feishu")
         if os.path.isdir(feishu_base):

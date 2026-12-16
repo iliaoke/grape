@@ -129,8 +129,6 @@ def _direct_env(monkeypatch, tmp_path):
     monkeypatch.setattr(svc, "update_task_status", _upd_status)
     monkeypatch.setattr(svc, "set_task_signal", lambda *a, **k: None)
     monkeypatch.setattr(svc, "get_task", lambda tid: {})
-    monkeypatch.setattr(svc, "run_auto_advance_hook",
-                        lambda *a, **k: (advances.append(a) or {"action": ""}))
     monkeypatch.setattr(pb, "build_devops_agent_prompt", lambda *a, **k: "p")
     monkeypatch.setattr(pb, "resolve_task_server_env", lambda rid: {})
     monkeypatch.setattr(instances, "runtime_instance_name", lambda rid: "oc-test")

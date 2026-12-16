@@ -83,8 +83,6 @@ def svc_db(monkeypatch):
     import src.domains.runtime.engine.transient_retry as _tr
     monkeypatch.setattr(_tr, "retry_transient_task",
                         lambda *a, **k: False)
-    monkeypatch.setattr(svc, "_schedule_auto_advance_after_complete",
-                        lambda *a, **k: None)
     yield test_db
     test_db.close()
 

@@ -317,8 +317,6 @@ def _worker_hooks(monkeypatch):
     import src.domains.mgmt.vcs as mgmt_vcs
     import src.domains.runtime.engine.backend_health as backend_health
     advances, notes = [], []
-    monkeypatch.setattr(svc, "_schedule_auto_advance_after_complete",
-                        lambda *a, **k: advances.append(a))
     monkeypatch.setattr(backend_health, "note_task_success",
                         lambda rid: notes.append(rid))
     monkeypatch.setattr(event_archive, "finalize_event_archive", lambda *a, **k: None)

@@ -69,7 +69,6 @@ def _hooks(monkeypatch):
     import src.domains.runtime.pipeline.event_pipeline as ep
     from src.api import event_archive
     from src.domains.runtime.engine import backend_health
-    monkeypatch.setattr(svc, "_schedule_auto_advance_after_complete", lambda *a, **k: None)
     monkeypatch.setattr(backend_health, "note_task_success", lambda rid: None)
     monkeypatch.setattr(event_archive, "finalize_event_archive", lambda *a, **k: None)
     monkeypatch.setattr(api_issues_center, "finalize_issue_to_pending_review",

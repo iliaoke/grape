@@ -141,33 +141,13 @@ async def _verify_repo_bot_tokens():
 def _verify_single_repo_token(repo_key: str, provider: str):
     from src.domains.mgmt.public import create_provider
 
-    # 读取仓库级 token：F4/D106 改 rc 优先（grape_t_repo_credentials 唯一权威，
-    # cred_type='bot'）；卡列空平台（gitee/gitlab 终态）无列可读。legacy 列
-    # 回落仅 gitcode/github 存量行（与 RepoBotToken 同口径，退出 checklist
-    # 见 token_resolver——列命中清零后删回落）。
-    field = create_provider(provider).token_storage_field()
+    # 读取仓库级 token：以 grape_t_repo_credentials（cred_type='bot'）为唯一权威来源
     token = ""
     try:
         from src.domains.mgmt.public import get_repo_credential_value
         token = get_repo_credential_value(repo_key, "bot")
     except Exception as e:
         log.warning(f"_verify_single_repo_token: rc read failed for {repo_key}: {e}")
-    if not token and field:
-        try:
-            # managed_repos 归 mgmt：legacy 列名由 owner 白名单挑选（未登记列抛
-            # KeyError），本域不再用进程库游标拼列名直发 SQL——三库拓扑下进程库
-            # 没有 managed_repos（视图 0 → 1146），旧兜底必然被 except 吞成「无 token」
-            from src.domains.mgmt import public as _mgmt_health
-            raw = _mgmt_health.repo_bot_token_from_legacy_column_any(repo_key, field)
-            if raw:
-                # N3：列值通道加密，verify 前解密（明文兼容覆盖存量行）
-                # legacy 列回落命中（下线判据=零命中）
-                from src.domains.mgmt.public import _decrypt_repo_secret
-                log.warning(f"bot_token_health: legacy column fallback hit "
-                            f"repo={repo_key} field={field}")
-                token = _decrypt_repo_secret(raw)
-        except Exception as e:
-            log.warning(f"_verify_single_repo_token: read token failed for {repo_key}: {e}")
     if not token:
         return
 

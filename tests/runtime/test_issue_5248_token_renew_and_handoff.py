@@ -210,27 +210,6 @@ def test_cancelled_completed_node_next_hop_lightweight_handoff():
     assert _status(tid) == "cancelled", "轻量交棒不得复活/重跑本节点"
 
 
-def test_next_hop_dispatch_is_idempotent_no_duplicate_event():
-    from src.domains.runtime.routes.tasks import _dispatch_next_hop
-    from src.api.event_store import append_event
-
-    tid, _rid, _tok = _enqueue()
-    task = {"id": tid, "repo_key": REPO, "issue_id": "#5248",
-            "agent_type": "coding", "event_seq": 0}
-    _idem = f"auto:{tid}:qa"
-    existing = append_event(
-        repo_key=REPO, event_type="a2a_event", title="dup", issue_id="#5248",
-        agent_type="qa", source="a2a", status="queued",
-        payload={"issue_number": "5248"}, idempotency_key=_idem)
-    assert existing > 0
-    res = _dispatch_next_hop(task, "qa", source="test")
-    assert res.get("ok") is True and res.get("deduplicated") is True
-    assert res.get("seq") == existing, "幂等命中应返回既有事件 seq"
-    with db_lock:
-        n = db.cursor().execute(
-            "SELECT COUNT(*) FROM events WHERE repo_key=? AND idempotency_key=?",
-            (REPO, _idem)).fetchone()[0]
-    assert n == 1, "轻量交棒不得重复落事件/产物"
 
 
 def test_a2a_redo_allows_cancelled_source():

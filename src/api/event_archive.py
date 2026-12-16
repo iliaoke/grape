@@ -157,38 +157,6 @@ def _locate_by_seq(repo_key: str, seq: int, issue_num_hint: str = "") -> tuple[s
     return "", ""
 
 
-def init_event_json(repo_key, seq, evt, agent_type, runtime="", skill="", tokens=None):
-    """触发时建/追加 pipeline 段（阶段 B：停写 event.json——数据由 events 表承载）。
-
-    仅保留日志，不再写文件；段数据（seq/agent/status 等）由事件入队/`append_event`/complete 路径写 events 表。
-    #0 跳过。
-    """
-    issue_num = _extract_num(evt.get("issue_id", ""))
-    if not issue_num:
-        return
-    log.debug(f"Archive init (NOTE: stopped writing event.json): repo={repo_key}, issue=#{issue_num}, seq={seq}")
-
-
-def append_event_archive_log(repo_key, seq, evt_type, data, tokens=None, issue_num_hint=""):
-    """执行中增量写 logs（阶段 B：停写 event.json——执行日志由 report_messages → events.agent_logs 承载）。"""
-    log.debug(f"Archive append (NOTE: stopped writing event.json): repo={repo_key}, seq={seq}, type={evt_type}")
-
-
-def record_a2a_to(repo_key, issue_num, target_agent):
-    """A2A 交办记录（阶段 B：停写 event.json——a2a 目标由 A2A 事件（events 表）承载，无需文件）。"""
-    log.debug(f"Archive a2a_to (NOTE: stopped writing event.json): repo={repo_key}, issue={issue_num}, target={target_agent}")
-
-
-def finalize_event_archive(repo_key, seq, status, exit_code=None, duration=None,
-                           output=None, tokens=None, issue_num_hint=""):
-    """完成收尾（阶段 B：停写 event.json——结构化产出由 update_event_complete → events.structured_output 承载）。
-
-    仅保留 debug 日志，不再写 archive 文件；events 表已由 complete_task/finalize_task 路径写 status/exit_code/
-    duration/structured_output/agent_logs。
-    """
-    log.debug(f"Archive finalize (NOTE: stopped writing event.json): repo={repo_key}, seq={seq}, status={status}")
-
-
 def load_event_json(repo_key, issue_num) -> dict | None:
     return _load(_resolve_event_json_path(repo_key, issue_num))
 
