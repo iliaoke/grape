@@ -1,13 +1,8 @@
 <template>
   <div class="rtv">
-    <!-- ═══ 顶部工具栏：tab + 刷新 + 搜索 + 添加设备 ═══ -->
+    <!-- ═══ 顶部工具栏：标题 + 刷新 + 搜索 + 添加设备 ═══ -->
     <div class="rtv-toolbar">
-      <button :class="['bt', tab === 'engines' ? 'bt-p' : 'bt-o']" @click="switchTab('engines')">
-        {{ t('tab.engines') }}
-      </button>
-      <button :class="['bt', tab === 'workers' ? 'bt-p' : 'bt-o']" @click="switchTab('workers')">
-        {{ t('tab.workers') }}
-      </button>
+      <span class="rtv-view-title">设备与引擎</span>
       <div class="sp"></div>
       <button class="bt bt-o" @click="refreshRuntimes()">⟳ {{ t('refresh') }}</button>
       <div class="rtv-searchgrp">
@@ -101,70 +96,10 @@
           @click="toggleScope(s)"
           >{{ SCOPE_LABELS[s] || s }}</span
         >
-        <template v-if="tab === 'engines'">
-          <span v-if="availScenes.length" class="rtv-chip-sep"></span>
-          <div v-if="availScenes.length" class="rtv-ddwrap">
-            <span
-              :class="['rtv-chip', 'rtv-chip-multi', { on: filterScene.length }]"
-              @click.stop="sceneDropdown = !sceneDropdown"
-            >
-              {{ t('label.scene') }}{{ filterScene.length ? '(' + filterScene.length + ')' : ''
-              }}<span class="rtv-caret">▼</span>
-            </span>
-            <div v-if="sceneDropdown" class="rtv-dd">
-              <label v-for="s in availScenes" :key="s" class="rtv-dd-item">
-                <input
-                  type="checkbox"
-                  :checked="filterScene.includes(s)"
-                  :style="{ accentColor: SCENE_TAG_COLORS[s] || '#0b7a55' }"
-                  @change="toggleMulti('scene', s)"
-                />
-                <span
-                  class="rtv-tagpill"
-                  :style="{ '--tag': SCENE_TAG_COLORS[s] || 'var(--rtv-scn-default)' }"
-                  >{{ sceneDisplayName(s) }}</span
-                >
-              </label>
-            </div>
-          </div>
-          <div v-if="availTags.length" class="rtv-ddwrap">
-            <span
-              :class="['rtv-chip', 'rtv-chip-multi', { on: filterTag.length }]"
-              :style="
-                filterTag.length
-                  ? {
-                      borderColor: RT_TAG_COLORS[filterTag[0]] || '#999',
-                      background: RT_TAG_COLORS[filterTag[0]] || '#999',
-                      color: '#fff',
-                    }
-                  : {}
-              "
-              @click.stop="tagDropdown = !tagDropdown"
-            >
-              {{ t('label.role_tags') }}{{ filterTag.length ? '(' + filterTag.length + ')' : ''
-              }}<span class="rtv-caret">▼</span>
-            </span>
-            <div v-if="tagDropdown" class="rtv-dd">
-              <label v-for="tg in availTags" :key="tg" class="rtv-dd-item">
-                <input
-                  type="checkbox"
-                  :checked="filterTag.includes(tg)"
-                  :style="{ accentColor: RT_TAG_COLORS[tg] || '#666' }"
-                  @change="toggleMulti('tag', tg)"
-                />
-                <span class="rtv-tagpill" :style="{ '--tag': RT_TAG_COLORS[tg] || 'var(--rtv-tg-all)' }">{{
-                  rtTagLabel(tg)
-                }}</span>
-              </label>
-            </div>
-          </div>
-        </template>
         <span
           v-if="
             filterType ||
             filterScope ||
-            filterScene.length ||
-            filterTag.length ||
             search ||
             (rtRange && rtRange !== 'all')
           "
@@ -187,292 +122,238 @@
         </template>
       </div>
 
-      <!-- Engines 卡片网格 -->
-      <template v-if="tab === 'engines'">
-        <div v-if="!filteredEngines.length">
-          <!-- Issue #1167：有筛选 → 内联「暂无引擎」（筛选栏保留）；无筛选 → 接入引导 -->
-          <div v-if="hasActiveFilters" class="ts t2" style="padding: 12px">
-            {{ t('empty.no_engines') }}
-          </div>
-          <div v-else class="rtv-empty-guide">
-            <div class="rtv-empty-guide-t">{{ t('empty.no_engines_title') }}</div>
-            <div class="rtv-empty-guide-s">{{ t('empty.no_engines_sub') }}</div>
-          </div>
+      <!-- 统一视图：以设备（含本机直连）为分组卡片，内部直接展开该设备上的引擎 -->
+      <div v-if="!sortedDevices.length">
+        <div v-if="hasActiveFilters" class="ts t2" style="padding: 12px">
+          {{ t('empty.no_engines') }}
         </div>
-        <div v-else class="rtv-grid">
-          <div
-            v-for="rt in filteredEngines"
-            :key="rt.id"
-            class="rtv-ecard"
-            :style="cardLeftBorder(rt.health || rt.status || 'offline', rt)"
-            @click="openEngineDetail(rt.id)"
-          >
-            <img
-              v-if="watermark(rt.page_type)"
-              :src="watermark(rt.page_type)"
-              class="rtv-watermark"
-              alt=""
-            />
-            <div class="rtv-ecard-head">
-              <span :class="['rtv-hbadge', rt.health || 'offline']"
-                ><span class="rtv-dot7"></span>{{ healthLabel(rt.health) }}</span
-              ><span v-if="healthHintKey(rt)" class="rtv-hhelp" :title="t(healthHintKey(rt))"
+        <div v-else class="rtv-empty-guide">
+          <div class="rtv-empty-guide-t">{{ t('empty.no_engines_title') }}</div>
+          <div class="rtv-empty-guide-s">{{ t('empty.no_engines_sub') }}</div>
+        </div>
+      </div>
+      <div v-else class="rtv-dev-list">
+        <div
+          v-for="d in sortedDevices"
+          :key="d.credential_id + '-' + workerDisplayName(d)"
+          class="rtv-wcard rtv-dev-card"
+          :style="workerCardBorder(d)"
+        >
+          <div class="rtv-wcard-head">
+            <span :class="['rtv-hbadge', d.health || 'offline']"
+              ><span class="rtv-dot7"></span>{{ healthLabel(d.health)
+              }}<span v-if="healthHintKey(d)" class="rtv-hhelp" :title="t(healthHintKey(d))"
                 >?</span
-              ><span
-                v-if="workerVersionStale(rt)"
-                class="rtv-vstale"
-                :title="t('label.worker_version_stale_hint')"
-                >⬆ {{ t('label.worker_version_stale') }}</span
-              ><!-- B5：沙箱平台禁用徽标（红边框警示，不再新建沙箱） -->
-              <span
-                v-if="rt.is_sandbox && rt.platform_enabled === false"
-                class="rtv-pdisabled"
-                :title="t('label.platform_disabled_tip')"
-                >⏸ {{ t('label.platform_disabled') }}</span
-              ><!-- 角色标签全部停用：与「未分配」区分，否则会被误读成从未配置 -->
-              <span
-                v-if="rt.roles_disabled"
-                class="rtv-rdisabled"
-                :title="t('label.roles_disabled_tip')"
-                >⏸ {{ t('label.roles_disabled') }}</span
-              ><span
-                v-if="rt.spawn_fail_degraded"
-                class="rtv-degraded"
-                :title="t('label.spawn_fail_degraded_hint')"
-                >⚠ {{ t('label.spawn_fail_degraded') }}</span
-              ><button
-                v-if="rt.detached_from_scenes || rt.spawn_fail_degraded"
-                class="rtv-readd"
-                :title="t('label.readd_hint')"
-                @click.stop="readdEngine(rt)"
-              >
-                ↩ {{ t('label.readd') }}
-              </button>
-              <span :class="['rtv-sbadge', scopeKey(rt)]">{{ scopeBadgeLabel(rt) }}</span>
-              <span class="rtv-ename">
-                <span class="rtv-ename-b">{{ rt.alias || engineDisplayName(rt) || '—' }}</span>
-                <span v-if="rt.alias" class="rtv-ename-s"
-                  >({{ engineDisplayName(rt) || '—' }})</span
-                >
-                <svg
-                  class="rtv-copy"
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  @click.stop="copyEngineName(rt)"
-                >
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-              </span>
-            </div>
-            <div class="rtv-ecard-grid">
-              <div class="rtv-kv">
-                <span class="rtv-k">{{ t('label.engine_type') }}</span> {{ rt.name }}
-              </div>
-              <div class="rtv-kv">
-                <span class="rtv-k">{{ t('label.version') }}</span> v{{ rt.version || '—' }}
-              </div>
-              <div class="rtv-kv">
-                <span class="rtv-k">{{ t('label.worker') }}</span>
-                {{ rt.worker_name || (rt.is_local ? t('label.local') : '—') }}
-              </div>
-              <div class="rtv-kv">
-                <span class="rtv-k">{{ t('label.skills_label') }}</span>
-                {{ t('label.skills_count', { count: (rt.local_skills || []).length }) }}
-              </div>
-              <div class="rtv-kv">
-                <span class="rtv-k">{{ t('label.scene') }}</span
-                ><span v-html="sceneTagSummary(rt.scene_tags)"></span>
-              </div>
-              <div class="rtv-kv">
-                <span class="rtv-k">{{ t('label.tags') }}</span
-                ><span v-html="engineTagSummary(rt.agent_tags)"></span>
-              </div>
-              <!-- Issue #5326：网格卡片仅展示「参与广播」状态文本（只读），修改入口在详情弹窗 -->
-              <div class="rtv-kv" :title="t('label.broadcast_enabled_hint')">
-                <span class="rtv-k">{{ t('label.broadcast_enabled') }}</span>
-                <span :class="isBroadcastEnabled(rt) ? 'rtv-bc-on' : 'rtv-bc-off'">{{
-                  isBroadcastEnabled(rt) ? t('label.broadcast_on') : t('label.broadcast_off')
-                }}</span>
-              </div>
-              <div class="rtv-kv">
-                <span class="rtv-k">{{ t('label.installed') }}</span>
-                {{ rt.installed ? t('label.yes') : t('label.no') }}
-              </div>
-              <div class="rtv-kv">
-                <span class="rtv-k">健康分</span> <span v-html="healthScoreHtml(rt)"></span>
-              </div>
-              <!-- Issue #865：模型（配置模型优先，回退最近使用；title 说明来源） -->
-              <div class="rtv-kv rtv-kv-full" :title="engineModelTooltip(rt)">
-                <span class="rtv-k">{{ t('label.model') }}</span>
-                <span class="rtv-vellipsis">{{ engineModelDisplay(rt) }}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div v-if="totalPages('engines') > 1" class="rtv-pager">
-          <button :disabled="page <= 1" @click="goPage('engines', page - 1)">‹</button>
-          <template v-for="pn in pageNums('engines')" :key="pn">
-            <span v-if="pn === '…'" class="rtv-ellipsis">…</span>
-            <button v-else :class="{ on: pn === page }" @click="goPage('engines', pn)">
-              {{ pn }}
+              >{{
+                d.credential_id
+                  ? ' · ' + relTime(d.last_seen_at)
+                  : ' · ' + t('label.local_direct')
+              }}</span
+            >
+            <span
+              v-if="platformDisabled(d)"
+              class="rtv-pdisabled"
+              :title="t('label.platform_disabled_tip')"
+              >⏸ {{ t('label.platform_disabled') }}</span
+            >
+            <span :class="['rtv-sbadge', scopeKey(d)]">{{ scopeBadgeLabel(d) }}</span>
+            <span class="rtv-wname">{{ workerDisplayName(d) }}</span>
+            <span v-if="d.worker_ip" class="rtv-wip">{{ d.worker_ip }}</span>
+            <span class="rtv-dev-cnt">{{ deviceEngines(d).length }} 个引擎</span>
+            <span class="sp"></span>
+            <button v-if="canManage(d)" class="bt bt-o rtv-wbtn rtv-wbtn-scope" @click="openScopeSwitcher(d)">
+              {{ scopeShort(d.scope) }}
             </button>
-          </template>
-          <button :disabled="page >= totalPages('engines')" @click="goPage('engines', page + 1)">
-            ›
-          </button>
-          <span class="rtv-pager-sum">共 {{ rtTotal }} 条 / {{ totalPages('engines') }} 页</span>
-        </div>
-      </template>
-
-      <!-- Workers 卡片网格 -->
-      <template v-else>
-        <div v-if="!devices.length" class="ts t2" style="padding: 12px">
-          {{ t('empty.no_workers') }}
-        </div>
-        <div v-else class="rtv-grid">
+            <button
+              v-if="d.credential_id && isOwner(d)"
+              class="bt bt-o rtv-wbtn"
+              @click="renameCredential(d.credential_id)"
+            >
+              {{ t('action.rename') }}
+            </button>
+            <button
+              v-if="d.credential_id && isOwner(d)"
+              class="bt bt-r rtv-wbtn"
+              @click="revokeCredential(d.credential_id)"
+            >
+              {{ t('action.revoke') }}
+            </button>
+          </div>
           <div
-            v-for="d in sortedDevices"
-            :key="d.credential_id + '-' + workerDisplayName(d)"
-            class="rtv-wcard"
-            :style="workerCardBorder(d)"
+            v-if="d.owner || d.credential_id || (d.scope || 'global') === 'repo' || (d.cred_type === 'sandbox' && d.platform)"
+            class="rtv-wcard-meta"
           >
-            <div class="rtv-wcard-head">
-              <span :class="['rtv-hbadge', d.health || 'offline']"
-                ><span class="rtv-dot7"></span>{{ healthLabel(d.health)
-                }}<span v-if="healthHintKey(d)" class="rtv-hhelp" :title="t(healthHintKey(d))"
-                  >?</span
-                >{{
-                  d.credential_id
-                    ? ' · ' + relTime(d.last_seen_at)
-                    : ' · ' + t('label.local_direct')
-                }}</span
-              >
-              <span
-                v-if="platformDisabled(d)"
-                class="rtv-pdisabled"
-                :title="t('label.platform_disabled_tip')"
-                >⏸ {{ t('label.platform_disabled') }}</span
-              >
-              <span :class="['rtv-sbadge', scopeKey(d)]">{{ scopeBadgeLabel(d) }}</span>
-              <span class="rtv-wname">{{ workerDisplayName(d) }}</span>
-              <span class="rtv-wip">{{ d.worker_ip || '' }}</span>
-              <button v-if="canManage(d)" class="bt bt-o rtv-wbtn rtv-wbtn-scope" @click="openScopeSwitcher(d)">
-                {{ scopeShort(d.scope) }}
-              </button>
-              <button
-                v-if="d.credential_id && isOwner(d)"
-                class="bt bt-o rtv-wbtn"
-                @click="renameCredential(d.credential_id)"
-              >
-                {{ t('action.rename') }}
-              </button>
-            </div>
-            <div class="rtv-wcard-meta">
-              <div class="rtv-wcard-cols">
-                <div class="rtv-kv">
-                  <span class="rtv-k">{{ t('label.owner') }}</span> {{ d.owner || '—' }}
-                </div>
-                <div class="rtv-kv">
-                  <span class="rtv-k">{{ t('label.credential') }}</span>
-                  <b
-                    :style="{ color: d.credential_status === 'revoked' ? 'var(--r)' : 'var(--g)' }"
-                    >{{ d.credential_status || '' }}</b
+            <div class="rtv-wcard-cols">
+              <div v-if="d.owner" class="rtv-kv">
+                <span class="rtv-k">{{ t('label.owner') }}</span> {{ d.owner }}
+              </div>
+              <div v-if="d.credential_id" class="rtv-kv">
+                <span class="rtv-k">{{ t('label.credential') }}</span>
+                <b
+                  :style="{ color: d.credential_status === 'revoked' ? 'var(--r)' : 'var(--g)' }"
+                  >{{ d.credential_status || '' }}</b
+                >
+              </div>
+              <div v-if="(d.scope || 'global') === 'repo'" class="rtv-kv rtv-kv-repos">
+                <span class="rtv-k">{{ t('label.repo_keys') }}</span>
+                <span class="rtv-repo-chips">
+                  <span
+                    v-for="rk in repoKeysOf(d)"
+                    :key="rk"
+                    class="rtv-repo-chip"
+                    :class="{ primary: rk === (d.repo_key || repoKeysOf(d)[0]) }"
                   >
-                </div>
-                <div v-if="(d.scope || 'global') === 'repo'" class="rtv-kv rtv-kv-repos">
-                  <span class="rtv-k">{{ t('label.repo_keys') }}</span>
-                  <span class="rtv-repo-chips">
-                    <span
-                      v-for="rk in repoKeysOf(d)"
-                      :key="rk"
-                      class="rtv-repo-chip"
-                      :class="{ primary: rk === (d.repo_key || repoKeysOf(d)[0]) }"
+                    {{ rk }}
+                    <b
+                      v-if="d.credential_id && isOwner(d) && repoKeysOf(d).length > 1"
+                      class="rtv-repo-chip-x"
+                      @click="unbindRepo(d, rk)"
+                      >×</b
                     >
-                      {{ rk }}
-                      <b
-                        v-if="d.credential_id && isOwner(d) && repoKeysOf(d).length > 1"
-                        class="rtv-repo-chip-x"
-                        @click="unbindRepo(d, rk)"
-                        >×</b
-                      >
-                    </span>
                   </span>
-                  <span v-if="d.credential_id && isOwner(d)" class="rtv-repo-add">
-                    <input
-                      v-model="repoEditInput[d.credential_id]"
-                      class="rtv-repo-add-input"
-                      :placeholder="t('label.repo_keys_prompt')"
-                    />
-                    <button class="bt bt-o rtv-repo-add-btn" @click="addRepos(d)">
-                      {{ t('label.repo_keys_add') }}
-                    </button>
+                </span>
+                <span v-if="d.credential_id && isOwner(d)" class="rtv-repo-add">
+                  <input
+                    v-model="repoEditInput[d.credential_id]"
+                    class="rtv-repo-add-input"
+                    :placeholder="t('label.repo_keys_prompt')"
+                  />
+                  <button class="bt bt-o rtv-repo-add-btn" @click="addRepos(d)">
+                    {{ t('label.repo_keys_add') }}
+                  </button>
+                </span>
+              </div>
+              <div v-if="d.cred_type === 'sandbox' && d.platform" class="rtv-kv rtv-wcard-plat-inline">
+                <span class="rtv-k">{{ t('label.sandbox_platform') }}</span>
+                <span class="rtv-plat-name">☁ {{ d.platform }}</span>
+                <span v-if="!d.provider_id" class="rtv-plat-unbound">{{ t('credential.platform_unbound') }}</span>
+                <button
+                  v-if="!!d.provider_id"
+                  class="bt bt-o bt-s rtv-plat-btn"
+                  :title="t('credential.platform_detail_btn_tip')"
+                  @click.stop="gotoProviderDetail(d.provider_id)"
+                  >📋 {{ t('credential.platform_detail_btn') }}</button
+                >
+              </div>
+            </div>
+          </div>
+          <!-- 设备下挂载的引擎子卡片网格 -->
+          <div class="rtv-dev-engines">
+            <div v-if="!deviceEngines(d).length" class="rtv-dev-empty">暂无上报引擎</div>
+            <div v-else class="rtv-grid rtv-dev-egrid">
+              <div
+                v-for="rt in deviceEngines(d)"
+                :key="rt.id"
+                class="rtv-ecard rtv-ecard-sub"
+                :style="cardLeftBorder(rt.health || rt.status || 'offline', rt)"
+                @click="openEngineDetail(rt.id)"
+              >
+                <img
+                  v-if="watermark(rt.page_type)"
+                  :src="watermark(rt.page_type)"
+                  class="rtv-watermark"
+                  alt=""
+                />
+                <div class="rtv-ecard-head">
+                  <span :class="['rtv-hbadge', rt.health || 'offline']"
+                    ><span class="rtv-dot7"></span>{{ healthLabel(rt.health) }}</span
+                  ><span v-if="healthHintKey(rt)" class="rtv-hhelp" :title="t(healthHintKey(rt))"
+                    >?</span
+                  ><span
+                    v-if="workerVersionStale(rt)"
+                    class="rtv-vstale"
+                    :title="t('label.worker_version_stale_hint')"
+                    >⬆ {{ t('label.worker_version_stale') }}</span
+                  ><span
+                    v-if="rt.is_sandbox && rt.platform_enabled === false"
+                    class="rtv-pdisabled"
+                    :title="t('label.platform_disabled_tip')"
+                    >⏸ {{ t('label.platform_disabled') }}</span
+                  ><span
+                    v-if="rt.spawn_fail_degraded"
+                    class="rtv-degraded"
+                    :title="t('label.spawn_fail_degraded_hint')"
+                    >⚠ {{ t('label.spawn_fail_degraded') }}</span
+                  ><button
+                    v-if="rt.detached_from_scenes || rt.spawn_fail_degraded"
+                    class="rtv-readd"
+                    :title="t('label.readd_hint')"
+                    @click.stop="readdEngine(rt)"
+                  >
+                    ↩ {{ t('label.readd') }}
+                  </button>
+                  <span class="rtv-ename">
+                    <span class="rtv-ename-b">{{ rt.alias || engineDisplayName(rt) || '—' }}</span>
+                    <span v-if="rt.alias" class="rtv-ename-s"
+                      >({{ engineDisplayName(rt) || '—' }})</span
+                    >
+                    <svg
+                      class="rtv-copy"
+                      width="13"
+                      height="13"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      @click.stop="copyEngineName(rt)"
+                    >
+                      <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                    </svg>
                   </span>
+                </div>
+                <div class="rtv-ecard-grid">
+                  <div class="rtv-kv">
+                    <span class="rtv-k">{{ t('label.engine_type') }}</span> {{ rt.name }}
+                  </div>
+                  <div class="rtv-kv">
+                    <span class="rtv-k">{{ t('label.version') }}</span> v{{ rt.version || '—' }}
+                  </div>
+                  <div class="rtv-kv">
+                    <span class="rtv-k">{{ t('label.skills_label') }}</span>
+                    {{ t('label.skills_count', { count: (rt.local_skills || []).length }) }}
+                  </div>
+                  <div class="rtv-kv" :title="t('label.broadcast_enabled_hint')">
+                    <span class="rtv-k">{{ t('label.broadcast_enabled') }}</span>
+                    <span :class="isBroadcastEnabled(rt) ? 'rtv-bc-on' : 'rtv-bc-off'">{{
+                      isBroadcastEnabled(rt) ? t('label.broadcast_on') : t('label.broadcast_off')
+                    }}</span>
+                  </div>
+                  <div class="rtv-kv">
+                    <span class="rtv-k">{{ t('label.installed') }}</span>
+                    {{ rt.installed ? t('label.yes') : t('label.no') }}
+                  </div>
+                  <div class="rtv-kv">
+                    <span class="rtv-k">健康分</span> <span v-html="healthScoreHtml(rt)"></span>
+                  </div>
+                  <div class="rtv-kv rtv-kv-full" :title="engineModelTooltip(rt)">
+                    <span class="rtv-k">{{ t('label.model') }}</span>
+                    <span class="rtv-vellipsis">{{ engineModelDisplay(rt) }}</span>
+                  </div>
                 </div>
               </div>
-              <button
-                v-if="d.credential_id && isOwner(d)"
-                class="bt bt-r rtv-wbtn"
-                @click="revokeCredential(d.credential_id)"
-              >
-                {{ t('action.revoke') }}
-              </button>
-            </div>
-            <!-- B5：沙箱平台行（cred_type=sandbox）——平台名只读展示；进平台页走右侧「详情」按钮
-                 （2026-11-18 用户裁定：去掉带 ↗ 的平台链接，点详情按钮即可，避免同一行两个入口） -->
-            <div v-if="d.cred_type === 'sandbox' && d.platform" class="rtv-wcard-plat">
-              <span class="rtv-k">{{ t('label.sandbox_platform') }}</span>
-              <span class="rtv-plat-name">☁ {{ d.platform }}</span>
-              <span v-if="!d.provider_id" class="rtv-plat-unbound">{{ t('credential.platform_unbound') }}</span>
-              <button
-                v-if="!!d.provider_id"
-                class="bt bt-o bt-s rtv-plat-btn"
-                :title="t('credential.platform_detail_btn_tip')"
-                @click.stop="gotoProviderDetail(d.provider_id)"
-                >📋 {{ t('credential.platform_detail_btn') }}</button
-              >
-            </div>
-            <div class="rtv-wcard-engines">
-              <span class="rtv-k">{{ t('label.hosted_engines') }}</span>
-              <span class="rtv-wcard-clis">
-                <template v-if="(d.runtimes || []).length">
-                  <span
-                    v-for="rt in d.runtimes"
-                    :key="rt.id"
-                    class="rtv-cli"
-                    @click.stop="openEngineDetail(rt.id)"
-                    >{{ rt.alias || rt.name }} v{{ rt.version || ''
-                    }}{{ rt.healthy ? ' ✓' : ' ✗' }}</span
-                  >
-                </template>
-                <template v-else>—</template>
-              </span>
             </div>
           </div>
         </div>
-        <div v-if="totalPages('workers') > 1" class="rtv-pager">
-          <button :disabled="devPage <= 1" @click="goPage('workers', devPage - 1)">‹</button>
-          <template v-for="pn in pageNums('workers')" :key="pn">
-            <span v-if="pn === '…'" class="rtv-ellipsis">…</span>
-            <button v-else :class="{ on: pn === devPage }" @click="goPage('workers', pn)">
-              {{ pn }}
-            </button>
-          </template>
-          <button
-            :disabled="devPage >= totalPages('workers')"
-            @click="goPage('workers', devPage + 1)"
-          >
-            ›
+      </div>
+      <div v-if="totalPages('workers') > 1" class="rtv-pager">
+        <button :disabled="devPage <= 1" @click="goPage('workers', devPage - 1)">‹</button>
+        <template v-for="pn in pageNums('workers')" :key="pn">
+          <span v-if="pn === '…'" class="rtv-ellipsis">…</span>
+          <button v-else :class="{ on: pn === devPage }" @click="goPage('workers', pn)">
+            {{ pn }}
           </button>
-          <span class="rtv-pager-sum">共 {{ devTotal }} 条 / {{ totalPages('workers') }} 页</span>
-        </div>
-      </template>
+        </template>
+        <button
+          :disabled="devPage >= totalPages('workers')"
+          @click="goPage('workers', devPage + 1)"
+        >
+          ›
+        </button>
+        <span class="rtv-pager-sum">共 {{ devTotal }} 条 / {{ totalPages('workers') }} 页</span>
+      </div>
 
       <!-- 图例 -->
       <div class="rtv-legend">
@@ -627,72 +508,6 @@
             <span>{{ isBroadcastEnabled(engineDetail) ? t('label.broadcast_on') : t('label.broadcast_off') }}</span>
           </label>
         </div>
-        <!-- 场景标签 -->
-        <div class="rtv-ed-sec">
-          <div class="rtv-ed-sechead">
-            <span>{{ t('label.scene_tags') }}</span>
-            <button class="bt bt-p" @click="saveSceneTags(engineDetail)">
-              {{ t('action.save') }}
-            </button>
-          </div>
-          <div v-if="!sceneTagsCache" class="rtv-muted">{{ t('empty.loading') }}</div>
-          <div v-else-if="!sceneTagsCache.length" class="rtv-muted">{{ t('empty.no_scenes') }}</div>
-          <div v-else class="rtv-ed-tags">
-            <label v-for="s in sceneTagsCache" :key="s.name" class="rtv-ed-taglbl">
-              <input
-                v-model="edSceneTags"
-                type="checkbox"
-                :value="s.name"
-                :style="{ accentColor: SCENE_TAG_COLORS[s.name] || '#0b7a55' }"
-                @change="onEdSceneTagChange"
-              />
-              <span
-                class="rtv-tagpill"
-                :style="{ '--tag': SCENE_TAG_COLORS[s.name] || 'var(--rtv-scn-default)' }"
-                >{{ s.display_name }}</span
-              >
-            </label>
-          </div>
-          <div class="rtv-muted rtv-ed-desc">{{ edSceneTagsDesc }}</div>
-        </div>
-        <!-- 角色标签 -->
-        <div class="rtv-ed-sec">
-          <div class="rtv-ed-sechead">
-            <span>{{ t('label.role_tags') }}</span>
-            <button
-              class="bt bt-p"
-              :disabled="!canEditTags(engineDetail)"
-              :title="canEditTags(engineDetail) ? '' : t('label.tags_no_permission')"
-              @click="saveEngineTags(engineDetail)"
-            >
-              {{ t('action.save_tags') }}
-            </button>
-          </div>
-          <div class="rtv-ed-tags">
-            <label
-              v-for="tg in edTagOptions"
-              :key="tg"
-              class="rtv-ed-taglbl"
-              :class="{ 'rtv-ed-taglbl-disabled': !canEditTags(engineDetail) }"
-              :title="canEditTags(engineDetail) ? '' : t('label.tags_no_permission')"
-            >
-              <input
-                type="checkbox"
-                :value="tg"
-                :checked="edTagChecked(tg)"
-                :disabled="edTagDisabled(tg)"
-                :style="{ accentColor: RT_TAG_COLORS[tg] }"
-                @change="onEdTagChange(tg, $event)"
-              />
-              <span class="rtv-tagpill" :style="{ '--tag': RT_TAG_COLORS[tg] }">{{
-                rtTagLabel(tg)
-              }}</span>
-              <span class="rtv-tagdesc">{{
-                tg === 'all' ? t('tag.all_desc') : t('tag.single_desc', { label: rtTagLabel(tg) })
-              }}</span>
-            </label>
-          </div>
-        </div>
         <!-- 最大并发 -->
         <div class="rtv-ed-sec">
           <div class="rtv-ed-sechead">
@@ -752,181 +567,6 @@
             </div>
           </div>
         </div>
-        <!-- Issue #3169 / #5490：插件面板（installed 启停 + desired 可编辑 + 缺件请求安装排队态） -->
-                <div v-if="showPlugins" class="rtv-ed-sec rtv-ed-last">
-                  <div class="rtv-ed-sechead">
-                    <span>
-                      {{ t('label.plugin_panel') }}
-                      <span class="rtv-skcount">{{ t('label.plugin_count_paren', { count: rtvPluginInstalled.length }) }}</span>
-                      <span
-                        v-if="rtvPluginHealth && rtvPluginHealth.healthy"
-                        class="rtv-plugin-badge rtv-plugin-badge--ok"
-                        >✓ {{ t('label.plugin_selfcheck_ok') }}</span
-                      >
-                      <span
-                        v-else-if="rtvPluginHealth && rtvPluginHealth.missing.length"
-                        class="rtv-plugin-badge rtv-plugin-badge--miss"
-                        >⚠ {{ t('label.plugin_missing', { count: rtvPluginHealth.missing.length }) }}</span
-                      >
-                    </span>
-                    <button class="bt bt-o" :disabled="rtvPluginLoading" @click="loadRtPlugins(engineDetail)">
-                      {{ rtvPluginLoading ? '⟳' : t('action.refresh') }}
-                    </button>
-                  </div>
-                  <div v-if="rtvPluginLoading" class="rtv-muted">{{ t('empty.loading') }}</div>
-                  <template v-else>
-                    <div v-if="rtvPluginError === 'repo_required'" class="rtv-muted">
-                      {{ t('empty.plugin_repo_required') }}
-                    </div>
-                    <div v-else-if="!rtvPluginInstalled.length" class="rtv-muted">
-                      {{ t('empty.no_installed_plugin') }}
-                    </div>
-                    <div v-else class="rtv-plugin-list">
-                      <div v-for="p in rtvPluginInstalled" :key="p.name" class="rtv-plugin-item">
-                        <div class="rtv-plugin-name">
-                          {{ p.name }}
-                          <span class="rtv-plugin-ver">v{{ p.version || '—' }}</span>
-                          <span
-                            v-if="p.status === 'disabled'"
-                            class="rtv-plugin-hbadge rtv-plugin-hbadge--off"
-                            >{{ t('label.plugin_disabled') }}</span
-                          >
-                          <span
-                            v-else
-                            :class="['rtv-plugin-hbadge', p.health === 'ok' ? '--ok' : p.health === 'fail' ? '--fail' : '']"
-                            >{{ p.health || 'unknown' }}</span
-                          >
-                          <span
-                            v-if="p.global"
-                            class="rtv-plugin-hbadge rtv-plugin-hbadge--global"
-                            :title="t('label.plugin_global_hint')"
-                            >{{ t('label.plugin_global_badge') }}</span
-                          >
-                          <label v-if="p.toggleable" class="rtv-plugin-toggle">
-                            <input
-                              type="checkbox"
-                              :checked="p.status !== 'disabled'"
-                              :disabled="rtvPluginSaving"
-                              @change="toggleRtPlugin(p, $event)"
-                            />
-                            <span>{{
-                              p.status === 'disabled' ? t('label.plugin_enable') : t('label.plugin_disable')
-                            }}</span>
-                          </label>
-                        </div>
-                        <div class="rtv-plugin-fp" :title="p.fingerprint || ''">
-                          {{ p.fingerprint ? p.fingerprint.slice(0, 16) + '…' : '—' }}
-                        </div>
-                      </div>
-                    </div>
-                    <!-- desired_plugins 可编辑（整体覆盖 PUT） -->
-                    <div class="rtv-plugin-desired">
-                      <div class="rtv-plugin-desired-h">{{ t('label.plugin_desired') }}</div>
-                      <span v-if="!rtvPluginDesired.length" class="rtv-muted">{{
-                        t('label.plugin_desired_empty')
-                      }}</span>
-                      <span
-                        v-for="d in rtvPluginDesired"
-                        :key="d"
-                        :class="['rtv-plugin-dpill', rtvPluginHealth && rtvPluginHealth.missing.includes(d) ? '--miss' : '--ok']"
-                        :title="isSeedRtDesired(d) ? t('label.plugin_seed_hint') : ''"
-                      >
-                        {{ d }}
-                        <span v-if="isSeedRtDesired(d)" class="rtv-plugin-seed">{{
-                          t('label.plugin_seed_hint')
-                        }}</span>
-                        <span v-if="isPluginQueued(d)" class="rtv-plugin-queue">{{
-                          t('label.plugin_queued')
-                        }}</span>
-                        <button
-                          v-if="!isSeedRtDesired(d)"
-                          class="rtv-plugin-remove"
-                          :disabled="rtvPluginSaving"
-                          :title="t('label.plugin_remove')"
-                          @click="removeRtDesiredPlugin(d)"
-                        >
-                          ✕
-                        </button>
-                      </span>
-                      <button
-                        class="rtv-plugin-add"
-                        :disabled="rtvPluginSaving"
-                        @click="openRtPluginPicker"
-                      >
-                        {{ t('label.plugin_add') }}
-                      </button>
-                    </div>
-                    <!-- 缺件请求安装（落队后显示排队态） -->
-                    <div v-if="rtvPluginMissing.length" class="rtv-plugin-missing">
-                      <span class="rtv-plugin-missing-h">{{
-                        t('label.plugin_missing_hint', { count: rtvPluginMissing.length })
-                      }}</span>
-                      <button
-                        class="rtv-plugin-request"
-                        :disabled="rtvPluginSaving || !rtvPluginUnqueuedMissing.length"
-                        @click="requestMissingPlugins"
-                      >
-                        {{
-                          rtvPluginUnqueuedMissing.length
-                            ? t('label.plugin_request_install')
-                            : t('label.plugin_queued')
-                        }}
-                      </button>
-                    </div>
-                  </template>
-                </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Issue #5490：期望插件选择弹窗（复用 #5461 分组/搜索/确定落库模式） -->
-            <div v-if="rtvPluginPicker.open" class="rtv-modal-ov" @click.self="closeRtPluginPicker()">
-              <div class="rtv-plugin-picker">
-                <div class="rtv-plugin-picker-head">
-                  <h3>{{ t('label.plugin_picker_title') }}</h3>
-                  <span class="rtv-plugin-picker-count">{{ rtvPluginPicker.selected.length }}</span>
-                </div>
-                <div class="rtv-plugin-picker-selected">
-                  <span v-if="!rtvPluginPicker.selected.length" class="rtv-muted">{{
-                    t('label.plugin_desired_empty')
-                  }}</span>
-                  <span
-                    v-for="n in rtvPluginPicker.selected"
-                    :key="'sel-' + n"
-                    class="rtv-plugin-dpill rtv-plugin-dpill--ok"
-                  >
-                    {{ n }}
-                    <button class="rtv-plugin-remove" @click="toggleRtPluginPick(n)">✕</button>
-                  </span>
-                </div>
-                <input
-                  v-model="rtvPluginPicker.q"
-                  class="rtv-plugin-picker-search"
-                  :placeholder="t('label.plugin_picker_search')"
-                />
-                <div class="rtv-plugin-picker-list">
-                  <button
-                    v-for="p in rtvPluginPickerFiltered"
-                    :key="'pk-' + p.plugin_name"
-                    type="button"
-                    class="rtv-plugin-picker-row"
-                    :class="{ on: rtvPluginPicker.selected.includes(p.plugin_name) }"
-                    @click="toggleRtPluginPick(p.plugin_name)"
-                  >
-                    <span class="rtv-plugin-picker-name">{{ p.display_name || p.plugin_name }}</span>
-                    <span v-if="p.installed" class="rtv-plugin-hbadge rtv-plugin-hbadge--ok">{{
-                      t('label.plugin_installed_badge')
-                    }}</span>
-                  </button>
-                  <div v-if="!rtvPluginPickerFiltered.length" class="rtv-muted">{{
-                    t('label.plugin_picker_empty')
-                  }}</div>
-                </div>
-                <div class="rtv-plugin-picker-foot">
-                  <button class="bt bt-o" @click="closeRtPluginPicker()">{{ tc('cancel') }}</button>
-                  <button class="bt" :disabled="rtvPluginSaving" @click="confirmRtPluginPicker()">
-                    {{ tc('confirm') }}
-                  </button>
                 </div>
               </div>
             </div>
@@ -1643,26 +1283,12 @@
 </template>
 
 <script setup>
-import {
-  initialRoles,
-  visibleRoles,
-  isChecked,
-  toggle as toggleRoleTag,
-  toPayload,
-  droppedByScene,
-} from './runtime-tag-link.js'
-import {
-  computeMissing as computeRtPluginMissing,
-  computeHealth as computeRtPluginHealth,
-  mergeInstalledRows as mergeRtPluginRows,
-} from './runtime-plugin-scope.js'
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { pluginsEnabled, isFeatureEnabled } from '@/lib/features'
+import { isFeatureEnabled } from '@/lib/features'
 import { engineWatermark, loadEngineMeta } from '@/lib/engineMeta.js'
 
 const G = globalThis
 // Issue #3395：插件市场前端入口开关（服务端注入 window.__FEATURES__，默认开）
-const showPlugins = pluginsEnabled()
 
 // ═══ 常量（与老代码一致） ═══
 // 配色：Tailwind 600（亮色）/ 400（暗色）双档，全部走页面内 CSS 变量，
@@ -1700,30 +1326,6 @@ const ENGINE_DOT = {
   codex: 'var(--rtv-en-codex)',
   aishell: 'var(--rtv-en-aishell)',
 }
-const SCENE_TAG_COLORS = {
-  default: 'var(--rtv-scn-default)',
-  'cloud-native': 'var(--rtv-scn-cloud-native)',
-  iac: 'var(--rtv-scn-iac)',
-  'agent-dev': 'var(--rtv-scn-agent-dev)',
-  'skill-dev': 'var(--rtv-scn-skill-dev)',
-  'api-skill-dev': 'var(--rtv-scn-api-skill-dev)',
-  'blog-publish': 'var(--rtv-scn-blog-publish)',
-}
-// Issue #3396：chat 进角色标签值域（与后端 AGENT_TAGS 对账锁定，6 角色）
-const RT_TAG_COLORS = {
-  all: 'var(--rtv-tg-all)',
-  vod: 'var(--rtv-tg-vod)',
-  issue: 'var(--rtv-tg-issue)',
-  coding: 'var(--rtv-tg-coding)',
-  qa: 'var(--rtv-tg-qa)',
-  sre: 'var(--rtv-tg-sre)',
-  chat: 'var(--rtv-tg-chat)',
-}
-const RT_TAG_OPTIONS = ['all', 'vod', 'issue', 'coding', 'qa', 'sre', 'chat']
-// 不参与「场景可用角色」过滤的角色档（Issue #3396 复审 b 方案）：
-// all = 互斥哨兵；chat = 对话助手能力位，不属于任何流水线场景（场景节点的 tag 只有
-// vod/issue/coding/qa/sre），若让它参与场景过滤，绑了场景的引擎永远勾不上 Chat。
-const SCENE_FILTER_EXEMPT_TAGS = ['all', 'chat']
 const HEALTH_ORDER = { online: 0, recently_lost: 1, offline: 2, about_to_gc: 3 }
 const DEV_STATUS_COLORS = {
   'cde.0000': '#64748b',
@@ -1745,7 +1347,6 @@ const BUSY_STATES = ['cde.0001', 'cde.0003', 'cde.0005', 'cde.0006', 'cde.0007',
 const PAGE_SIZE = 20
 
 // ═══ 状态 ═══
-const tab = ref('engines')
 const loaded = ref(false)
 const loadError = ref('')
 const runtimes = ref([])
@@ -1758,14 +1359,11 @@ const devHealthStats = ref(null)
 // Issue #4952：筛选档位改为服务端 facets（q/scope/range 后全量去重，翻页/选中不漂移）
 const rtFacets = ref(null)
 const devFacets = ref(null)
-const page = ref(1)
 const devPage = ref(1)
 const search = ref('')
 const searchDraft = ref('')
 const filterType = ref('')
 const filterScope = ref('')
-const filterScene = ref([])
-const filterTag = ref([])
 // Issue #473：范围筛选（后端 range 参数 all/repo/user）——旧 runtimes.js _RT_RANGE_OPTIONS 移植
 const rtRange = ref('all')
 const RT_RANGE_OPTIONS = [
@@ -1778,8 +1376,6 @@ const hasActiveFilters = computed(function () {
   return !!(
     filterScope.value ||
     filterType.value ||
-    (Array.isArray(filterScene.value) ? filterScene.value.length : 0) ||
-    (Array.isArray(filterTag.value) ? filterTag.value.length : 0) ||
     search.value ||
     (rtRange.value && rtRange.value !== 'all')
   )
@@ -1826,18 +1422,12 @@ function abnormalBorderColor(rt) {
 function workerVersionStale(rt) {
   return !!(rt && rt.worker_version_stale)
 }
-const sceneDropdown = ref(false)
-const tagDropdown = ref(false)
 const devAvailScopes = ref([])
 const devAvailTypes = ref([])
-// 场景标签缓存（dashboard.js typeof 引用的契约——entry 桥到 window）
-const sceneTagsCache = ref(null)
 // 引擎多源索引（Issue #364）
 const engineIndex = reactive({})
 // 引擎详情
 const engineDetail = ref(null)
-const edSceneTags = ref([])
-const edAgentTags = ref([])
 const edMaxConcurrent = ref(20)
 const edSkillQuery = ref('')
 const skillScanning = ref(false)
@@ -2115,16 +1705,6 @@ function scopeKey(rt) {
 function scopeBadgeLabel(rt) {
   return SCOPE_BADGE_CFG[scopeKey(rt)].label
 }
-function rtTagLabel(tg) {
-  return tg === 'all'
-    ? t('tag.all')
-    : { vod: 'VOD', issue: 'Issue', coding: 'Coding', qa: 'QA', sre: 'SRE', chat: 'Chat' }[tg] || tg
-}
-function sceneDisplayName(name) {
-  if (!sceneTagsCache.value) return name
-  const s = sceneTagsCache.value.find((x) => x.name === name)
-  return s ? s.display_name : name
-}
 function relTime(iso) {
   if (!iso) return t('time.not_online')
   try {
@@ -2204,32 +1784,6 @@ function healthScoreHtml(rt) {
     (hb ? `<span class="ts t3" style="font-size:10px">${hb}</span>` : '')
   )
 }
-function engineTagSummary(tags) {
-  // 引擎卡片标签行只展示能力标签；engine:/scope:/scene: 为派生匹配行（卡片上已有
-  // 「引擎类型」「场景」「范围」行可读，口径同 DashboardView.plainTags），不重复显示
-  const shown = (tags || []).filter(function (x) {
-    return String(x || '').indexOf(':') < 0
-  })
-  if (!shown.length)
-    return `<span style="color:var(--t3);font-size:10px">${t('empty.unassigned')}</span>`
-  return shown
-    .map((x) => {
-      const color = RT_TAG_COLORS[x] || 'var(--rtv-tg-all)'
-      return `<span style="font-size:10px;padding:1px 6px;border-radius:999px;font-weight:600;color:${color};background:color-mix(in srgb, ${color} 14%, transparent);margin:0 2px">${esc(rtTagLabel(x)) || esc(x)}</span>`
-    })
-    .join('')
-}
-function sceneTagSummary(tags) {
-  if (!tags || !tags.length)
-    return `<span style="color:var(--t3);font-size:10px">${t('empty.unassigned')}</span>`
-  return tags
-    .map((x) => {
-      const dn = sceneDisplayName(x)
-      const color = SCENE_TAG_COLORS[x] || 'var(--rtv-scn-default)'
-      return `<span style="font-size:10px;padding:1px 6px;border-radius:999px;font-weight:600;color:${color};background:color-mix(in srgb, ${color} 14%, transparent);margin:0 2px">${esc(dn)}</span>`
-    })
-    .join('')
-}
 function gotoProviderDetail(providerId) {
   // B5：凭据卡「详情」→ #sandbox/provider/{id}（app.nav 触发视图切换+history）
   if (G.app && G.app.nav) G.app.nav('sandbox', 'provider/' + providerId)
@@ -2279,14 +1833,10 @@ const isEmpty = computed(
     !devices.value.length &&
     !hasActiveFilters.value
 )
-function loadRuntimesData() {
-  let qs = '?page=' + page.value + '&page_size=' + PAGE_SIZE
-  // Issue #4952：搜索条件下发服务端，在分页切片前对全量可见集匹配
+function loadRuntimesEnrichment() {
+  let qs = '?page=1&page_size=200'
   if (search.value) qs += '&q=' + encodeURIComponent(search.value)
-  // Issue #4952：type/scene/tag 下发服务端，在分页切片前对全量可见集过滤
   if (filterType.value) qs += '&type=' + encodeURIComponent(filterType.value)
-  if (filterScene.value.length) qs += '&scene=' + encodeURIComponent(filterScene.value.join(','))
-  if (filterTag.value.length) qs += '&tag=' + encodeURIComponent(filterTag.value.join(','))
   if (filterScope.value) qs += '&scope=' + encodeURIComponent(filterScope.value)
   if (rtRange.value && rtRange.value !== 'all') qs += '&range=' + encodeURIComponent(rtRange.value)
   const repo = currentRepo()
@@ -2299,18 +1849,12 @@ function loadRuntimesData() {
       rtHealthStats.value = d.health_stats || null
       rtFacets.value = d.facets || null
       runtimes.value = (d && d.runtimes) || []
-      devices.value = (d && d.devices) || devices.value
-      loaded.value = true
-      loadError.value = ''
       rebuildEngineIndex()
-      ensureSceneTags()
     })
-    .catch(function (e) {
-      if (e.name === 'AbortError' && e.silent) return
-      if (G.window._currentView !== 'runtimes') return
-      loadError.value = (t('toast.load_failed') || '加载失败') + ': ' + (e.message || '')
-      loaded.value = true
-    })
+    .catch(function () {})
+}
+function loadRuntimesData() {
+  loadRuntimeDevices()
 }
 // Issue #2133：场景解绑 / spawn_failed 降级的兜底入口——按解绑记录重建场景绑定
 // 并做任务绑定对账（幂等，可重复点）。正式界面不暴露运维面板，只给这一颗按钮。
@@ -2324,7 +1868,7 @@ function readdEngine(rt) {
             t: (d.terminalized || []).length + (d.released || []).length,
           })
         )
-        loadRuntimesData()
+        loadRuntimeDevices()
       })
       .catch(function (e) {
         app().showToast((e && e.message) || t('label.readd_failed'))
@@ -2360,6 +1904,7 @@ function loadRuntimeDevices() {
       loadError.value = (t('toast.load_failed') || '加载失败') + ': ' + (e.message || '')
       loaded.value = true
     })
+  loadRuntimesEnrichment()
 }
 // Issue #364: 引擎多源索引
 function rebuildEngineIndex() {
@@ -2381,32 +1926,7 @@ function rebuildEngineIndex() {
     })
   })
 }
-function ensureSceneTags(cb) {
-  if (sceneTagsCache.value) {
-    if (cb) cb(sceneTagsCache.value)
-    return
-  }
-  API()
-    .get('/runtime/scene-tags')
-    .then(function (d) {
-      sceneTagsCache.value = d.scenes || []
-      if (cb) cb(sceneTagsCache.value)
-    })
-    .catch(function () {
-      sceneTagsCache.value = []
-      if (cb) cb(sceneTagsCache.value)
-    })
-}
-
 // ═══ 筛选/分页 ═══
-function switchTab(t) {
-  if (tab.value === t) return
-  tab.value = t
-  sceneDropdown.value = false
-  tagDropdown.value = false
-  if (t === 'workers') loadRuntimeDevices()
-  else loadRuntimesData()
-}
 function applySearch() {
   search.value = searchDraft.value
   resetPageAndReload()
@@ -2419,13 +1939,6 @@ function toggleScope(s) {
   filterScope.value = filterScope.value === s ? '' : s
   resetPageAndReload()
 }
-function toggleMulti(kind, val) {
-  const arr = kind === 'scene' ? filterScene : filterTag
-  const i = arr.value.indexOf(val)
-  if (i >= 0) arr.value.splice(i, 1)
-  else arr.value.push(val)
-  resetPageAndReload()
-}
 function setRange(k) {
   if (rtRange.value === k) return
   rtRange.value = k
@@ -2435,38 +1948,24 @@ function clearFilters() {
   rtRange.value = 'all'
   filterType.value = ''
   filterScope.value = ''
-  filterScene.value = []
-  filterTag.value = ''
-  filterTag.value = []
   search.value = ''
   searchDraft.value = ''
   resetPageAndReload()
 }
 function resetPageAndReload() {
-  if (tab.value === 'engines') {
-    page.value = 1
-    loadRuntimesData()
-  } else {
-    devPage.value = 1
-    loadRuntimeDevices()
-  }
+  devPage.value = 1
+  loadRuntimeDevices()
 }
-function goPage(which, p) {
-  if (which === 'engines') {
-    page.value = Math.max(1, p)
-    loadRuntimesData()
-  } else {
-    devPage.value = Math.max(1, p)
-    loadRuntimeDevices()
-  }
+function goPage(_which, p) {
+  devPage.value = Math.max(1, p)
+  loadRuntimeDevices()
 }
-function totalPages(which) {
-  const total = which === 'engines' ? rtTotal.value : devTotal.value
-  return Math.ceil(total / PAGE_SIZE)
+function totalPages() {
+  return Math.ceil(devTotal.value / PAGE_SIZE)
 }
-function pageNums(which) {
-  const cur = which === 'engines' ? page.value : devPage.value
-  const tp = totalPages(which)
+function pageNums() {
+  const cur = devPage.value
+  const tp = totalPages()
   if (tp <= 1) return []
   let s = Math.max(1, cur - 3)
   let e = Math.min(tp, s + 6)
@@ -2485,73 +1984,43 @@ function pageNums(which) {
 }
 // 筛选选项
 const availTypes = computed(() => {
-  if (tab.value === 'engines') {
-    // Issue #4952：类型档位优先取服务端 facets（全量去重），无 facets 回退当前页
-    if (rtFacets.value && Array.isArray(rtFacets.value.types)) return rtFacets.value.types
-    // [B6 尾/C08-A2] 类型筛选标签=后端 annotate 的 page_type 单源派生，前端零引擎名判定
-    const types = []
-    runtimes.value.forEach((e) => {
-      const tn = e.page_type || ''
-      if (tn && !types.includes(tn)) types.push(tn)
-    })
-    return types
-  }
   if (devFacets.value && Array.isArray(devFacets.value.types)) return devFacets.value.types
   return devAvailTypes.value || []
 })
-const engAvailScopes = computed(() =>
-  [
-    ...new Set(
-      runtimes.value.map((r) =>
-        r.is_local || r.credential_id === 0 ? 'local' : r.scope || 'global'
-      )
-    ),
-  ].filter((s) => ['local', 'user', 'repo', 'global'].includes(s))
-)
-const availScopes = computed(() =>
-  tab.value === 'engines' ? engAvailScopes.value : devAvailScopes.value || []
-)
-const availScenes = computed(() => {
-  // Issue #4952：场景档位优先取服务端 facets，无 facets 回退当前页
-  if (rtFacets.value && Array.isArray(rtFacets.value.scenes)) return rtFacets.value.scenes
-  return [...new Set(runtimes.value.flatMap((rt) => rt.scene_tags || []))].filter(Boolean)
-})
-// 「角色标签」筛选下拉 = 固定角色档（与引擎详情弹窗 edTagOptions 同源）；
-// 数据派生的 agent_tags 里混着 engine:/scope:/scene: 冒号行，不能当角色档展示（用户 2026-11-18 裁定）
-// Issue #4952：facets.tags 仅供服务端筛选口径核对，不覆盖该固定角色档组。
-const availTags = RT_TAG_OPTIONS
-// Issue #4952：search/type/scene/tag 均已在服务端对全量可见集过滤（分页切片前），
-// 此函数仅保留页内排序，不再做任何二次过滤，避免前后端口径漂移。
-function filterEngines(list) {
-  return list.slice()
-}
-const filteredEngines = computed(() => {
-  const list = filterEngines(runtimes.value)
-  list.sort((a, b) => (b.is_local ? 1 : 0) - (a.is_local ? 1 : 0))
-  sortByHealth(list)
-  sortByName(list)
-  return list
-})
+const availScopes = computed(() => devAvailScopes.value || [])
 const sortedDevices = computed(() => {
   const list = devices.value.slice()
+  list.sort((a, b) => (a.credential_id === 0 ? -1 : 0) - (b.credential_id === 0 ? -1 : 0))
   sortByHealth(list)
   sortByName(list)
   return list
 })
-const summaryList = computed(() =>
-  tab.value === 'engines' ? filteredEngines.value : sortedDevices.value
-)
+function deviceEngines(d) {
+  const list = (d && d.runtimes ? d.runtimes : []).map((rt) => {
+    const full = engineIndex[rt.id]
+    return full && !full._partial ? Object.assign({}, rt, full) : rt
+  })
+  const filtered = filterType.value
+    ? list.filter((rt) => {
+        const pt = (rt.page_type || rt.name || '').toLowerCase()
+        return pt === filterType.value.toLowerCase()
+      })
+    : list
+  const out = filtered.length ? filtered : list
+  sortByHealth(out)
+  sortByName(out)
+  return out
+}
+const summaryList = computed(() => sortedDevices.value)
 // Issue #4952：统计栏总数/分布取服务端匹配结果集（total/health_stats），
 // 与分页解耦；接口未返回 health_stats 时回退本地计算当前页，保持兼容。
-const summaryStats = computed(() =>
-  tab.value === 'engines' ? rtHealthStats.value : devHealthStats.value
-)
+const summaryStats = computed(() => devHealthStats.value)
 // Issue #4952：type/scene/tag 已随 q 一起下发服务端，health_stats/total 即
 // 「筛选后整体结果」口径（与分页解耦）；仅接口未返回 health_stats 时回退当前页统计。
 const summaryTotal = computed(() => {
   const stats = summaryStats.value
   if (stats && typeof stats.total === 'number') return stats.total
-  return tab.value === 'engines' ? rtTotal.value : devTotal.value
+  return devTotal.value
 })
 const summaryCounts = computed(() => {
   const stats = summaryStats.value
@@ -2597,20 +2066,7 @@ function refreshRuntimes() {
   API()
     .post('/settings/agent-runtimes/refresh')
     .then(() => {
-      if (tab.value === 'workers') {
-        loadRuntimeDevices()
-        API()
-          .get('/settings/agent-runtimes?page=1&page_size=' + PAGE_SIZE)
-          .then(function (d) {
-            if (G.window._currentView !== 'runtimes') return
-            runtimes.value = d.runtimes || []
-            rtTotal.value = d.total || 0
-            rebuildEngineIndex()
-          })
-          .catch(function () {})
-      } else {
-        loadRuntimesData()
-      }
+      loadRuntimeDevices()
       app().showToast(t('toast.refresh_success'))
     })
     .catch((e) => app().showToast(t('toast.refresh_failed', { msg: e.message })))
@@ -2654,284 +2110,12 @@ function upgradeEngineDetail(runtimeId) {
 }
 function renderEngineDetail(rt) {
   engineDetail.value = rt
-  edSceneTags.value = (rt.scene_tags || []).slice()
-  // 'all' 展开成完整角色集合（UI 上全勾 + 全能勾）
-  edAgentTags.value = initialRoles(rt.agent_tags || [])
   edMaxConcurrent.value = rt.max_concurrent || 20
   edSkillQuery.value = ''
-  ensureSceneTags()
-  // Issue #3169：打开引擎详情即拉插件 installed/desired 数据（协商面板）
-  loadRtPlugins(rt)
 }
 
-// ═══ Issue #3169 / #5490：插件面板（installed 启停 + desired 可编辑 + 缺件排队）═══
-// 契约：
-//   - GET /api/plugins/agent/installed?runtime_id={id} → 能力注入链（已剔除 disabled），
-//     条目含 name/version/capabilities/hooks/status/health/fingerprint
-//   - GET /api/plugins/installed → 安装注册表全量（含 disabled，用于启停开关/可逆）
-//   - GET /api/plugins/install-requests → 缺件安装队列（排队态）
-//   - desired_plugins 由 runtime 详情接口下发（角色标签种子 ∪ 控制台声明）
-//   - 协商健康口径（对齐后端 derive_plugin_health）：missing = desired - 能力链 installed；
-//     healthy = missing 为空（多装 extra 不扣健康）
-const rtvPluginInstalled = ref([])
-const rtvPluginDesired = ref([])
-const rtvPluginDesiredSeed = ref([])
-const rtvPluginDesiredConsole = ref([])
-const rtvPluginHealth = ref(null)
-const rtvPluginLoading = ref(false)
-const rtvPluginError = ref('')
-const rtvPluginSaving = ref(false)
-const rtvPluginCapabilityNames = ref([])
-const rtvPluginRegistryNames = ref([])
-const rtvPluginRequests = ref([])
-const rtvPluginPicker = reactive({ open: false, q: '', plugins: [], selected: [] })
-
-const rtvPluginPickerFiltered = computed(function () {
-  const q = rtvPluginPicker.q.toLowerCase().trim()
-  return (rtvPluginPicker.plugins || []).filter(function (p) {
-    if (!q) return true
-    return [p.plugin_name, p.display_name, p.description]
-      .join(' ')
-      .toLowerCase()
-      .includes(q)
-  })
-})
-// 真缺件（既不在注册表、也不在能力链）才可「请求安装」；disabled 仍在注册表 → 只走启停
-const rtvPluginMissing = computed(function () {
-  return computeRtPluginMissing(
-    rtvPluginDesired.value,
-    rtvPluginRegistryNames.value,
-    rtvPluginCapabilityNames.value
-  )
-})
-const rtvPluginUnqueuedMissing = computed(function () {
-  return rtvPluginMissing.value.filter(function (n) { return !isPluginQueued(n) })
-})
-
-function rtPluginAgentType(rt) {
-  const tags = (rt && rt.agent_tags) || []
-  for (let i = 0; i < tags.length; i++) {
-    const t0 = String(tags[i] || '').trim()
-    if (t0 && t0 !== 'all') return t0
-  }
-  return 'all'
-}
-function isPluginQueued(name) {
-  return (rtvPluginRequests.value || []).some(function (r) {
-    return r.plugin_name === name && r.status === 'queued'
-  })
-}
-// 种子来源（角色标签 → agent-defaults）的期望不可从控制台移除：后端详情 GET
-// 恒做 seed ∪ console，删控制台列后种子仍会并回。仅控制台来源可增删。
-function isSeedRtDesired(name) {
-  return (rtvPluginDesiredSeed.value || []).indexOf(name) >= 0
-}
-function mergeDesiredSources(seed, consoleNames) {
-  const out = []
-  ;(seed || []).concat(consoleNames || []).forEach(function (n) {
-    if (n && out.indexOf(n) < 0) out.push(n)
-  })
-  return out
-}
-function refreshRtPluginHealth() {
-  rtvPluginHealth.value = computeRtPluginHealth(
-    rtvPluginDesired.value,
-    rtvPluginRegistryNames.value,
-    rtvPluginCapabilityNames.value
-  )
-}
-
-function loadRtPlugins(rt) {
-  if (!showPlugins) return
-  if (!rt || rt.id === undefined) return
-  rtvPluginLoading.value = true
-  rtvPluginError.value = ''
-  const rid = rt.id
-  const rk = repoKeyValue()
-  const qs =
-    '?runtime_id=' +
-    encodeURIComponent(rid) +
-    (rk ? '&repo_key=' + encodeURIComponent(rk) : '')
-  let loadErr = ''
-  const installedP = API()
-    .get('/plugins/agent/installed' + qs)
-    .then(function (d) {
-      return (d && d.plugins) || []
-    })
-    .catch(function () {
-      loadErr = rk ? 'load_failed' : 'repo_required'
-      return []
-    })
-  // desired_plugins 由 runtime 详情接口下发（Spec 四.4：身份标签种子 ∪ 控制台声明）；
-  // 同时下发 seed / console 分源，前端可把种子标为不可移除且只回写控制台列。
-  // 列表项未带分源字段时回查详情，避免前端自行按 agent-defaults 重算而漏控制台来源。
-  const hasDesiredSources =
-    Array.isArray(rt.desired_plugins) &&
-    Array.isArray(rt.desired_plugins_seed) &&
-    Array.isArray(rt.desired_plugins_console)
-  const desiredP = hasDesiredSources
-    ? Promise.resolve({
-        desired: rt.desired_plugins,
-        seed: rt.desired_plugins_seed,
-        console: rt.desired_plugins_console
-      })
-    : API()
-        .get('/settings/agent-runtimes/' + encodeURIComponent(rid) + repoQs())
-        .then(function (d) {
-          return {
-            desired: (d && d.desired_plugins) || [],
-            seed: (d && d.desired_plugins_seed) || [],
-            console: (d && d.desired_plugins_console) || []
-          }
-        })
-        .catch(function () {
-          return { desired: [], seed: [], console: [] }
-        })
-  const registryP = API()
-    .get('/plugins/installed' + (rk ? '?repo=' + encodeURIComponent(rk) : ''))
-    .then(function (d) {
-      return (d && d.plugins) || []
-    })
-    .catch(function () {
-      return []
-    })
-  const queueP = API()
-    .get('/plugins/install-requests' + qs)
-    .then(function (d) {
-      return (d && d.requests) || []
-    })
-    .catch(function () {
-      return []
-    })
-  Promise.all([installedP, desiredP, registryP, queueP]).then(function (r) {
-    // 先复位加载态，再做详情切换守卫（否则切走后按钮永久卡 ⟳）
-    rtvPluginLoading.value = false
-    if (!engineDetail.value || engineDetail.value.id !== rid) return
-    rtvPluginError.value = loadErr
-    rtvPluginCapabilityNames.value = r[0].map(function (p) { return p.name })
-    rtvPluginRegistryNames.value = r[2].map(function (p) { return p.name })
-    rtvPluginDesiredSeed.value = (r[1] && r[1].seed) || []
-    rtvPluginDesiredConsole.value = (r[1] && r[1].console) || []
-    rtvPluginDesired.value = (r[1] && r[1].desired) || []
-    rtvPluginInstalled.value = mergeRtPluginRows(
-      r[0], r[2], rtvPluginDesired.value)
-    rtvPluginRequests.value = r[3] || []
-    refreshRtPluginHealth()
-  })
-}
-
-// desired 整体覆盖写（面板 pills 全量快照；后端名称白名单校验）
-function saveRtDesiredPlugins(names) {
-  const rt = engineDetail.value
-  if (!rt) return
-  rtvPluginSaving.value = true
-  API()
-    .put(
-      '/settings/agent-runtimes/' + encodeURIComponent(rt.id) + '/desired-plugins' + repoQs(),
-      { plugins: names }
-    )
-    .then(function (d) {
-      rtvPluginDesiredConsole.value = (d && d.desired_plugins) || []
-      rtvPluginDesired.value = mergeDesiredSources(
-        rtvPluginDesiredSeed.value, rtvPluginDesiredConsole.value)
-      if (engineDetail.value && engineDetail.value.id === rt.id) {
-        engineDetail.value.desired_plugins = rtvPluginDesired.value
-        engineDetail.value.desired_plugins_console = rtvPluginDesiredConsole.value
-      }
-      refreshRtPluginHealth()
-      app().showToast(t('toast.plugin_desired_saved'))
-    })
-    .catch(function (e) {
-      app().showToast(t('toast.save_failed', { msg: e.message }))
-    })
-    .finally(function () { rtvPluginSaving.value = false })
-}
-function removeRtDesiredPlugin(name) {
-  if (isSeedRtDesired(name)) return
-  saveRtDesiredPlugins(
-    (rtvPluginDesiredConsole.value || []).filter(function (n) { return n !== name })
-  )
-}
-function openRtPluginPicker() {
-  const rt = engineDetail.value
-  if (!rt) return
-  rtvPluginPicker.open = true
-  rtvPluginPicker.q = ''
-  rtvPluginPicker.selected = (rtvPluginDesiredConsole.value || []).slice()
-  rtvPluginPicker.plugins = []
-  const rk = repoKeyValue()
-  const qs = '?page_size=100' + (rk ? '&repo=' + encodeURIComponent(rk) : '')
-  API()
-    .get('/scenes/plugins/' + encodeURIComponent(rtPluginAgentType(rt)) + qs)
-    .then(function (d) { rtvPluginPicker.plugins = (d && d.plugins) || [] })
-    .catch(function () {
-      rtvPluginPicker.plugins = []
-      app().showToast(t('toast.load_failed'))
-    })
-}
-function closeRtPluginPicker() {
-  rtvPluginPicker.open = false
-}
-function toggleRtPluginPick(name) {
-  const idx = rtvPluginPicker.selected.indexOf(name)
-  if (idx >= 0) rtvPluginPicker.selected.splice(idx, 1)
-  else rtvPluginPicker.selected.push(name)
-}
-function confirmRtPluginPicker() {
-  const names = rtvPluginPicker.selected.slice()
-  closeRtPluginPicker()
-  saveRtDesiredPlugins(names)
-}
-function toggleRtPlugin(p, ev) {
-  const next = ev && ev.target && ev.target.checked ? 'installed' : 'disabled'
-  // 安装注册表按 (name, scope, owner_id) 分档（Issue #5509）：必须带 scope/repo，
-  // 否则同名插件的其它归属行会被一起改状态，破坏「同名并存互不干扰」。
-  if (p.global && !window.confirm(t('label.plugin_global_confirm', { name: p.name }))) {
-    if (ev && ev.target) ev.target.checked = p.status !== 'disabled'
-    return
-  }
-  const rt = engineDetail.value
-  const body = { status: next }
-  if (p.scope) body.scope = p.scope
-  if (p.scope === 'repo') body.repo = repoKeyValue()
-  rtvPluginSaving.value = true
-  API()
-    .put('/plugins/' + encodeURIComponent(p.name) + '/status', body)
-    .then(function (d) {
-      p.status = (d && d.status) || next
-      app().showToast(t('toast.plugin_status_saved'))
-      loadRtPlugins(rt)
-    })
-    .catch(function (e) {
-      app().showToast(t('toast.save_failed', { msg: e.message }))
-      loadRtPlugins(rt)
-    })
-    .finally(function () { rtvPluginSaving.value = false })
-}
-function requestMissingPlugins() {
-  const rt = engineDetail.value
-  const names = rtvPluginUnqueuedMissing.value.slice()
-  if (!rt || !names.length) return
-  rtvPluginSaving.value = true
-  API()
-    .post('/plugins/install-requests', {
-      plugins: names,
-      repo_key: repoKeyValue(),
-      agent_type: rtPluginAgentType(rt),
-      runtime_id: rt.id,
-    })
-    .then(function () {
-      app().showToast(t('toast.plugin_request_queued'))
-      loadRtPlugins(rt)
-    })
-    .catch(function (e) {
-      app().showToast(t('toast.save_failed', { msg: e.message }))
-    })
-    .finally(function () { rtvPluginSaving.value = false })
-}
 function closeEngineDetail() {
   engineDetail.value = null
-  rtvPluginPicker.open = false
   if (skillScanDirty) {
     skillScanDirty = false
     refreshRuntimes()
@@ -2940,128 +2124,9 @@ function closeEngineDetail() {
 function copyEngineName(rt) {
   copyText(engineDisplayName(rt))
 }
-// 场景可用角色
-function sceneAvailableRoles(sceneTags) {
-  // 默认表含 chat（Issue #3396，与 RT_TAG_OPTIONS 同源）
-  if (!sceneTagsCache.value || !sceneTags || sceneTags.length === 0)
-    return ['all', 'vod', 'issue', 'coding', 'qa', 'sre', 'chat']
-  const roles = []
-  sceneTags.forEach(function (sn) {
-    const s = sceneTagsCache.value.find(function (x) {
-      return x.name === sn
-    })
-    if (s && s.roles)
-      s.roles.forEach((r) => {
-        if (roles.indexOf(r) < 0) roles.push(r)
-      })
-  })
-  return roles
-}
-const edSceneTagsDesc = computed(() => {
-  if (!edSceneTags.value.length) return t('label.scene_tags_empty')
-  const allRoles = []
-  edSceneTags.value.forEach(function (sn) {
-    const s = (sceneTagsCache.value || []).find((x) => x.name === sn)
-    if (s && s.roles)
-      s.roles.forEach((r) => {
-        if (allRoles.indexOf(r) < 0) allRoles.push(r)
-      })
-  })
-  const labels = allRoles.map((r) => rtTagLabel(r) || r).join(', ')
-  return t('label.scene_tags_roles', { roles: labels })
-})
-const edTagOptions = computed(() => {
-  const allowed = sceneAvailableRoles(edSceneTags.value)
-  return edSceneTags.value.length > 0
-    ? RT_TAG_OPTIONS.filter((x) => SCENE_FILTER_EXEMPT_TAGS.indexOf(x) >= 0 || allowed.indexOf(x) >= 0)
-    : RT_TAG_OPTIONS
-})
-// Issue #4917：角色标签修改权限来自服务端能力位（与写鉴权同源），
-// 字段缺失/非 true 一律按无权限保守处理，避免「显示可编辑但保存 403」。
+// 写权限（供广播开关复用）：字段缺失/非 true 一律按无权限保守处理
 function canEditTags(rt) {
   return !!(rt && rt.can_edit_tags === true)
-}
-function edTagDisabled(tg) {
-  if (!canEditTags(engineDetail.value)) return true
-  const allowed = sceneAvailableRoles(edSceneTags.value)
-  return (
-    edSceneTags.value.length > 0 &&
-    SCENE_FILTER_EXEMPT_TAGS.indexOf(tg) < 0 &&
-    allowed.indexOf(tg) < 0
-  )
-}
-function onEdSceneTagChange() {
-  // 角色标签选项随场景变化（v-model 已更新，选项 computed 自动联动）
-}
-// 角色联动规则集中在 views/runtime-tag-link.js（纯函数，有 node 行为回归看护）。
-// 判定基准是「当前可勾的角色集合」：场景过滤掉某角色时，全能 = 可见角色全勾，
-// 不会因为固定六档而永远点不亮（用户 2026-11-20 追问补充）。
-const edVisibleRoles = computed(() => visibleRoles(edTagOptions.value))
-function edTagChecked(tg) {
-  return isChecked(edAgentTags.value, tg, edVisibleRoles.value)
-}
-function onEdTagChange(tag, ev) {
-  const checked = !!(ev && ev.target && ev.target.checked)
-  edAgentTags.value = toggleRoleTag(edAgentTags.value, tag, checked, edVisibleRoles.value)
-}
-function saveSceneTags(rt) {
-  if (!edSceneTags.value.length) {
-    app().showToast(t('toast.scene_tags_empty'))
-    return
-  }
-  API()
-    .put('/runtime/runtimes/' + rt.id + '/scene-tags', { scene_tags: edSceneTags.value })
-    .then(function (d) {
-      const target = runtimes.value.find((r) => r.id === rt.id)
-      if (target) target.scene_tags = d.scene_tags
-      devices.value.forEach(function (dev) {
-        const r = (dev.runtimes || []).find((x) => x.id === rt.id)
-        if (r) r.scene_tags = d.scene_tags
-      })
-      if (engineDetail.value && engineDetail.value.id === rt.id)
-        engineDetail.value.scene_tags = d.scene_tags
-      app().showToast(t('toast.scene_tags_saved'))
-    })
-    .catch((e) => app().showToast(t('toast.save_failed', { msg: e.message })))
-}
-function saveEngineTags(rt) {
-  // Issue #4917：入口再拦截一次无权限保存，绝不发起 PUT /runtime/runtimes/{id}/tags。
-  if (!canEditTags(rt)) {
-    app().showToast(t('toast.tags_no_permission'))
-    return
-  }
-  // 可见角色全勾 → 只下发全能（后端 _apply_tag_rules 亦会折叠，这里显式单一来源）；
-  // 否则只下发「当前场景可见」的已勾角色（2026-11-24 裁定：切场景后保存即按场景收窄）
-  const _payload = toPayload(edAgentTags.value, edVisibleRoles.value)
-  // 2026-11-23 裁定：不允许把所有角色都取消（空角色 = 该引擎对任何任务都不可选）
-  const _dropped = droppedByScene(edAgentTags.value, edVisibleRoles.value)
-  const _droppedLabels = _dropped.map((r) => rtTagLabel(r) || r).join('、')
-  if (!_payload.length) {
-    // 空载荷分两种：当前场景下一个角色都勾不到（收窄后为空） vs 用户本来就全取消
-    app().showToast(_dropped.length
-      ? t('toast.tags_scene_none', { roles: _droppedLabels })
-      : t('toast.tags_need_one'))
-    return
-  }
-  if (_dropped.length && !window.confirm(t('toast.tags_scene_drop_confirm', { roles: _droppedLabels }))) return
-  API()
-    .put('/runtime/runtimes/' + rt.id + '/tags', { tags: _payload })
-    .then(function (d) {
-      // I2：保存即写入 enabled=1 的角色行，服务端 roles_disabled 必然变 false；
-      // 这里同步清掉本地标记，否则「已停用」徽标与红框要等下次拉列表才消失。
-      function syncRow(r) {
-        if (!r) return
-        r.agent_tags = d.tags
-        r.roles_disabled = false
-      }
-      syncRow(runtimes.value.find((r) => r.id === rt.id))
-      devices.value.forEach(function (dev) {
-        syncRow((dev.runtimes || []).find((x) => x.id === rt.id))
-      })
-      if (engineDetail.value && engineDetail.value.id === rt.id) syncRow(engineDetail.value)
-      app().showToast(t('toast.tags_saved'))
-    })
-    .catch((e) => app().showToast(t('toast.save_failed', { msg: e.message })))
 }
 // Issue #5326：引擎级「是否参与广播」开关。字段缺失/旧后端按默认开（1）回显，
 // 避免刷新/重连后误显示为关闭。写权限与角色标签接口一致（复用 can_edit_tags 能力位）。
@@ -3154,6 +2219,7 @@ function editRuntimeAlias(rt) {
     },
   })
 }
+
 // ═══ 技能列表（Issue #335 搜索过滤） ═══
 const edSkillFiltered = computed(() => {
   const skills = (engineDetail.value && engineDetail.value.local_skills) || []
@@ -3227,8 +2293,7 @@ function bindRepos(d, keys) {
   })
 }
 function refreshRepos() {
-  loadRuntimesData()
-  if (tab.value === 'workers') loadRuntimeDevices()
+  loadRuntimeDevices()
 }
 function addRepos(d) {
   const extra = parseRepoKeys(repoEditInput[d.credential_id])
@@ -3876,35 +2941,18 @@ watch(devExpanded, function (v) {
   }
 })
 
-// ═══ 下拉关闭（document 点击委托） ═══
-function onDocClick(e) {
-  if (sceneDropdown.value && !e.target.closest('.rtv-ddwrap')) sceneDropdown.value = false
-  if (tagDropdown.value && !e.target.closest('.rtv-ddwrap')) tagDropdown.value = false
-}
-
 // ═══ 生命周期 ═══
-// #3355 复审：插件市场保存凭据/参数后广播——已打开的插件面板即时重拉（无需手动 ⟳）
-function onPluginConfigSaved() {
-  if (engineDetail.value) loadRtPlugins(engineDetail.value)
-}
 onMounted(function () {
   loadEngineMeta() // [P0b B6] 引擎水印图标元数据（/api/engines/meta，descriptor 派生）
   G.window._currentView = 'runtimes' // app.js nav 契约（已设，防御）
-  document.addEventListener('click', onDocClick)
-  G.window.addEventListener('grape:plugin-config-saved', onPluginConfigSaved)
   try {
     grapeUsername = JSON.parse(G.localStorage.getItem('user') || '{}').username || ''
   } catch (e) {
     grapeUsername = ''
   }
-  // Engines 端 avail_scopes 从返回数据取
-  loadRuntimesData()
-  // 异步拉一次 scene-tags（与老代码一致：先渲染骨架再补 display_name）
-  ensureSceneTags()
+  loadRuntimeDevices()
 })
 onBeforeUnmount(function () {
-  document.removeEventListener('click', onDocClick)
-  G.window.removeEventListener('grape:plugin-config-saved', onPluginConfigSaved)
   stopDevspaceAuto()
   stopDbxInstallPoll()  // DevBox 安装轮询（单挂载/卸载对，避免重复注册同生命周期钩子）
 })
@@ -4694,6 +3742,55 @@ onBeforeUnmount(function () {
   display: inline-block;
   min-width: 46px;
   flex-shrink: 0;
+}
+/* 统一设备分组视图 */
+.rtv-view-title {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--t1);
+  letter-spacing: -0.01em;
+}
+.rtv-dev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.rtv-dev-card {
+  padding: 14px 16px;
+}
+.rtv-dev-cnt {
+  font-size: 12px;
+  color: var(--t2);
+  background: var(--chip-bg);
+  border: 1px solid var(--b);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.rtv-wcard-plat-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.rtv-dev-engines {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--b);
+}
+.rtv-dev-egrid {
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+}
+.rtv-ecard-sub {
+  background: var(--bg);
+  box-shadow: none;
+}
+.rtv-ecard-sub:hover {
+  border-color: var(--a);
+  background: var(--c);
+}
+.rtv-dev-empty {
+  font-size: 12px;
+  color: var(--t3);
+  padding: 6px 2px;
 }
 /* Worker 卡片 */
 .rtv-wcard {
