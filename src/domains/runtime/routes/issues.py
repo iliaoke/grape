@@ -3191,7 +3191,6 @@ async def issue_terminal_disposition(issue_id: int, body: IssueTerminalDispositi
         clear_manual_override(repo_key, issue_number)
         # Issue #2816 复审：关闭时连载体 meta 一起清掉，避免单据重开后被旧载体判定假阴性。
         clear_carrier_override(repo_key, issue_number)
-        clear_cache(repo_key, issue_number)
         return {"status": "ok" if affected else "blocked", "action": action,
                 "issue_number": issue_number, "closed": bool(affected)}
 
@@ -3246,7 +3245,6 @@ async def issue_terminal_disposition(issue_id: int, body: IssueTerminalDispositi
         set_carrier_override(repo_key, issue_number, _carrier_pr)
     # 记录人工越过：处置后旧 needs-human 标签不再在下一轮非 force 派发中反噬。
     set_manual_override(repo_key, issue_number, action, _carrier_pr, _by)
-    clear_cache(repo_key, issue_number)
 
     _context = (f"人工处置终态载体单[compensated_by=manual:{_by}]：action={action}"
                 + (f"，新载体 PR #{_carrier_pr}" if action == "new_carrier" else "")
@@ -5466,6 +5464,7 @@ def get_issue_pipeline(owner: str, repo: str, number: str,
     except Exception as _obs_e:
         log.warning(f"repo pipeline observability attach failed: {_obs_e}")
     try:
+        from src.kernel.session_manager import db_lock
         from src.domains.runtime.pipeline.flow_orchestrator import (
             NOISE_EVENT_TYPES,
             load_flow_runs_for_issue,
