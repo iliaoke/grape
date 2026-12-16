@@ -1448,6 +1448,46 @@ def create_org_scene(scene_id: str, org_name: str, repo_key: str,
     ``work_branch`` 必须是组织仓库可用的工作分支（新仓先 main，provisioning
     建好 grape-org 后回填为汇总分支）；调用方无法解析时默认 main。
     """
+    org_flow_graph = {
+        "version": 1,
+        "main_agent": {"name": "组织主 Agent"},
+        "nodes": [
+            {
+                "id": "trig_issue",
+                "kind": "trigger",
+                "event_type": "issue_opened",
+                "label": "新需求 / Issue 创建",
+                "x": 60,
+                "y": 140,
+            },
+            {
+                "id": "org_dispatch",
+                "kind": "agent_step",
+                "label": "组织需求拆解与下派",
+                "skill": "org-dispatch-cli",
+                "skills": ["org-dispatch-cli", "vcs-comment"],
+                "capabilities": ["workspace"],
+                "enabled": True,
+                "x": 360,
+                "y": 140,
+            },
+            {
+                "id": "org_aggregate",
+                "kind": "agent_step",
+                "label": "跨仓交付汇总",
+                "skill": "org-aggregate-cli",
+                "skills": ["org-aggregate-cli", "vcs-comment"],
+                "capabilities": ["workspace"],
+                "enabled": True,
+                "x": 680,
+                "y": 140,
+            },
+        ],
+        "edges": [
+            {"id": "e_trig_dispatch", "from": "trig_issue", "to": "org_dispatch", "route_mode": "always"},
+            {"id": "e_dispatch_agg", "from": "org_dispatch", "to": "org_aggregate", "route_mode": "always"},
+        ],
+    }
     db_id = create_custom_scene(
         scene_id=scene_id,
         name="组织需求下派",
@@ -1457,6 +1497,7 @@ def create_org_scene(scene_id: str, org_name: str, repo_key: str,
         onboarding="repo-onboarding",
         created_by=created_by,
         scene_type="org",
+        flow_graph=org_flow_graph,
     )
     db, lock = _db()
     with lock:
