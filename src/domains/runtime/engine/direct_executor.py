@@ -1017,14 +1017,15 @@ if (_delivery_ctx or _pr_num) else "",
             resolve_external_opencode_config_dir,
             resolve_workspace_skill_dir,
         )
-        _skill_dir_d = resolve_workspace_skill_dir(ws, engine_name)
+        _eng_name_d = str(backend or "").strip()
+        _skill_dir_d = resolve_workspace_skill_dir(ws, _eng_name_d)
         if not os.path.isdir(_skill_dir_d):
             _fallback_sd = os.path.join(ws, ".skills")
             if os.path.isdir(_fallback_sd):
                 _skill_dir_d = _fallback_sd
         if os.path.isdir(_skill_dir_d):
             env_extra.setdefault("DEVOPS_SKILLS_DIR", _skill_dir_d)
-        if _normalize_engine_key(engine_name) == "opencode":
+        if _normalize_engine_key(_eng_name_d) == "opencode":
             _ext_oc_dir = resolve_external_opencode_config_dir(ws)
             if _ext_oc_dir and os.path.isdir(_ext_oc_dir):
                 env_extra["OPENCODE_CONFIG_DIR"] = _ext_oc_dir
