@@ -57,7 +57,7 @@ function _cfComputeIsSecret(name, isSecret) {
   if (isSecret === false) return false;
   return _cfIsSecretName(name);
 }
-const _CF_SCOPE_AGENTS = ['all', 'vod', 'issue', 'coding', 'qa', 'sre'];
+const _CF_SCOPE_AGENTS = ['all', 'coding'];
 // scope checkbox 互斥联动：勾选 all → 取消其它；勾选具体 agent → 取消 all
 // （不做 disabled 置灰，其它选项始终可选）
 function _cfScopeToggle(cb) {
@@ -3878,7 +3878,7 @@ function loadEngineMeta() {
       });
       // Issue #600：流水线卡片轮询——重派成功/新终态到达后自动刷新，无手动刷新依赖
       if (typeof startPipePolling === 'function') startPipePolling();
-    } else if (['vod','issue','coding','qa','sre'].includes(view)) {
+    } else if (view === 'coding') {
       title.textContent = I18N.t('app.current_project');
       if (!repo) { pc.innerHTML = _noRepoPlaceholder(); return; }
       var _agentQs = param ? '?issue_number=' + encodeURIComponent(param) : '';
