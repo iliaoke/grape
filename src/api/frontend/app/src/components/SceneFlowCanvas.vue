@@ -1,5 +1,28 @@
+<script>
+let _cachedFlowMeta = null
+let _pendingFlowMeta = null
+
+function fetchFlowMetadataOnce() {
+  if (_cachedFlowMeta) return Promise.resolve(_cachedFlowMeta)
+  if (_pendingFlowMeta) return _pendingFlowMeta
+  const api = globalThis && globalThis.API
+  if (!api || typeof api.get !== 'function') return Promise.resolve(null)
+  _pendingFlowMeta = api
+    .get('/pipeline/flow-metadata')
+    .then((data) => {
+      if (data && typeof data === 'object') _cachedFlowMeta = data
+      return _cachedFlowMeta
+    })
+    .catch(() => null)
+    .finally(() => {
+      _pendingFlowMeta = null
+    })
+  return _pendingFlowMeta
+}
+</script>
+
 <script setup>
-import { computed, ref, onBeforeUnmount } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 
 const props = defineProps({
   modelValue: { type: Object, required: true },
@@ -21,7 +44,8 @@ const emit = defineEmits([
   'pick-soul',
 ])
 
-const TRIGGER_OPTIONS = [
+// 首帧降级兜底；挂载后从 /api/pipeline/flow-metadata 权威覆盖（SSOT）
+const TRIGGER_OPTIONS = ref([
   { value: 'issue_opened', label: '监听 Issue', icon: '📥' },
   { value: 'issue_comment', label: '监听 Issue 评论', icon: '💬' },
   { value: 'pull_request_opened', label: '监听 PR', icon: '🔀' },
@@ -29,42 +53,41 @@ const TRIGGER_OPTIONS = [
   { value: 'pull_request_merged', label: 'PR 合并', icon: '🚀' },
   { value: 'a2a_message', label: '监听跨仓 A2A', icon: '🤝' },
   { value: 'manual', label: '手动触发', icon: '▶' },
-]
+])
 
-// 仅保留底层环境开关（代码仓工作区）；其余动作与能力已全部 Skill 化
-const AGENT_CAPABILITIES = [
+const AGENT_CAPABILITIES = ref([
   { id: 'workspace', label: '代码仓库', icon: '📂', fields: [] },
-]
+])
 
-// 全部内置能力 Skill（物化到 .skills/<id>/SKILL.md + scripts/run.py，由 AI 按需自主调用）
-const BUILTIN_SKILL_CHIPS = [
-  { id: 'vcs-comment', label: '发表评论', icon: '💬' },
-  { id: 'vcs-label', label: '打标签', icon: '🏷️' },
-  { id: 'vcs-fetch-comments', label: '读评论', icon: '📥' },
-  { id: 'vcs-fetch-attachments', label: '读附件', icon: '📎' },
-  { id: 'vcs-create-branch', label: '建分支', icon: '🌿' },
-  { id: 'vcs-create-pr', label: '提 PR', icon: '🔀' },
-  { id: 'vcs-merge-pr', label: '合并 PR', icon: '✅' },
-  { id: 'vcs-create-issue', label: '创建 Issue', icon: '📝' },
-  { id: 'http-post', label: 'HTTP POST', icon: '📡' },
-  { id: 'register-deploy-url', label: '登记部署', icon: '🌐' },
-  { id: 'manual-approval', label: '手动批准', icon: '✋' },
-  { id: 'a2a-send', label: '跨仓 A2A', icon: '🤝' },
-]
+const BUILTIN_SKILL_CHIPS = ref([])
 
-const CONTEXT_KEY_OPTIONS = [
+const CONTEXT_KEY_OPTIONS = ref([
   { key: 'issue.title', label: 'Issue 标题' },
   { key: 'issue.body', label: 'Issue 正文' },
-  { key: 'pr.diff', label: 'PR Diff' },
   { key: 'upstream.summary', label: '上游结论' },
-  { key: 'upstream.ancestors', label: '更早祖先摘要' },
-  { key: 'upstream.artifacts', label: '上游产物' },
-  { key: 'repo.metadata', label: '仓库元信息' },
-  { key: 'a2a.source_repo', label: 'A2A 来源仓库' },
-  { key: 'a2a.topic', label: 'A2A 主题' },
-  { key: 'a2a.summary', label: 'A2A 摘要' },
-  { key: 'a2a.payload', label: 'A2A 结构化数据' },
-]
+])
+
+onMounted(() => {
+  fetchFlowMetadataOnce().then((meta) => {
+    if (!meta) return
+    if (Array.isArray(meta.triggers) && meta.triggers.length) {
+      TRIGGER_OPTIONS.value = meta.triggers
+    }
+    if (Array.isArray(meta.agent_capabilities) && meta.agent_capabilities.length) {
+      AGENT_CAPABILITIES.value = meta.agent_capabilities
+    }
+    if (Array.isArray(meta.builtin_skills) && meta.builtin_skills.length) {
+      BUILTIN_SKILL_CHIPS.value = meta.builtin_skills.map((s) => ({
+        id: s.id,
+        label: s.label || s.id,
+        icon: s.icon || '⚡',
+      }))
+    }
+    if (Array.isArray(meta.context_keys) && meta.context_keys.length) {
+      CONTEXT_KEY_OPTIONS.value = meta.context_keys
+    }
+  })
+})
 
 const TRIGGER_W = 212
 const TRIGGER_H = 96
@@ -149,7 +172,7 @@ function commitGraph(next) {
 }
 
 function triggerMeta(ev) {
-  return TRIGGER_OPTIONS.find((o) => o.value === ev) || { value: ev, label: ev, icon: '⚡' }
+  return TRIGGER_OPTIONS.value.find((o) => o.value === ev) || { value: ev, label: ev, icon: '⚡' }
 }
 
 function nodeDims(node) {
@@ -266,7 +289,7 @@ function allowedContextKeysForEdge(edge, nodes, edges) {
     if (incoming[e.to]) incoming[e.to].push(e.from)
   }
   const src = byId[edge.from]
-  if (!src) return new Set(CONTEXT_KEY_OPTIONS.map((o) => o.key))
+  if (!src) return new Set(CONTEXT_KEY_OPTIONS.value.map((o) => o.key))
 
   if (src.kind === 'trigger') {
     addTriggerContextKeys(allowed, src.event_type || src.event)
@@ -319,7 +342,7 @@ const selectedEdgeContextOptions = computed(() => {
   if (!edge) return []
   const allowed = allowedContextKeysForEdge(edge, graph.value.nodes, graph.value.edges)
   const selected = new Set(edge.pass_context || [])
-  return CONTEXT_KEY_OPTIONS.filter((opt) => allowed.has(opt.key) || selected.has(opt.key)).map(
+  return CONTEXT_KEY_OPTIONS.value.filter((opt) => allowed.has(opt.key) || selected.has(opt.key)).map(
     (opt) => ({
       ...opt,
       stale: !allowed.has(opt.key),
@@ -346,9 +369,9 @@ function addTriggerNode(preferredEvent) {
   const triggers = next.nodes.filter((n) => n.kind === 'trigger')
   const used = new Set(triggers.map((n) => n.event_type))
   const pick =
-    (preferredEvent && TRIGGER_OPTIONS.find((o) => o.value === preferredEvent)) ||
-    TRIGGER_OPTIONS.find((o) => !used.has(o.value)) ||
-    TRIGGER_OPTIONS[0]
+    (preferredEvent && TRIGGER_OPTIONS.value.find((o) => o.value === preferredEvent)) ||
+    TRIGGER_OPTIONS.value.find((o) => !used.has(o.value)) ||
+    TRIGGER_OPTIONS.value[0]
   next.nodes.push({
     id: uid(`trigger_${pick.value}`),
     kind: 'trigger',
@@ -395,7 +418,7 @@ function addNewLane() {
     next.nodes.filter((n) => n.kind === 'trigger').map((n) => n.event_type)
   )
   const pickTrigger =
-    TRIGGER_OPTIONS.find((o) => !existingEvents.has(o.value)) || TRIGGER_OPTIONS[1]
+    TRIGGER_OPTIONS.value.find((o) => !existingEvents.has(o.value)) || TRIGGER_OPTIONS.value[1]
   const isPr = pickTrigger.value.startsWith('pull_request') || pickTrigger.value === 'note_hook_pr'
   const trigId = uid('trigger')
   const stepId = uid('agent')
