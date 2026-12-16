@@ -853,18 +853,8 @@ REPO_PARAM_PROVIDER_PREFIXES = ("gitcode", "github")
 
 
 def _plugin_source_map() -> dict[str, str]:
-    """Issue #5463：技能 → 来源插件标注映射（skill_name → 插件 display_name）。
-
-    一次批量 JOIN（`registry.plugin_skill_source_map()`），列表/详情共用；
-    标注是增量字段，映射查询故障时降级为空标注（log 留痕），不影响主体数据。
-    """
-    try:
-        from src.domains.mgmt.plugins.registry import plugin_skill_source_map
-        return plugin_skill_source_map() or {}
-    except Exception:
-        from src.kernel.config import log
-        log.exception("skills: plugin_skill_source_map failed (来源标注降级为空)")
-        return {}
+    """Plugin subsystem retired (consolidated into Skills)."""
+    return {}
 
 
 def _validate_repo_param(repo: str) -> None:
@@ -1279,13 +1269,13 @@ def download_skill_template():
     )
 
 @router.get("/by-id/{skill_id}/download", operation_id="skills_download", summary="Download skill ZIP", description="Downloads a skill package zip with a short-lived signed URL; OBS mode returns {url, expires_in}.")
-def download_skill_zip_by_id(skill_id: Annotated[int, Path(description="技能 id（数字，按 id 精确查询，同名多 scope 记录无歧义）")],
+def download_skill_zip_by_id(skill_id: Annotated[str, Path(description="技能 id 或技能名：纯数字按 id 精确查询；非数字按 skill_name 在当前可见作用域内解析，未知名称返回 404")],
                             user: dict = Depends(get_current_user_or_api_key),
                             repo: Annotated[str, Query(description="可选仓库定位，取值 owner/repo（$REPO_FULL_NAME 形式）——传入时 repo 级技能仅按「声明的 repo_key 与技能归属仓库相等」匹配（只做归属相等校验，不校验调用方成员/上传者身份；成员/上传者授权口径见 skills_detail，Issue #3924）；缺省时 repo 级技能对全部可见集返回")] = ""):
     """下载技能包 zip（点击时动态签发，见 obs-skill-storage-design.md N8 下载模式）。
 
-    按技能 id 精确查询（同名多 scope 记录无歧义）；OBS 模式返回 {url, expires_in}
-    临时签名 URL（300s，不落库），浏览器直连 OBS 下载；local 模式返回 zip 文件流。
+    纯数字按技能 id 精确查询；非数字按 skill_name 在当前仓库作用域内解析，未知名称返回 404。
+    OBS 模式返回 {url, expires_in} 临时签名 URL（300s，不落库），浏览器直连 OBS 下载；local 模式返回 zip 文件流。
     官方技能（scope=official）为部署内置物，未转集群不提供下载。
     """
     from src.kernel.session_manager import db, db_lock
@@ -1312,7 +1302,17 @@ def download_skill_zip_by_id(skill_id: Annotated[int, Path(description="技能 i
                 "code": 403, "error_code": SESSION_REPO_SCOPE_ERROR,
                 "message": "会话 token 只能访问其绑定仓库的技能包（requested=%s, bound=%s）"
                            % (repo_key, _bound_repo)})
-    row = _rt_skills.skill_download_row(skill_id, user.get("id"), repo_key)
+    _raw_skill_id = str(skill_id or "").strip()
+    if not _raw_skill_id.isdigit():
+        from src.domains.mgmt.user.db import resolve_skill_id
+        _sid = resolve_skill_id(_raw_skill_id, repo_key=repo_key,
+                                user_id=str(user.get("id", "")), allow_user=True)
+        if not _sid:
+            raise HTTPException(status_code=404, detail={"code": 404, "message": "技能不存在"})
+        resolved_skill_id = int(_sid)
+    else:
+        resolved_skill_id = int(_raw_skill_id)
+    row = _rt_skills.skill_download_row(resolved_skill_id, user.get("id"), repo_key)
     if not row:
         raise HTTPException(status_code=404, detail={"code": 404, "message": "技能不存在"})
     skill_id, skill_path, scope, owner_id, name = row

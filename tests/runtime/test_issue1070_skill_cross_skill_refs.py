@@ -119,6 +119,30 @@ def test_materialize_missing_skill_md_still_fails(skills_root):
     assert "SKILL.md" in reason
 
 
+def test_parse_and_materialize_skip_repo_root_reference(skills_root, tmp_path):
+    """仓库根共享片段（如 `见仓库根 references/temp-dir-snippet.md`）不计为本技能缺失文件。"""
+    import io
+    import zipfile
+    skill_md = (
+        "---\nname: coding-cli\n---\n"
+        "> 临时目录：见仓库根 `references/temp-dir-snippet.md`。\n"
+        "# 先执行仓库根 references/temp-dir-snippet.md 的片段取 $RUN\n"
+        "See repo root `references/shared-snippet.md`.\n"
+        "Local guide: references/coding-runbook.md\n"
+    )
+    d = _write_skill(str(tmp_path), "coding-cli", {"SKILL.md": skill_md})
+    refs = sm.parse_skill_md_references(os.path.join(d, "SKILL.md"))
+    assert refs == ["references/coding-runbook.md"]
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("coding-cli/SKILL.md", skill_md)
+        zf.writestr("coding-cli/references/coding-runbook.md", "# runbook")
+    ok, skills, reason = sm.materialize_skill_zip_atomic(skills_root, buf.getvalue())
+    assert ok, reason
+    assert skills == ["coding-cli"]
+
+
 def test_materialize_files_with_cross_skill_refs_ok(skills_root):
     files = {
         "SKILL.md": SKILL_MD_CROSS,

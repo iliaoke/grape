@@ -28,6 +28,9 @@ FALLBACK_FILENAME = "FALLBACK.md"
 
 _CROSS_SKILL_LOGGED: set = set()
 
+# 识别紧邻在 references/... 之前的「仓库根 / repo root」标注，避免把指向仓库根目录的共享片段误判为当前技能自有文件。
+_REPO_ROOT_REF_PREFIX_RE = re.compile(r"(?:仓库根|repo[\s_-]*root)[\s:：`'\"]*$", re.IGNORECASE)
+
 def _extract_cross_skill_prefix(ref: str, skill_name: str) -> str:
     head = ref.split("references/", 1)[0]
     if not head:
@@ -61,6 +64,9 @@ def parse_skill_md_references(skill_md_path: str, skill_name: str = "") -> list:
         if not r:
             continue
         if prefix and prefix != skill_name:
+            skipped += 1
+            continue
+        if not prefix and _REPO_ROOT_REF_PREFIX_RE.search(text[max(0, m.start() - 32):m.start()]):
             skipped += 1
             continue
         if r not in refs:
@@ -105,15 +111,27 @@ def validate_skill_dir(skill_dir: str, expected_files=None, baseline_dir=None,
     return (not missing), missing, extra, version_drift
 
 def _atomic_install(tmp_dir: str, dst_dir: str) -> None:
-    if os.path.isdir(dst_dir):
-        ok = validate_skill_dir(dst_dir)[0]
-        if ok:
-            _rmtree_safe(tmp_dir)
-            return
-        _rmtree_safe(dst_dir)
     parent = os.path.dirname(dst_dir)
     os.makedirs(parent, exist_ok=True)
-    os.rename(tmp_dir, dst_dir)
+    backup_dir = ""
+    if os.path.isdir(dst_dir):
+        backup_dir = f"{dst_dir}.old-{uuid.uuid4().hex[:6]}"
+        try:
+            os.rename(dst_dir, backup_dir)
+        except OSError:
+            _rmtree_safe(dst_dir)
+            backup_dir = ""
+    try:
+        os.rename(tmp_dir, dst_dir)
+    except Exception:
+        if backup_dir and os.path.isdir(backup_dir) and not os.path.exists(dst_dir):
+            try:
+                os.rename(backup_dir, dst_dir)
+            except OSError:
+                pass
+        raise
+    if backup_dir:
+        _rmtree_safe(backup_dir)
 
 def materialize_skill_files_atomic(skills_root: str, skill_name: str, files: dict,
                                    baseline_dir=None, scope: str = "",
@@ -760,3 +778,278 @@ except Exception:  # pragma: no cover
 MANIFEST_EXCLUDE_NAMES = {FALLBACK_FILENAME}
 
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
+
+# ── 方案 A：工作区技能清理 + 引擎原生项目级目录同步 + 非原生引擎极简兜底 ──
+_GRAPE_MANAGED_MARKER = ".grape-managed.json"
+_ALL_PROJECT_NATIVE_REL_DIRS = (
+    os.path.join(".agents", "skills"),
+    os.path.join(".opencode", "skills"),
+    os.path.join(".dsh", "skills"),
+)
+
+
+def _normalize_engine_key(engine_name: str) -> str:
+    raw = str(engine_name or "").strip().lower()
+    if not raw:
+        return ""
+    for suffix in ("-acp", "_acp", "-cli", "_cli"):
+        if raw.endswith(suffix):
+            raw = raw[:-len(suffix)]
+    if "opencode" in raw:
+        return "opencode"
+    if "codex" in raw:
+        return "codex"
+    if "dsh" in raw or "deepseek" in raw:
+        return "dsh"
+    if "hwcloud" in raw or "aishell" in raw:
+        return "hwcloud"
+    if "hermes" in raw:
+        return "hermes"
+    if "codearts" in raw:
+        return "codearts"
+    if "atomcode" in raw:
+        return "atomcode"
+    return raw
+
+
+def resolve_external_opencode_config_dir(ws: str) -> str:
+    """将 opencode 的技能目录放在 worktree 外部（同级 .grape-opencode/<ws_name>），
+    通过 OPENCODE_CONFIG_DIR 让 opencode 原生发现，避免向目标仓库写入 .agents/.opencode/.skills 污染单测。"""
+    if not ws:
+        return ""
+    norm = os.path.normpath(os.path.abspath(ws))
+    parent = os.path.dirname(norm)
+    base = os.path.basename(norm) or "ws"
+    return os.path.join(parent, ".grape-opencode", base)
+
+
+def resolve_workspace_skill_dir(ws: str, engine_name: str = "") -> str:
+    """解析当前任务技能物化目录：opencode 放 worktree 外部（由 OPENCODE_CONFIG_DIR 注入），其余引擎保持 <ws>/.skills。"""
+    if not ws:
+        return ""
+    if _normalize_engine_key(engine_name) == "opencode":
+        ext_cfg = resolve_external_opencode_config_dir(ws)
+        if ext_cfg:
+            return os.path.join(ext_cfg, "skills")
+    return os.path.join(ws, ".skills")
+
+
+def project_native_skill_dirs(engine_name: str, ws: str) -> list[str]:
+    """返回指定引擎在项目工作区内原生自动扫描的技能目录列表。"""
+    if not ws:
+        return []
+    key = _normalize_engine_key(engine_name)
+    mapping = {
+        "opencode": [os.path.join(resolve_external_opencode_config_dir(ws), "skills")],
+        "codex": [os.path.join(ws, ".agents", "skills")],
+        "dsh": [os.path.join(ws, ".dsh", "skills"), os.path.join(ws, ".agents", "skills")],
+        "hwcloud": [os.path.join(ws, ".agents", "skills")],
+    }
+    return mapping.get(key, [])
+
+
+def engine_supports_project_native_skills(engine_name: str) -> bool:
+    """引擎是否支持从项目工作区原生目录自动发现技能（无需 Prompt 注入）。"""
+    return bool(project_native_skill_dirs(engine_name, "/ws"))
+
+
+def clean_workspace_skills_dir(skill_dir: str) -> None:
+    """每次节点执行前清空 <ws>/.skills/ 中的旧技能子目录，防止跨节点越权残留。"""
+    if not skill_dir or not os.path.isdir(skill_dir):
+        return
+    try:
+        for entry in os.listdir(skill_dir):
+            full = os.path.join(skill_dir, entry)
+            try:
+                if os.path.isdir(full) and not os.path.islink(full):
+                    _rmtree_safe(full)
+                else:
+                    os.unlink(full)
+            except Exception as exc:
+                _log.debug(f"[skill] clean stale entry skipped {full}: {exc}")
+    except Exception as exc:
+        _log.debug(f"[skill] clean_workspace_skills_dir skipped {skill_dir}: {exc}")
+
+
+def _cleanup_managed_native_dir(native_dir: str) -> None:
+    """只清理此前由 Grape 同步写入原生目录的技能子目录，绝不误删仓库自有文件。"""
+    marker_path = os.path.join(native_dir, _GRAPE_MANAGED_MARKER)
+    if not os.path.isfile(marker_path):
+        return
+    managed: list[str] = []
+    try:
+        import json as _json
+        with open(marker_path, "r", encoding="utf-8") as f:
+            data = _json.load(f)
+        if isinstance(data, list):
+            managed = [str(x).strip() for x in data if str(x).strip()]
+        elif isinstance(data, dict) and isinstance(data.get("skills"), list):
+            managed = [str(x).strip() for x in data["skills"] if str(x).strip()]
+    except Exception:
+        managed = []
+    for name in managed:
+        if "/" in name or "\\" in name or name in (".", ".."):
+            continue
+        target = os.path.join(native_dir, name)
+        if os.path.isdir(target):
+            _rmtree_safe(target)
+    try:
+        os.unlink(marker_path)
+    except OSError:
+        pass
+    # 若清理后原生目录及其父目录（如 .agents/.opencode）已为空，顺手删掉空壳目录，保持工作区干净
+    try:
+        if os.path.isdir(native_dir) and not os.listdir(native_dir):
+            os.rmdir(native_dir)
+            parent_dir = os.path.dirname(native_dir)
+            if os.path.basename(parent_dir) in (".agents", ".opencode", ".dsh") and os.path.isdir(parent_dir) and not os.listdir(parent_dir):
+                os.rmdir(parent_dir)
+    except OSError:
+        pass
+
+
+def _register_ws_git_excludes(ws: str, rel_patterns: list[str]) -> None:
+    """将 Grape 写入工作区的托管技能路径登记到 per-worktree .git/info/exclude，防 git add -A 误提交。"""
+    if not ws or not rel_patterns:
+        return
+    try:
+        from src.domains.runtime.engine.repogit import _exclude_in_git
+        _exclude_in_git(ws, *rel_patterns)
+    except Exception as exc:
+        _log.debug(f"[skill] git info/exclude register skipped ({ws}): {exc}")
+
+
+def _ensure_skill_md_frontmatter(skill_md_path: str, skill_name: str) -> None:
+    """确保同步到引擎原生目录的 SKILL.md 具备 YAML frontmatter（name + description），
+    防止自定义/市场技能缺头信息时被 opencode 等原生引擎静默忽略。"""
+    if not skill_md_path or not os.path.isfile(skill_md_path):
+        return
+    try:
+        with open(skill_md_path, "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read()
+        if content.lstrip().startswith("---"):
+            return
+        desc = ""
+        for raw_line in content.splitlines():
+            line = raw_line.strip().lstrip("#").strip(" *`>-")
+            if line:
+                desc = line[:160]
+                break
+        if not desc:
+            desc = f"{skill_name} skill"
+        safe_name = str(skill_name).replace("\n", " ").replace('"', '\\"').strip()
+        safe_desc = desc.replace("\n", " ").replace('"', '\\"').strip()
+        header = f'---\nname: "{safe_name}"\ndescription: "{safe_desc}"\n---\n\n'
+        _atomic_write_text(skill_md_path, header + content)
+    except Exception as exc:
+        _log.debug(f"[skill] ensure frontmatter skipped ({skill_md_path}): {exc}")
+
+
+def _rewrite_external_skill_md_paths(skill_md_path: str, skill_name: str, resolved_skill_dir: str) -> None:
+    """当技能物化在工作区外部目录（如 .grape-opencode/<ws>/skills）时，
+    把 SKILL.md 副本里的相对占位 `.skills/<skill_name>/` 替换为实际可执行路径，
+    确保模型直接照抄命令在 Windows PowerShell 与 bash 下都能找到 scripts/run.py。"""
+    if not skill_md_path or not os.path.isfile(skill_md_path) or not resolved_skill_dir:
+        return
+    needle = f".skills/{skill_name}/"
+    try:
+        with open(skill_md_path, "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read()
+        if needle not in content:
+            return
+        resolved_posix = os.path.abspath(resolved_skill_dir).replace("\\", "/").rstrip("/") + "/"
+        _atomic_write_text(skill_md_path, content.replace(needle, resolved_posix))
+    except Exception as exc:
+        _log.debug(f"[skill] rewrite external skill paths skipped ({skill_md_path}): {exc}")
+
+
+def sync_skills_to_project_native_dirs(ws: str, skill_dir: str, engine_name: str) -> list[str]:
+    """将 <ws>/.skills/ 中本轮物化的技能同步到引擎的项目级原生扫描目录，并清理旧残留。"""
+    if not ws:
+        return []
+    for rel in _ALL_PROJECT_NATIVE_REL_DIRS:
+        _cleanup_managed_native_dir(os.path.join(ws, rel))
+
+    # 始终排除 Grape 自身物化目录 .skills/
+    exclude_patterns: list[str] = [".skills/"]
+
+    target_dirs = project_native_skill_dirs(engine_name, ws)
+    if not target_dirs or not skill_dir or not os.path.isdir(skill_dir):
+        _register_ws_git_excludes(ws, exclude_patterns)
+        return []
+
+    skills = _scan_materialized_skills(skill_dir)
+    if not skills:
+        _register_ws_git_excludes(ws, exclude_patterns)
+        return []
+
+    synced: list[str] = []
+    import json as _json
+    for ndir in target_dirs:
+        try:
+            os.makedirs(ndir, exist_ok=True)
+            _same_dir = os.path.normcase(os.path.abspath(ndir)) == os.path.normcase(os.path.abspath(skill_dir))
+            _in_ws = False
+            try:
+                _in_ws = os.path.commonpath([os.path.abspath(ws), os.path.abspath(ndir)]) == os.path.abspath(ws)
+            except ValueError:
+                _in_ws = False
+            rel_ndir = os.path.relpath(ndir, ws).replace("\\", "/").strip("/") if _in_ws else ""
+            written: list[str] = []
+            for sk in skills:
+                src_sk = os.path.join(skill_dir, sk)
+                if not os.path.isdir(src_sk):
+                    continue
+                if _same_dir:
+                    _sk_md = os.path.join(ndir, sk, "SKILL.md")
+                    _ensure_skill_md_frontmatter(_sk_md, sk)
+                    if not _in_ws:
+                        _rewrite_external_skill_md_paths(_sk_md, sk, os.path.join(ndir, sk))
+                    written.append(sk)
+                else:
+                    ok, _ = materialize_skill_dir_atomic(ndir, sk, src_sk, baseline_dir="", scope="")
+                    if ok:
+                        _sk_md = os.path.join(ndir, sk, "SKILL.md")
+                        _ensure_skill_md_frontmatter(_sk_md, sk)
+                        if not _in_ws:
+                            _rewrite_external_skill_md_paths(_sk_md, sk, os.path.join(ndir, sk))
+                        written.append(sk)
+                        if _in_ws and rel_ndir:
+                            exclude_patterns.append(f"{rel_ndir}/{sk}/")
+            if written:
+                if not _same_dir:
+                    marker_path = os.path.join(ndir, _GRAPE_MANAGED_MARKER)
+                    _atomic_write_text(marker_path, _json.dumps({"skills": written}, ensure_ascii=False))
+                    if _in_ws and rel_ndir:
+                        exclude_patterns.append(f"{rel_ndir}/{_GRAPE_MANAGED_MARKER}")
+                synced.append(ndir)
+        except Exception as exc:
+            _log.warning(f"[skill] sync to native dir failed ({ndir}): {exc}")
+    _register_ws_git_excludes(ws, exclude_patterns)
+    return synced
+
+
+def build_minimal_available_skills_fallback(skill_dir: str) -> str:
+    """为不支持项目级原生技能发现的引擎生成极简 <available_skills> 兜底块。"""
+    skills = _scan_materialized_skills(skill_dir)
+    if not skills:
+        return ""
+    lines = ["<available_skills>"]
+    for sk in skills:
+        lines.append(f"- `{sk}` → `.skills/{sk}/SKILL.md`")
+    lines.append("</available_skills>")
+    return "\n".join(lines)
+
+
+def finalize_workspace_skills_discovery(ws: str, skill_dir: str, engine_name: str, prompt: str) -> str:
+    """统一收口：支持项目级原生发现的引擎同步原生目录（零 Prompt 注入）；其余引擎注入极简兜底。"""
+    if engine_supports_project_native_skills(engine_name):
+        sync_skills_to_project_native_dirs(ws, skill_dir, engine_name)
+        return prompt
+    sync_skills_to_project_native_dirs(ws, skill_dir, "")
+    if "<available_skills>" in (prompt or ""):
+        return prompt
+    fallback_block = build_minimal_available_skills_fallback(skill_dir)
+    if not fallback_block:
+        return prompt
+    return (prompt.rstrip() + "\n\n" + fallback_block + "\n") if prompt else (fallback_block + "\n")

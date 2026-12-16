@@ -43,19 +43,24 @@ class SkillMaterializer:
 
         # ③ 都没有或空 → 不物化，直接替换占位符
         # 注意: skill_files 可能是 "{}"（空 JSON 字符串），not "{}" = False（非空字符串）
-        # 需要解析判断是否真的有技能文件
-        _has_skill_files = False
+        # 需要解析判断是否真的有可内联物化的技能文件（排除仅含 __obs_key__ 的引用标记）
+        _inline_sf: dict[str, dict] = {}
         if _skill_files:
             try:
                 _sf_check = json.loads(_skill_files) if isinstance(_skill_files, str) else _skill_files
-                _has_skill_files = bool(_sf_check) and any(bool(v) for v in _sf_check.values() if isinstance(v, dict))
+                if isinstance(_sf_check, dict):
+                    for _sn, _files in _sf_check.items():
+                        if isinstance(_files, dict) and _files and "__obs_key__" not in _files:
+                            _inline_sf[str(_sn)] = _files
             except Exception:
-                _has_skill_files = bool(_skill_files)
+                pass
+        _has_skill_files = bool(_inline_sf)
 
         if not _skill_obs_url and not _has_skill_files:
             return self._replace_skill_dir(prompt)
 
         _materialized = False
+        _materialized_names: list[str] = []
 
         if _skill_obs_url:
             try:
@@ -63,37 +68,44 @@ class SkillMaterializer:
                 log.info(f"{self._log_tag}skill uploaded: url={_skill_obs_url[:60]}")
                 await self._progress(MaterializeStage.SKILL_UPLOADED, f"url={_skill_obs_url[:60]}")
                 _materialized = True
+                _primary_sn = str(task.get("skill") or "").strip()
+                if _primary_sn:
+                    _materialized_names.append(_primary_sn)
             except Exception as e:
                 log.warning(f"{self._log_tag}skill OBS upload failed, fallback to skill_files: {e}")
                 await self._progress(MaterializeStage.SKILL_UPLOAD_FAIL, f"err={e}")
 
-        # ② skill_files 文本降级（OBS 失败或无 OBS URL 时）
-        if not _materialized and _has_skill_files:
+        # ② 始终物化非 __obs_key__ 的内联 skill_files（既作为 OBS 失败降级，也确保多选 Flow 能力技能随主技能一并落盘）
+        if _has_skill_files:
             try:
-                _sf = json.loads(_skill_files)
                 _skill_dir = self._sink.skill_dir
                 if not _skill_dir:
                     _skill_dir = f"{self._sink.repo_dir}/.skills"
                 _count = 0
-                for _sn, files in _sf.items():
-                    for rel, content in (files or {}).items():
+                for _sn, files in _inline_sf.items():
+                    _sn_written = 0
+                    for rel, content in files.items():
                         try:
                             await asyncio.to_thread(
                                 self._sink.write_file, _skill_dir, f"{_sn}/{rel}", content
                             )
                             _count += 1
+                            _sn_written += 1
                         except Exception as e:
                             log.warning(f"{self._log_tag}skill write_file failed: rel={rel}, err={e}")
+                    if _sn_written > 0 and _sn not in _materialized_names:
+                        _materialized_names.append(_sn)
                 if _count > 0:
                     log.info(f"{self._log_tag}skill_files materialized: files={_count}")
                     await self._progress(MaterializeStage.SKILL_MATERIALIZED, f"files={_count}")
                     _materialized = True
-                else:
+                elif not _materialized:
                     log.warning(f"{self._log_tag}skill_files materialize produced 0 files")
                     await self._progress(MaterializeStage.SKILL_MATERIALIZE_FAIL, "0 files")
             except Exception as e:
                 log.warning(f"{self._log_tag}skill_files materialize failed: {e}")
-                await self._progress(MaterializeStage.SKILL_MATERIALIZE_FAIL, f"err={e}")
+                if not _materialized:
+                    await self._progress(MaterializeStage.SKILL_MATERIALIZE_FAIL, f"err={e}")
 
         # 降级全部失败 → 中断
         if not _materialized:
@@ -102,7 +114,16 @@ class SkillMaterializer:
                 "skill materialize failed: OBS upload failed + skill_files fallback failed"
             )
 
-        return self._replace_skill_dir(prompt)
+        prompt = self._replace_skill_dir(prompt)
+        # 云端沙盒未做本地项目级原生技能目录镜像：追加极简索引兜底（每技能一行），确保沙盒内 Agent 能发现全部已挂载技能
+        if _materialized_names and "<available_skills>" not in prompt:
+            _lines = [f"- `{_sn}` → `.skills/{_sn}/SKILL.md`" for _sn in _materialized_names]
+            prompt = (
+                f"{prompt}\n\n<available_skills>\n"
+                + "\n".join(_lines)
+                + "\n</available_skills>"
+            )
+        return prompt
 
     def _replace_skill_dir(self, prompt: str) -> str:
         _skill_dir = self._sink.skill_dir or '/home/user/repo/.skills'
