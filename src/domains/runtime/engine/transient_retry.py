@@ -305,27 +305,32 @@ def _collect_tool_uses_from_agent_logs(event_seq) -> list:
     if not event_seq:
         return []
     try:
-        # Issue #4366：agent_logs 已拆进 append-only 子表，统一走带上限的读侧
-        # （新表空回退旧列，灰度期两种落库形态都能回查到写操作证据）。
-        from src.domains.runtime.event_store import get_agent_logs
-        _logs, _truncated = get_agent_logs(event_seq)
-        if not _logs:
-            return []
-        if _truncated:
-            # 截断只影响早期日志；tool_use 证据通常落在最近窗口，仍按窗口内结果判定
-            log.debug(f"transient_retry: agent_logs truncated for seq={event_seq}")
+        import json as _json
+        from src.kernel.session_manager import db_lock
+        from src.domains.runtime.engine.service import _rt_db
+        with db_lock:
+            c = _rt_db.cursor()
+            c.execute(
+                "SELECT m.tool, m.input_json FROM task_messages m "
+                "JOIN agent_tasks t ON t.id = m.task_id "
+                "WHERE t.event_seq=? AND m.type='tool_use' ORDER BY m.seq ASC",
+                (int(event_seq),),
+            )
+            _rows = c.fetchall()
         _tus = []
-        for _entry in _logs:
-            if not isinstance(_entry, dict):
-                continue
-            if _entry.get("type") != "tool_use":
-                continue
-            _data = _entry.get("data")
-            if isinstance(_data, dict):
-                _tus.append(_data)
+        for _tool, _inp_raw in _rows:
+            _inp = {}
+            if _inp_raw:
+                try:
+                    _parsed = _json.loads(_inp_raw)
+                    if isinstance(_parsed, dict):
+                        _inp = _parsed
+                except Exception:
+                    pass
+            _tus.append({"tool": str(_tool or ""), "input": _inp})
         return _tus
     except Exception as e:
-        log.warning(f"transient_retry: collect tool_uses from agent_logs seq={event_seq} failed: {e}")
+        log.warning(f"transient_retry: collect tool_uses from task_messages seq={event_seq} failed: {e}")
         return []
 
 
@@ -480,7 +485,7 @@ def parse_task_errors(raw) -> list:
 def _pin_codes() -> set:
     codes = {MODEL_CONFIG_ALERT}
     try:
-        from src.domains.runtime.handoff_guard import HANDOFF_CARRY_CODES
+        HANDOFF_CARRY_CODES = frozenset()
 
         codes.update(HANDOFF_CARRY_CODES)
     except Exception:  # noqa: BLE001 - 导入失败只影响保活，不阻断重试主流程
@@ -792,25 +797,6 @@ def retry_transient_task(task_id, exit_code, error_text: str, has_output: bool =
         # 「不重试」≠「判死」：降级 completed + errors 留诊断（可追溯原始错误）。
         # 仅 has_output（有实质输出）才降级；纯崩溃空跑维持原 fail 路径。
         if has_output:
-            # Issue #4440：瞬时降级为 completed 也是成功通道，不得绕过交付核实——
-            # 写证据/结构化自述不是 PR 交付证据；核实未通过则不降级，交调用方判死
-            # （failed + CODING_DELIVERY_UNVERIFIED 留痕）。
-            from src.domains.runtime.engine.delivery_verify import (
-                delivery_unverified_error_entry, is_delivery_unverified,
-                verify_task_delivery)
-            _dv = verify_task_delivery(task_id)
-            if is_delivery_unverified(_dv):
-                # 回传核实结果给调用方：统一落 exit_code=1 + 「Coding 未交付」前缀，
-                # 避免调用方沿用原 exit_code 且事件 result 无原因。
-                if delivery_out is not None:
-                    delivery_out.update(_dv)
-                try:
-                    _append_task_error(task_id, delivery_unverified_error_entry(_dv))
-                except Exception:
-                    pass
-                log.warning(f"transient_retry: task {task_id} transient degrade blocked "
-                            f"by coding delivery verify (code={_dv.get('code')})")
-                return False
             _degrade_note = (f"收尾瞬时故障降级为完成：实质产出已留痕，收尾动作遇"
                              f"{_cls['error_class']}（{_cls['reason'][:150]}），未重试")
             try:

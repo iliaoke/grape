@@ -79,6 +79,44 @@ def _marker(text: Any) -> str:
     return ""
 
 
+_INFRA_EVICTION_ERROR_TYPES = frozenset({"sandboxevicted", "unknowntermination", "daemonshutdown"})
+_INFRA_EVICTION_MARKS = (
+    "sandbox_evict", "sandbox evict", "sandboxevicted", "sandbox evicted",
+    "suspected oom", "oom-killer", "oom_reaper", "oom_killed", "oom killed",
+    "out of memory", "killed by sigkill", "cause=sandbox_evict",
+    "cause=unknown_termination", "host shutdown", "host_shutdown",
+)
+_OOM_WORD_RE = re.compile(r"(?<![a-z])oom(?![a-z])")
+
+
+def _classify_infra_eviction(failure_info=None, exit_code=None, result="") -> dict:
+    """判定失败是否为 sandbox_evict / OOM / 外部 SIGKILL 类基础设施故障。"""
+    info = failure_info if isinstance(failure_info, dict) else {}
+    error_type = str(info.get("error_type") or "").strip().lower()
+    message = str(info.get("message") or "")
+    cause_text = str(info.get("cause") or "")
+    text = " ".join((message, cause_text, str(result or ""))).lower()
+    if "cause=task_timeout" in text or error_type == "timeouterror":
+        return {"infra": False, "cause": "", "evidence": ""}
+    if error_type in _INFRA_EVICTION_ERROR_TYPES or _OOM_WORD_RE.search(text) or "out of memory" in text:
+        if _OOM_WORD_RE.search(text) or "out of memory" in text:
+            return {"infra": True, "cause": "oom", "evidence": "text:oom"}
+        return {"infra": True, "cause": REASON_SANDBOX_EVICT, "evidence": f"error_type={info.get('error_type')}"}
+    for mark in _INFRA_EVICTION_MARKS:
+        if mark in text:
+            cause = "oom" if "oom" in mark or "out of memory" in mark else REASON_SANDBOX_EVICT
+            return {"infra": True, "cause": cause, "evidence": f"text:{mark}"}
+    code = exit_code
+    if code is None:
+        try:
+            code = int(info.get("exit_code"))
+        except (TypeError, ValueError):
+            code = None
+    if code == -9:
+        return {"infra": True, "cause": "sigkill", "evidence": "exit_code=-9"}
+    return {"infra": False, "cause": "", "evidence": ""}
+
+
 def classify_failure(failure_info: Optional[dict] = None, *,
                      error: Any = "", exit_code: Any = None) -> Dict[str, Any]:
     info = failure_info if isinstance(failure_info, dict) else {}
@@ -86,13 +124,7 @@ def classify_failure(failure_info: Optional[dict] = None, *,
     _msg = str(info.get("message") or "")
     _reason = _marker(_msg) or _marker(error)
     if not _reason:
-        # Issue #6587：资源码不在场时识别沙箱驱逐/宿主 OOM/外部 SIGKILL。判定复用
-        # watchdog_redispatch_guard 单源，避免与巡检侧各写一套归因口径。
-        try:
-            from src.api.watchdog_redispatch_guard import classify_infra_failure
-            _ev = classify_infra_failure(info, exit_code=exit_code, result=str(error or ""))
-        except Exception:  # noqa: BLE001 - 归因失败回落既有「非 infra」口径
-            _ev = {"infra": False}
+        _ev = _classify_infra_eviction(info, exit_code=exit_code, result=str(error or ""))
         if _ev.get("infra"):
             return {"infra": True, "reason": REASON_SANDBOX_EVICT,
                     "matched": _ev.get("cause") or REASON_SANDBOX_EVICT, "error_type": _et,

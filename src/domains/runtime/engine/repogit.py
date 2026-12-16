@@ -22,7 +22,7 @@ from src.kernel.config import log
 
 _HOSTS = {"gitcode": "gitcode.com", "github": "github.com"}
 
-_GIT_AGENTS = ("coding", "qa", "sre")
+_GIT_AGENTS = ("coding", "qa", "sre", "main_agent", "flow_agent")
 
 # 检测/发布类环节：其工作区的职责是核对或上传既有交付，不需要继承 coding 本地
 # 未合并提交。本地 `feat/issue-N` 既 ahead 又 behind 时不再直接复用，先按基线
@@ -1242,6 +1242,19 @@ def workspace_lease_live(issue_dir: str, now: float | None = None) -> bool:
     return _lease_live_holder(issue_dir, now=now)[0]
 
 
+def workspace_lease_held_by_other(issue_dir: str, task_id: str = "",
+                                  now: float | None = None) -> tuple[bool, str]:
+    """判定工作区是否正被其他活跃任务持有有效租约 → (是否被他人持有, 持租约 task_id)。
+
+    - 租约有效且 holder 非空，且 (调用方无 task_id 或 holder != task_id) → (True, holder)
+    - 否则 → (False, holder)
+    """
+    live, holder = _lease_live_holder(issue_dir, now=now)
+    if live and holder and (not task_id or holder != str(task_id)):
+        return True, holder
+    return False, holder
+
+
 def release_workspace_lease(issue_dir: str, task_id: str = "") -> bool:
     """任务终态释放租约；task_id 非空时只释放同一任务的租约（防误放他人）。"""
     try:
@@ -2369,8 +2382,30 @@ def issue_num_from(issue_id: str) -> str:
     s = (issue_id or "").strip().lstrip("#")
     return s if s and s != "0" else ""
 
-def is_git_agent(agent_type: str) -> bool:
-    """仅 coding/qa/sre 需要本地 git 工作树。"""
+def is_git_agent(agent_type: str, flow_step: dict | None = None, env: dict | None = None) -> bool:
+    """判定当前执行节点是否需要本地 git 工作树。
+
+    优先级：
+    1) flow_step["capabilities"] 或 env["GRAPE_FLOW_CAPABILITIES"]（纯 Flow 架构按能力判定是否含 "workspace"）
+    2) flow_step["needs_workspace"]
+    3) 兜底按旧角色集合 _GIT_AGENTS 判定（兼容非 Flow 任务）
+    """
+    if isinstance(flow_step, dict):
+        if isinstance(flow_step.get("capabilities"), list):
+            return "workspace" in flow_step["capabilities"]
+        if flow_step.get("needs_workspace") is not None:
+            return bool(flow_step.get("needs_workspace"))
+    if isinstance(env, dict) and "GRAPE_FLOW_CAPABILITIES" in env:
+        raw_caps = env.get("GRAPE_FLOW_CAPABILITIES")
+        if isinstance(raw_caps, list):
+            return "workspace" in raw_caps
+        if isinstance(raw_caps, str) and raw_caps.strip():
+            try:
+                parsed = json.loads(raw_caps)
+                if isinstance(parsed, list):
+                    return "workspace" in parsed
+            except Exception:
+                pass
     return agent_type in _GIT_AGENTS
 
 def repo_base_dir(repo_key: str) -> str:
@@ -2383,28 +2418,32 @@ def _pr_dir_key(pr_number) -> str:
     return pr_dir_key(pr_number)
 
 
-def _issue_branch(issue_num, pr_number="") -> str:
-    """Issue/PR 维度开发分支：同 Issue 多 PR 派生 `feat/issue-<n>-pr-<p>`（Issue #3375）。
+def _flow_step_dir_key(flow_step_id: str = "") -> str:
+    """Flow 节点维度隔离键：仅保留安全字符并加 flow- 前缀，避免与旧角色目录冲突。"""
+    raw = str(flow_step_id or "").strip()
+    if not raw or raw in ("vod", "issue", "coding", "qa", "sre"):
+        return ""
+    safe = re.sub(r"[^A-Za-z0-9_-]+", "-", raw).strip("-")[:48]
+    return f"flow-{safe}" if safe else ""
 
-    无 PR 时保持 `feat/issue-<n>`（既有行为不变）；有 PR 时按 PR 派生，
-    避免同 Issue 第二个 worktree add 复用同一分支导致「分支已被 checkout」冲突。
-    """
+
+def _issue_branch(issue_num, pr_number="", flow_step_id: str = "") -> str:
+    """Issue/PR/Flow 节点维度开发分支：并行 Flow 节点按节点 ID 派生独立分支，避免 worktree 分支冲突。"""
     _pr_key = _pr_dir_key(pr_number)
-    return f"feat/issue-{issue_num}-{_pr_key}" if _pr_key else f"feat/issue-{issue_num}"
+    _step_key = _flow_step_dir_key(flow_step_id)
+    base = f"feat/issue-{issue_num}-{_pr_key}" if _pr_key else f"feat/issue-{issue_num}"
+    return f"{base}-{_step_key}" if _step_key else base
 
 
-def issue_dir_for(repo_key: str, agent_type: str, issue_num, pr_number="") -> str:
-    """Issue 级 worktree 目录；带 pr_number 时增加 PR 子键（同 Issue 多 PR 隔离）。
-
-    - 无 PR：{repo}/issues/{n}/{agent_type}
-    - 有 PR：{repo}/issues/{n}/pr-{pr}/{agent_type}
-    """
+def issue_dir_for(repo_key: str, agent_type: str, issue_num, pr_number="", flow_step_id: str = "") -> str:
+    """Issue 级 worktree 目录；带 flow_step_id 时按 Flow 节点独立隔离，共用底层 bare mirror。"""
     from src.kernel.repo_key import workspace_repo_dir
     _dir = os.path.join(workspace_repo_dir(repo_key), "issues", str(issue_num))
     _pr_key = _pr_dir_key(pr_number)
     if _pr_key:
         _dir = os.path.join(_dir, _pr_key)
-    return os.path.join(_dir, agent_type)
+    _step_key = _flow_step_dir_key(flow_step_id)
+    return os.path.join(_dir, _step_key or agent_type)
 
 
 # ---------------------------------------------------------------------------
@@ -3371,17 +3410,9 @@ def _repo_base_event_log(event_seq, phase: str, repo_key: str, **fields) -> None
     """
     if not event_seq:
         return
-    try:
-        from src.domains.runtime.event_store import append_event_agent_logs
-        data = {"phase": phase, "repo_key": repo_key}
-        data.update({k: v for k, v in fields.items() if v is not None})
-        append_event_agent_logs(int(event_seq), [{
-            "type": "repo_base",
-            "ts": datetime.now(timezone.utc).isoformat(),
-            "data": data,
-        }])
-    except Exception as e:  # noqa: BLE001
-        log.debug(f"repogit repo_base event log failed seq={event_seq}: {e}")
+    data = {"phase": phase, "repo_key": repo_key}
+    data.update({k: v for k, v in fields.items() if v is not None})
+    log.info(f"repogit repo_base seq={event_seq} phase={phase} repo={repo_key} fields={data}")
 
 
 def _cleanup_repo_base_dir(base: str, repo_key: str, reason: str = "") -> bool:
@@ -5909,8 +5940,8 @@ def _write_session_alternates(session: str, source_common: str) -> str:
     try:
         os.makedirs(os.path.dirname(alt_path), exist_ok=True)
         tmp = alt_path + ".grape-tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(target + "\n")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(target.replace("\\", "/") + "\n")
         os.replace(tmp, alt_path)
     except OSError as e:
         return f"write session alternates failed: {e}"
@@ -6396,8 +6427,8 @@ def _ensure_object_reachable(session: str, wt_dir: str, sha: str, token: str = "
         try:
             info = os.path.join(session, "objects", "info")
             os.makedirs(info, exist_ok=True)
-            with open(os.path.join(info, "alternates"), "a", encoding="utf-8") as f:
-                f.write(os.path.join(old_common, "objects") + "\n")
+            with open(os.path.join(info, "alternates"), "a", encoding="utf-8", newline="\n") as f:
+                f.write(os.path.join(old_common, "objects").replace("\\", "/") + "\n")
         except OSError:
             return False
         return _object_reachable(session, sha, token=token)
@@ -9572,24 +9603,6 @@ def _auto_reset_delivery_workspace(repo_key: str, agent_type: str, issue_num,
         f"agent={agent_type} pr=#{pr_number or '-'} removed={out['removed']} "
         f"reason={detail or DELIVERY_REASON_UNREFRESHABLE} "
         f"recovery_endpoint={WORKSPACE_RESET_ENDPOINT}")
-    if event_seq:
-        try:
-            from src.domains.runtime.event_store import append_event_agent_logs
-            append_event_agent_logs(int(event_seq), [{
-                "type": "workspace_recovery",
-                "ts": datetime.now(timezone.utc).isoformat(),
-                "data": {
-                    "action": "workspace_reset",
-                    "reason": DELIVERY_REASON_UNREFRESHABLE,
-                    "agent": agent_type,
-                    "pr_number": str(pr_number or ""),
-                    "removed": out["removed"],
-                    "ok": out["ok"],
-                    "recovery_endpoint": WORKSPACE_RESET_ENDPOINT,
-                },
-            }])
-        except Exception as e:  # noqa: BLE001 - 审计标注失败不得反过来成为新失败点
-            log.debug(f"repogit delivery recovery event log failed seq={event_seq}: {e}")
     return out
 
 
@@ -9757,6 +9770,7 @@ def ensure_issue_worktree(repo_key: str, agent_type: str, issue_num, token: str 
                           author_pr_head: bool = False,
                           no_progress_task: dict | None = None,
                           event_seq=None,
+                          flow_step_id: str = "",
                           _delivery_reset_attempted: bool = False,
                           _baseline_recovery_attempted: bool = False) -> str | None:
     """确保共享基线 + Issue 级 worktree；基线类失败自动重建后重试一次。
@@ -9776,14 +9790,18 @@ def ensure_issue_worktree(repo_key: str, agent_type: str, issue_num, token: str 
     同一次调用每类恢复最多一次，避免无限「失败 → reset → 失败」循环。
     """
     try:
-        return _ensure_issue_worktree_impl(
+        _wt = _ensure_issue_worktree_impl(
             repo_key, agent_type, issue_num, token=token,
             work_branch=work_branch, task_id=task_id,
             strict_override=strict_override, delivery_branch=delivery_branch,
             delivery_info=delivery_info, pr_number=pr_number,
             delivery_sha=delivery_sha, delivery_ref=delivery_ref,
             strict_delivery=strict_delivery, author_pr_head=author_pr_head,
-            no_progress_task=no_progress_task, event_seq=event_seq)
+            no_progress_task=no_progress_task, event_seq=event_seq,
+            flow_step_id=flow_step_id)
+        if _wt and task_id and os.path.isdir(_wt):
+            begin_workspace_lease(_wt, task_id=task_id, owner=agent_type)
+        return _wt
     except WorkspaceBaselineError as _ws_err:
         if (not _delivery_reset_attempted
                 and getattr(_ws_err, "reason", "") == DELIVERY_REASON_UNREFRESHABLE):
@@ -9884,7 +9902,8 @@ def _ensure_issue_worktree_impl(repo_key: str, agent_type: str, issue_num, token
                           strict_delivery: bool = True,
                           author_pr_head: bool = False,
                           no_progress_task: dict | None = None,
-                          event_seq=None) -> str | None:
+                          event_seq=None,
+                          flow_step_id: str = "") -> str | None:
     """确保共享基线 + Issue 级 worktree（任务 cwd）。已存在则**过闸门后**复用。
 
     work_branch 由调用方从 env_extra["GRAPE_WORK_BRANCH"] 传入（API 服务器从 MySQL 读取后注入）。
@@ -9937,7 +9956,11 @@ def _ensure_issue_worktree_impl(repo_key: str, agent_type: str, issue_num, token
                                 resolution_out=_base_resolution) or (_base_dir if _is_git_dir(_base_dir) else None)
     if not base:
         return None
-    issue_dir = issue_dir_for(repo_key, agent_type, issue_num, pr_number=pr_number)
+    _effective_step_id = str(flow_step_id or ((no_progress_task or {}).get("flow_step_id") if isinstance(no_progress_task, dict) else "") or "").strip()
+    issue_dir = issue_dir_for(repo_key, agent_type, issue_num, pr_number=pr_number, flow_step_id=_effective_step_id)
+    # 若复用既有目录，先声明当前任务租约，防止上游/前序任务 finally 终态清理在建树窗口内误删目录
+    if task_id and os.path.isdir(issue_dir):
+        begin_workspace_lease(issue_dir, task_id=task_id, owner=agent_type)
     # Issue #3923 复审 Required：目录建不出来（父路径是普通文件/磁盘满/权限）
     # 必须在**本函数内**写失败现场。旧实现把 makedirs 放在 try 之外，异常一路
     # 冒到 agent 的宽 except 只 WARNING 一条 → 无现场 → 任务在无工作区状态下继续跑。
@@ -9951,7 +9974,7 @@ def _ensure_issue_worktree_impl(repo_key: str, agent_type: str, issue_num, token
             issue_num=issue_num, agent_type=agent_type,
             error_code=(WORKSPACE_NO_SPACE if capacity_errno_reason(str(e)) else ""))
         return None
-    branch = _issue_branch(issue_num, pr_number)
+    branch = _issue_branch(issue_num, pr_number, flow_step_id=_effective_step_id)
     # Issue #6038：PR 触发的 author（coding）工位必须锚定被审 PR head sha。
     # 仅对主仓 PR 维度工位启用（strict_delivery=False 的关联仓不继承主仓 PR）。
     _author_pr = bool(agent_type == "coding" and _pr_dir_key(pr_number)
@@ -11358,6 +11381,15 @@ def cleanup_issue_worktree(repo_key: str, agent_type: str, issue_num,
     返回 True=已删除；False=保留（守卫拒绝/未删除）。
     """
     issue_dir = issue_dir_for(repo_key, agent_type, issue_num, pr_number=pr_number)
+    # 防止前序任务终态清理误删已被下游/新任务接管的工作区（例如 Flow 连续节点共用同一 workdir）
+    if not force:
+        _held, _holder = workspace_lease_held_by_other(issue_dir, task_id=task_id)
+        if _held:
+            log.info(f"workspace.cleanup deferred (active lease held by another task) "
+                     f"issue={issue_num} agent={agent_type} path={issue_dir} "
+                     f"reason={reason or 'unspecified'} task_id={task_id or '-'} "
+                     f"holder_task_id={_holder}")
+            return False
     # Issue #6472：任务派生的后台子进程未退出 → 即便任务已终态（租约已释放）也保留
     # 工作区，避免长门禁在目录被删后 `cd` 失败、无法重跑失败用例。force=True 仅用于
     # 操作者显式重置/重建（人工处置优先于存活引用）。
@@ -11390,15 +11422,31 @@ def cleanup_issue_worktree(repo_key: str, agent_type: str, issue_num,
             log.warning(f"repogit: reset guard failed, refuse cleanup "
                         f"{repo_key} issue={issue_num}: {_ge}")
             return False
+    # 二次核验：归档耗时期间若已有新任务接管租约，立即放弃删除
+    if not force:
+        _held2, _holder2 = workspace_lease_held_by_other(issue_dir, task_id=task_id)
+        if _held2:
+            log.info(f"workspace.cleanup deferred post-archive (active lease held by another task) "
+                     f"issue={issue_num} agent={agent_type} path={issue_dir} "
+                     f"reason={reason or 'unspecified'} task_id={task_id or '-'} "
+                     f"holder_task_id={_holder2}")
+            return False
     # Issue #5044（Low）：守卫通过后才释放租约——守卫拒绝保留现场时，租约仍在，
     # 后续巡检/僵尸不会在无快照情况下再次删除该目录。
-    release_workspace_lease(issue_dir)
+    release_workspace_lease(issue_dir, task_id="" if force else task_id)
     clear_workspace_children(issue_dir)
     base = repo_base_dir(repo_key)
     log.info(f"workspace.cleanup issue={issue_num} agent={agent_type} path={issue_dir} "
              f"reason={reason or 'unspecified'} task_id={task_id or '-'}")
     if os.path.isdir(base):
         with _repo_lock(base):
+            if not force:
+                _held3, _holder3 = workspace_lease_held_by_other(issue_dir, task_id=task_id)
+                if _held3:
+                    log.info(f"workspace.cleanup deferred in-lock (active lease held by another task) "
+                             f"issue={issue_num} agent={agent_type} path={issue_dir} "
+                             f"task_id={task_id or '-'} holder_task_id={_holder3}")
+                    return False
             try:
                 _run_git(["-C", base, "worktree", "remove", "--force", issue_dir],
                          token=token)
@@ -11533,6 +11581,12 @@ def remove_issue_worktree_if_pushed(repo_key: str, agent_type: str, issue_num, t
     try:
         issue_dir = issue_dir_for(repo_key, agent_type, issue_num, pr_number=pr_number)
         if not os.path.isdir(issue_dir):
+            return False
+        _held, _holder = workspace_lease_held_by_other(issue_dir, task_id=task_id)
+        if _held:
+            log.info(f"workspace terminal cleanup deferred (active lease held by another task) "
+                     f"{repo_key} issue={issue_num} path={issue_dir} "
+                     f"task_id={task_id or '-'} holder_task_id={_holder}")
             return False
         branch = _issue_branch(issue_num, pr_number)
         archive_label = _archive_workspace_label(issue_num, agent_type, task_id)

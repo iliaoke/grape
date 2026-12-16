@@ -172,6 +172,27 @@ def _is_failure_exit(exit_code) -> bool:
         return False
 
 
+# 前置/基础设施阶段失败时 Agent 尚未真正执行，不应归因为「未调用 tasks complete」
+_PRE_EXEC_PHASES = (
+    "workspace_prepare", "skill_materialize", "preflight",
+    "dependency_check", "init", "dispatch",
+)
+_PRE_EXEC_ERROR_TYPES = (
+    "BLOCKED_WORKSPACE", "workspace_unavailable", "DependencyError",
+)
+_NON_AGENT_TURN_TYPES = ("log", "system", "stage", "status", "meta", "heartbeat")
+
+
+def _has_agent_turn(messages) -> bool:
+    for entry in (messages or []):
+        if not isinstance(entry, dict) or not _from_agent(entry):
+            continue
+        etype = str(entry.get("type") or "").strip().lower()
+        if etype and etype not in _NON_AGENT_TURN_TYPES:
+            return True
+    return False
+
+
 def apply_missing_tasks_complete(info, *, messages, exit_code, agent_type) -> dict:
     """对 coding 失败事件应用「缺 tasks complete」归因；不命中时原样返回。
 
@@ -184,11 +205,15 @@ def apply_missing_tasks_complete(info, *, messages, exit_code, agent_type) -> di
         return info
     if str(info.get("error_type") or "") == MISSING_TASKS_COMPLETE:
         return info
+    if str(info.get("phase") or "").strip().lower() in _PRE_EXEC_PHASES:
+        return info
+    if str(info.get("error_type") or "").strip() in _PRE_EXEC_ERROR_TYPES:
+        return info
     if str(agent_type or "").lower() not in _CHECK_AGENT_TYPES:
         return info
     if not _is_failure_exit(exit_code):
         return info
-    if not messages:
+    if not messages or not _has_agent_turn(messages):
         return info
     if count_tasks_complete_calls(messages) > 0:
         return info

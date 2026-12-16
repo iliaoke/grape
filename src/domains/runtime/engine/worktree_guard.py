@@ -2642,6 +2642,27 @@ def inject_reset_context(task: dict, env: dict, prompt: str) -> tuple:
             mark_reset_record_consumed(rk, num, ag,
                                        task_id=(task or {}).get("id") or "")
             return prompt, False
+        # 核对当前真实工作区 HEAD，避免历史归档记录中的 auto_restored_head 与最新检出提交矛盾
+        _ws_dir = str((task or {}).get("work_dir") or env.get("GRAPE_WORKSPACE_DIR") or env.get("WORKSPACE_DIR") or "").strip()
+        if _ws_dir and os.path.isdir(_ws_dir):
+            try:
+                _head_proc = subprocess.run(
+                    ["git", "rev-parse", "HEAD"],
+                    cwd=_ws_dir,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                _actual_head = (_head_proc.stdout or "").strip() if _head_proc.returncode == 0 else ""
+                if _actual_head:
+                    record = dict(record)
+                    _prev_head = str(record.get("auto_restored_head") or "").strip()
+                    record["actual_head"] = _actual_head
+                    if _prev_head and not _actual_head.startswith(_prev_head[:8]):
+                        record["previous_restored_head"] = _prev_head
+                        record["auto_restored_head"] = _actual_head
+            except Exception:
+                pass
         env["GRAPE_WORKTREE_RESET"] = "true"
         env["GRAPE_WORKTREE_RESET_INFO"] = json.dumps(record, ensure_ascii=False)
         fields = {k: record.get(k) for k in

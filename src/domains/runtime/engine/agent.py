@@ -2860,10 +2860,14 @@ def _kill_stale_engine(task: dict, backend: str = "opencode"):
         killed_any = False
         for pattern in patterns:
             try:
+                _ps_pat = pattern.replace("'", "''")
+                _ps_cmd = (
+                    f"Get-CimInstance Win32_Process | "
+                    f"Where-Object {{ $_.CommandLine -and $_.CommandLine -like '*{_ps_pat}*' }} | "
+                    f"Select-Object -ExpandProperty ProcessId"
+                )
                 out = subprocess.run(
-                    ["wmic", "process", "where",
-                     f"CommandLine like '%{pattern}%'",
-                     "get", "ProcessId"],
+                    ["powershell", "-NoProfile", "-Command", _ps_cmd],
                     capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=5
                 )
                 for line in (out.stdout or "").strip().split("\n"):
@@ -3135,6 +3139,16 @@ def _cleanup_task_workdir(task: dict, env: dict | None = None):
     cwd = task.get("cwd") or ""
     if not cwd or not _os.path.isdir(cwd):
         return
+    try:
+        from src.domains.runtime.engine import repogit as _rg_lease
+        _tid = str(task.get("id") or "")
+        _held, _holder = _rg_lease.workspace_lease_held_by_other(cwd, task_id=_tid)
+        if _held:
+            log.info(f"workdir cleanup skipped (active lease held by another task) "
+                     f"path={cwd} task_id={_tid or '-'} holder_task_id={_holder}")
+            return
+    except Exception:
+        pass
     for _sub in (".skills", ".project-info", ".knowledge", ".org-context", "attachments"):
         _p = _os.path.join(cwd, _sub)
         try:
@@ -3393,7 +3407,7 @@ def _prepare_codearts_data_dir(tid: str, cwd: str) -> str:
     return _cli_data
 
 
-def _materialize_worker_skill(task: dict, env: dict, prompt: str, skill_dir: str) -> str:
+def _materialize_worker_skill(task: dict, env: dict, prompt: str, skill_dir: str, *, engine_name: str = "") -> str:
     """Issue #607：_execute_task 技能物化块提取（可单测）。返回追加降级说明后的 prompt。
 
     语义与提取前逐字对齐（v3.0 OBS 直连/代拉 + #564 原子物化/官方包回退），
@@ -3408,6 +3422,86 @@ def _materialize_worker_skill(task: dict, env: dict, prompt: str, skill_dir: str
         materialize_cli_reference_card,
         write_skill_fallback,
     )
+    def _inject_builtin_skill_env():
+        """全 Skill 化：确保任务执行环境变量里具备仓库、Issue/PR 编号、VCS Token、Flow 上下文与仓库 Secrets，
+        供 .skills/*/scripts/run.py 直接读取（soul-only 节点与普通技能节点均需注入）。"""
+        try:
+            _rk = str(task.get("repo_key") or "").strip()
+            if _rk:
+                env.setdefault("GRAPE_REPO_KEY", _rk)
+            _inum = str(task.get("issue_id") or "").lstrip("#").strip()
+            if _inum.isdigit() and _inum != "0":
+                env.setdefault("GRAPE_ISSUE_NUMBER", _inum)
+            from src.kernel.pr_scope import pr_number_from_env_extra, normalize_pr_number
+            _pnum = (
+                normalize_pr_number(task.get("pr_number"))
+                or pr_number_from_env_extra(env)
+                or pr_number_from_env_extra(task.get("env_extra"))
+            )
+            if _pnum:
+                env.setdefault("GRAPE_PR_NUMBER", _pnum)
+            _ev_type = str(task.get("event_type") or env.get("DEVOPS_EVENT_TYPE") or "").strip().lower()
+            if (
+                "pull_request" in _ev_type
+                or "merge_request" in _ev_type
+                or _ev_type.startswith("pr")
+                or "_pr_" in _ev_type
+                or (_pnum and not (_inum.isdigit() and _inum != "0"))
+            ):
+                env.setdefault("GRAPE_TARGET_TYPE", "pr")
+            elif _inum.isdigit() and _inum != "0":
+                env.setdefault("GRAPE_TARGET_TYPE", "issue")
+            _tok = str(task.get("repo_gitcode_token") or task.get("user_gitcode_token") or "").strip()
+            if _tok:
+                env.setdefault("GRAPE_VCS_TOKEN", _tok)
+            _srv = str(task.get("server_url") or "http://127.0.0.1:3000").strip()
+            if _srv:
+                env.setdefault("GRAPE_SERVER_URL", _srv)
+            _tid = str(task.get("id") or "").strip()
+            if _tid:
+                env.setdefault("GRAPE_TASK_ID", _tid)
+            _eseq = str(task.get("event_seq") or "").strip()
+            if _eseq and _eseq != "0":
+                env.setdefault("GRAPE_EVENT_SEQ", _eseq)
+            _ee_obj = task.get("env_extra")
+            if isinstance(_ee_obj, str) and _ee_obj.strip().startswith("{"):
+                try:
+                    _ee_obj = json.loads(_ee_obj)
+                except Exception:
+                    _ee_obj = {}
+            if not isinstance(_ee_obj, dict):
+                _ee_obj = {}
+            for _fk, _ek in (
+                ("flow_run_id", "GRAPE_FLOW_RUN_ID"),
+                ("flow_step_id", "GRAPE_FLOW_STEP_ID"),
+                ("scene_id", "GRAPE_SCENE_ID"),
+                ("a2a_correlation_id", "GRAPE_A2A_CORRELATION_ID"),
+                ("a2a_hop_count", "GRAPE_A2A_HOP_COUNT"),
+                ("a2a_task_id", "GRAPE_A2A_TASK_ID"),
+                ("a2a_source_repo", "GRAPE_A2A_SOURCE_REPO"),
+            ):
+                _fv = str(task.get(_fk) or _ee_obj.get(_ek) or env.get(_ek) or "").strip()
+                if _fv:
+                    env.setdefault(_ek, _fv)
+            if _rk:
+                try:
+                    from src.domains.mgmt.routes.settings import load_repo_secrets as _load_secrets
+                    for _sk, _sv in (_load_secrets(_rk) or {}).items():
+                        if _sk and _sv:
+                            env.setdefault(_sk, _sv)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    from src.domains.runtime.engine.skill_materialize import (
+        clean_workspace_skills_dir,
+        finalize_workspace_skills_discovery,
+    )
+    clean_workspace_skills_dir(skill_dir)
+    _worker_ws = os.path.dirname(skill_dir) if skill_dir else ""
+    _worker_engine = str(engine_name or task.get("engine") or task.get("backend") or env.get("GRAPE_ENGINE") or "")
+
     # Issue #5999 × #6523：soul-only 节点跳过技能物化与 #617 agent_type 回退（skill
     # 节点走正常物化、自带命令卡）；同时物化本职责 CLI 命令卡并追加一行指针，
     # 让纯 soul 的 agent 也能正确调用 grape CLI 完成平台闭环。
@@ -3424,6 +3518,33 @@ def _materialize_worker_skill(task: dict, env: dict, prompt: str, skill_dir: str
             log.warning(
                 f"cli_reference_card_missing agent_type={task.get('agent_type') or '-'} "
                 f"status={_card.get('status')} detail={_card.get('detail')}")
+        # 全 Skill 化：soul-only Flow 节点若挂载了内置能力技能（随 task.skill_files 下发），
+        # 仍须物化到 ws/.skills/<id>/ 并注入 GRAPE_* 能力脚本环境变量。
+        try:
+            _soul_sf = task.get("skill_files")
+            _soul_sf = json.loads(_soul_sf) if isinstance(_soul_sf, str) else (_soul_sf or {})
+            if isinstance(_soul_sf, dict) and _soul_sf:
+                from src.domains.runtime.engine.skill_materialize import materialize_skill_files_atomic
+                for _esn, _efiles in _soul_sf.items():
+                    if isinstance(_efiles, dict) and "__obs_key__" not in _efiles and _efiles:
+                        _ok_es, _r_es = materialize_skill_files_atomic(
+                            skill_dir, _esn, _efiles, baseline_dir="", scope="")
+                        if _ok_es:
+                            env.setdefault("DEVOPS_SKILLS_DIR", skill_dir)
+                        else:
+                            log.warning(f"[skill] soul-only extra skill materialize failed {_esn}: {_r_es}")
+        except Exception as _ssfe:
+            log.warning(f"[skill] soul-only extra skill_files materialize failed: {_ssfe}")
+        _inject_builtin_skill_env()
+        prompt = finalize_workspace_skills_discovery(_worker_ws, skill_dir, _worker_engine, prompt)
+        from src.domains.runtime.engine.skill_materialize import (
+            _normalize_engine_key,
+            resolve_external_opencode_config_dir,
+        )
+        if _normalize_engine_key(_worker_engine) == "opencode" and _worker_ws:
+            _ext_oc = resolve_external_opencode_config_dir(_worker_ws)
+            if _ext_oc and os.path.isdir(_ext_oc):
+                env["OPENCODE_CONFIG_DIR"] = _ext_oc
         task["_skill_materialize_meta"] = {}
         return prompt
     try:
@@ -3580,6 +3701,17 @@ def _materialize_worker_skill(task: dict, env: dict, prompt: str, skill_dir: str
                     write_skill_fallback(skill_dir, _target_skill,
                                          f"zip materialize failed: {_reason}",
                                          stage="zip_b64")
+            # 全 Skill 化：即使主技能走 OBS zip，也要把同任务 skill_files 里附带的本地能力 Skill 一并物化
+            try:
+                _extra_sf = json.loads(task.get("skill_files") or "{}")
+                if isinstance(_extra_sf, dict):
+                    from src.domains.runtime.engine.skill_materialize import materialize_skill_files_atomic
+                    for _esn, _efiles in _extra_sf.items():
+                        if isinstance(_efiles, dict) and "__obs_key__" not in _efiles and _efiles:
+                            materialize_skill_files_atomic(skill_dir, _esn, _efiles, baseline_dir="", scope="", meta=_skill_meta)
+                            env.setdefault("DEVOPS_SKILLS_DIR", skill_dir)
+            except Exception as _esf_err:
+                log.warning(f"[skill] extra skill_files materialize alongside zip failed: {_esf_err}")
         else:
             # ===== 旧格式：skill_files 文本物化（老任务/老 worker 兼容）=====
             # Issue #564：原子写盘 + 完整性校验 + 官方包回退；仅物化成功才注入
@@ -3609,7 +3741,7 @@ def _materialize_worker_skill(task: dict, env: dict, prompt: str, skill_dir: str
                     _target_ref = task.get("skill") or ""
                     if _ok_ref and (not _target_ref or _target_ref in _inst_ref):
                         skill_zip_b64 = _b64.b64encode(raw).decode()
-                        skill_files = {}
+                        skill_files = {k: v for k, v in skill_files.items() if not (isinstance(v, dict) and "__obs_key__" in v)}
                         log.info(f"[skill] __obs_key__ zip 物化成功: skills={_inst_ref}")
                     else:
                         log.warning(f"[skill] __obs_key__ zip 物化未命中目标技能: "
@@ -3620,9 +3752,10 @@ def _materialize_worker_skill(task: dict, env: dict, prompt: str, skill_dir: str
             # 首个失败 break 后丢失其余技能的失败原因（早先成功者已落盘）。
             _per_skill = []
             for _sn, files in skill_files.items():
+                _sn_scope = _skill_scope if (_sn == (task.get("skill") or "")) else ""
                 _ok_s, _r_s = materialize_skill_files_atomic(
                     skill_dir, _sn, files or {},
-                    baseline_dir="", scope=_skill_scope, meta=_skill_meta)
+                    baseline_dir="", scope=_sn_scope, meta=_skill_meta)
                 _per_skill.append((_sn, _ok_s, _r_s))
                 if not _ok_s:
                     log.warning(f"[skill] skill_files materialize failed for {_sn}: {_r_s}")
@@ -3675,6 +3808,16 @@ def _materialize_worker_skill(task: dict, env: dict, prompt: str, skill_dir: str
         # Issue #607：物化异常分支同样写 FALLBACK.md 降级指引 + 留痕
         write_skill_fallback(skill_dir, task.get("skill") or "",
                              f"materialize exception: {e}", stage="exception")
+    _inject_builtin_skill_env()
+    prompt = finalize_workspace_skills_discovery(_worker_ws, skill_dir, _worker_engine, prompt)
+    from src.domains.runtime.engine.skill_materialize import (
+        _normalize_engine_key,
+        resolve_external_opencode_config_dir,
+    )
+    if _normalize_engine_key(_worker_engine) == "opencode" and _worker_ws:
+        _ext_oc = resolve_external_opencode_config_dir(_worker_ws)
+        if _ext_oc and os.path.isdir(_ext_oc):
+            env["OPENCODE_CONFIG_DIR"] = _ext_oc
     return prompt
 
 
@@ -4336,7 +4479,7 @@ async def _execute_task_impl(client, task, engine_name: str = ""):
         # Issue #3752：建树只按「git agent + Issue 号」判定，**不再**依赖
         # `issue_session_id`。旧门禁下，会话 id 缺失的派发（跨仓/历史任务行）直接跳过
         # 建树 → 目标仓永远没有 feat/issue-<N> worktree，coding 只能在外仓/只读形态下游走。
-        _wt_wanted = bool(repogit.is_git_agent(task.get("agent_type") or "") and _num)
+        _wt_wanted = bool(repogit.is_git_agent(task.get("agent_type") or "", env=env) and _num)
         if _wt_wanted:
             _wb = env.get("GRAPE_WORK_BRANCH", "")
             _is_inspector = repogit.is_inspector_agent(_wt_agent)
@@ -4495,7 +4638,7 @@ if (_delivery_ctx or env.get("PR_NUMBER")) else "",
         # agent 在无工作区状态下继续执行、自述降级交付，正是本 Issue 要消灭的形态。
         log.error(f"git worktree ensure failed: {e}")
         # Issue #3752：与建树门禁同口径——不再以 issue_session_id 缺失为由放行 git agent
-        if repogit.is_git_agent(_wt_agent):
+        if repogit.is_git_agent(_wt_agent, env=env):
             _blocked = worktree_block_result(tid, _wt_repo_key, issue_num=_num,
                                              agent_type=_wt_agent)
             if not _blocked:
@@ -4697,7 +4840,7 @@ if (_delivery_ctx or env.get("PR_NUMBER")) else "",
         log.warning(f"task {tid}: server base env guard skipped: {_sbe}")
     # Issue #607：技能物化块提取为 _materialize_worker_skill（可单测）；物化失败分支
     # 向 .skills/<skill>/ 写入 FALLBACK.md 降级指引 + log.warning 结构化留痕。
-    prompt = _materialize_worker_skill(task, env, prompt, skill_dir)
+    prompt = _materialize_worker_skill(task, env, prompt, skill_dir, engine_name=engine_name)
     # Issue #4186：物化后对 prompt 注入的技能路径做存在性探测 + 同源化重写
     # （DEVOPS_SKILLS_DIR 可读路径优先；无任何可读 SKILL.md 时 degraded 标注
     # + 回退路径），消除「issue/.skills 提示 vs sre/ 实际物化」的错配。
@@ -4824,7 +4967,7 @@ if (_delivery_ctx or env.get("PR_NUMBER")) else "",
     # 避免 runbook 把 user.name/user.email 配成空串后 commit 报 empty ident name。
     # 不以 "BOT_USERNAME in env" 作前置：包内 env 缺失时也必须检查并阻断，不得 fail-open。
     try:
-        if _repogit_cwd.is_git_agent(task.get("agent_type") or ""):
+        if _repogit_cwd.is_git_agent(task.get("agent_type") or "", env=env):
             from src.domains.runtime.engine.cli_env_guard import check_git_identity as _check_git_identity
             _gi = _check_git_identity(env=env, log=log.warning)
             if _gi.get("status") == "blocked":
@@ -5452,13 +5595,9 @@ async def _run_loop(client, runtime_ids, poll_interval, heartbeat_interval, max_
                         # 无 task 但有 scan_request → 也要处理（空闲扫描）
                         if _resp and _resp.get("scan_request") and not _claim_resp:
                             _claim_resp = _resp
-                if not _claim_resp or not _claim_resp.get("task"):
-                    _legacy_resp = await client.claim(rid, supports_obs_url=_OBS_SUPPORT,
-                                              prefer_fallback=_OBS_FALLBACK)
-                    if _legacy_resp and _legacy_resp.get("task"):
-                        _claim_resp = _legacy_resp
-                    elif _legacy_resp and _legacy_resp.get("scan_request") and not _claim_resp:
-                        _claim_resp = _legacy_resp
+                else:
+                    _claim_resp = await client.claim(rid, supports_obs_url=_OBS_SUPPORT,
+                                                     prefer_fallback=_OBS_FALLBACK)
             except CredentialRevokedError:
                 # Issue #3878：claim/claim_by_tag 的 401 同样是凭据失效——此前被下方
                 # 兜底 except 当普通 claim 失败吞掉（streak+1 → 强制重注册 → 又 401，

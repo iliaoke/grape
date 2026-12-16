@@ -541,7 +541,7 @@ def build_stalled_notification_text(snapshot: Dict[str, Any], stall: Dict[str, A
 
 def build_retry_url(task: Dict[str, Any]) -> str:
     try:
-        from src.domains.runtime.handoff_guard import event_detail_url
+        from src.kernel.config import event_detail_url
         return event_detail_url(task or {})
     except Exception as e:
         log.debug(f"stall_observe: build retry url skipped: {e}")
@@ -565,21 +565,76 @@ DISPOSAL_ACTION_WORKSPACE_RESET = "workspace_reset"
 DISPOSAL_TRIGGER_AUTO = "auto"
 DISPOSAL_TRIGGER_MANUAL = "manual"
 DISPOSAL_ACTOR_SYSTEM = "system"
+OBSERVABILITY_ACTOR = "grape-runtime"
+_TASK_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "blocked"})
+
+
+def _inspect_live_task_status(task: Optional[Dict[str, Any]] = None, task_id: str = "") -> str:
+    """实时反查 agent_tasks 最新状态，避免用陈旧内存快照写入失真观测事件。"""
+    tid = str(task_id or (task.get("id") if isinstance(task, dict) else "") or "").strip()
+    if tid:
+        try:
+            from src.domains.runtime.engine.service import get_task
+            live = get_task(tid) or {}
+            st = str(live.get("status") or "").strip().lower()
+            if st:
+                return st
+        except Exception:
+            pass
+    return str((task.get("status") if isinstance(task, dict) else "") or "").strip().lower()
+
+
+def _resolve_observability_status(
+    event_type: str,
+    *,
+    task: Optional[Dict[str, Any]] = None,
+    task_id: str = "",
+    outcome: Optional[Dict[str, Any]] = None,
+    explicit_status: Optional[str] = None,
+) -> tuple[str, str]:
+    """动态推导观测事件状态与实时任务状态快照，避免静态硬编码导致 UI 假运行态。"""
+    live_status = _inspect_live_task_status(task, task_id)
+    if explicit_status:
+        return str(explicit_status).strip().lower(), live_status
+    if event_type == EVENT_TYPE_DISPOSAL:
+        if isinstance(outcome, dict):
+            if outcome.get("status"):
+                return str(outcome["status"]).strip().lower(), live_status
+            if "ok" in outcome:
+                return ("completed" if outcome.get("ok") else "failed"), live_status
+        return "completed", live_status
+    if live_status in _TASK_TERMINAL_STATUSES:
+        return live_status, live_status
+    # append-only 观测告警事件不会再被任务终态回调更新，非终态任务一律落告警终态，
+    # 真实运行态保留在 payload.task_status 中供排障读取。
+    return "failed", live_status
 
 
 def record_observability_timeline(*, repo_key: str, issue_id: str, agent_type: str,
                                   event_type: str, summary: str, result: str = "",
                                   payload: Optional[Dict[str, Any]] = None,
                                   idempotency_key: str = "",
-                                  status: str = "failed") -> int:
+                                  status: Optional[str] = None,
+                                  task: Optional[Dict[str, Any]] = None,
+                                  task_id: str = "",
+                                  outcome: Optional[Dict[str, Any]] = None,
+                                  source: Optional[str] = None,
+                                  actor: Optional[str] = None) -> int:
     if not repo_key:
         return 0
+    resolved_status, live_status = _resolve_observability_status(
+        event_type, task=task, task_id=task_id, outcome=outcome, explicit_status=status)
+    merged_payload = dict(payload) if isinstance(payload, dict) else {}
+    if live_status and "task_status" not in merged_payload:
+        merged_payload["task_status"] = live_status
     try:
         from src.domains.runtime.event_store import append_event
         return int(append_event(
             repo_key, event_type, title=summary[:120], issue_id=issue_id or "",
-            agent_type=agent_type or "", source="system", actor="grape-runtime",
-            summary=summary[:500], payload=payload or {}, status=status,
+            agent_type=agent_type or "",
+            source=str(source or DISPOSAL_ACTOR_SYSTEM),
+            actor=str(actor or OBSERVABILITY_ACTOR),
+            summary=summary[:500], payload=merged_payload, status=resolved_status,
             result=result or "", idempotency_key=idempotency_key or "") or 0)
     except Exception as e:  # noqa: BLE001 - 留痕失败不阻断主链路
         log.warning(f"stall_observe: timeline append failed type={event_type}: {e}")
@@ -639,7 +694,9 @@ def record_disposal_timeline(*, repo_key: str, issue_id: str = "",
     return record_observability_timeline(
         repo_key=repo_key, issue_id=issue_id or "", agent_type=agent_type or "",
         event_type=EVENT_TYPE_DISPOSAL, summary=text[:500], result=text,
-        payload=payload, idempotency_key=idempotency_key or "", status="completed")
+        payload=payload, idempotency_key=idempotency_key or "",
+        task_id=task_id or "", outcome=extra if isinstance(extra, dict) else None,
+        source=trigger or DISPOSAL_TRIGGER_AUTO, actor=actor or DISPOSAL_ACTOR_SYSTEM)
 
 
 
@@ -923,10 +980,7 @@ try:  # pragma: no cover - 主控环境必有 prometheus_client，降级分支�
 except Exception as _e:  # noqa: BLE001
     _stall_total = None
     _blocked_total = None
-    try:
-        from src.kernel import logging as _lg
-    except Exception:
-        import logging as _lg
+    import logging as _lg
     _lg.getLogger(__name__).warning(
         f"stall/blocked counters unavailable: {type(_e).__name__}: {_e}")
 
@@ -974,32 +1028,36 @@ def sweep_stall_observability(now_epoch: Optional[float] = None,
         repo_key = str(task.get("repo_key") or "")
         issue_id = str(task.get("issue_id") or "")
         issue_number = issue_id.lstrip("#") if issue_id else 0
-        _metrics_stall_inc(str(stall.get("signal") or ""), str(stall.get("stall_reason") or ""))
         _stage = str(task.get("agent_type") or task.get("skill") or "")
-        _reason_label = STALL_REASON_LABELS.get(str(stall.get("reason") or ""), "")
-        _minutes = round(float(stall.get("effective_silent_sec") or 0) / 60.0, 1)
+        _reason_key = str(stall.get("reason") or "")
+        _reason_label = STALL_REASON_LABELS.get(_reason_key, "")
+        _silent_sec = stall.get("effective_silent_sec")
+        _thresh_sec = stall.get("threshold_sec")
+        _minutes = round(float(_silent_sec or 0) / 60.0, 1)
         _retry_url = build_retry_url(task)
         text = build_stalled_notification_text(
             snapshot, stall, repo_key=repo_key, issue_number=issue_number,
             stage=_stage, reason=_reason_label)
-        record_observability_timeline(
+        wrote = record_observability_timeline(
             repo_key=repo_key, issue_id=issue_id,
             agent_type=str(task.get("agent_type") or ""),
             event_type=EVENT_TYPE_STALLED,
-            summary=(f"任务静默停摆：有效进展静默 {stall.get('effective_silent_sec')}s "
-                     f">= {stall.get('threshold_sec')}s"),
+            summary=(f"任务静默停摆：有效进展静默 {_silent_sec if _silent_sec is not None else 0}s "
+                     f">= {_thresh_sec if _thresh_sec is not None else 0}s"),
             result=text,
             payload={"task_id": tid, "snapshot": snapshot, "stall": stall},
-            idempotency_key=f"stalled:{episode_key}", status="running")
-        dispatch_observability_notification(
-            repo_key=repo_key, issue_number=issue_number,
-            kind="runtime_stalled", text=text, discriminator=episode_key,
-            stage=_stage, stalled_minutes=_minutes, reason=_reason_label,
-            retry_url=_retry_url, event_url=_retry_url)
-        found += 1
-        log.warning(f"stall_observe: task {tid} stalled "
-                    f"(effective_silent={stall.get('effective_silent_sec')}s, "
-                    f"threshold={stall.get('threshold_sec')}s)")
+            idempotency_key=f"stalled:{episode_key}",
+            task=task, task_id=tid)
+        if wrote and wrote > 0:
+            _metrics_stall_inc(str(stall.get("signal") or ""), _reason_key or "unknown")
+            dispatch_observability_notification(
+                repo_key=repo_key, issue_number=issue_number,
+                kind=EVENT_TYPE_STALLED, text=text, discriminator=episode_key,
+                stage=_stage, stalled_minutes=_minutes, reason=_reason_label,
+                retry_url=_retry_url, event_url=_retry_url)
+            found += 1
+            log.warning(f"stall_observe: task {tid} stalled "
+                        f"(effective_silent={_silent_sec}s, threshold={_thresh_sec}s)")
     return found
 
 
@@ -1009,34 +1067,34 @@ def _observe_blocked_error_stream(task: Dict[str, Any], tid: str,
     issue_id = str(task.get("issue_id") or "")
     if not repo_key:
         return
+    live_status = _inspect_live_task_status(task, tid)
+    if live_status in _TASK_TERMINAL_STATUSES:
+        return
     reason = _latest_blocking_error(messages, task)
     if not reason:
         return
     issue_number = issue_id.lstrip("#") if issue_id else 0
     text = build_blocked_notification_text(
         reason, repo_key=repo_key, issue_number=issue_number)
-    text = ("⚠️ 任务仍在运行但错误流已出现疑似阻塞原因（等待失败上报确认终态）：\n"
-            + text)
-    # QA 复评判断项：幂等键锚定 task+code+episode（本轮运行）而非错误消息时间戳，
-    # 401/403 循环刷日志时同一轮只告警一次，避免通知风暴与旧错误反复回放。
+    text = ("⚠️ 任务执行中错误流已出现疑似阻塞原因（等待终态确认）：\n" + text)
     episode = f"{tid}:{reason.get('error_code')}:{task.get('started_at') or ''}"
     wrote = record_observability_timeline(
         repo_key=repo_key, issue_id=issue_id,
         agent_type=str(task.get("agent_type") or ""),
         event_type=EVENT_TYPE_BLOCKED,
-        summary=(f"疑似阻塞（运行中）：{reason.get('error_code')} · "
+        summary=(f"疑似阻塞（{live_status or 'unknown'}）：{reason.get('error_code')} · "
                  f"{reason.get('message')}"),
         result=text,
-        payload={"blocked_reason": reason, "task_id": tid, "task_status": "running"},
+        payload={"blocked_reason": reason, "task_id": tid, "task_status": live_status},
         idempotency_key=f"blocked-hint:{episode}",
-        status="running")
+        task=task, task_id=tid)
     if wrote and wrote > 0:
         dispatch_observability_notification(
             repo_key=repo_key, issue_number=issue_number,
-            kind="runtime_blocked", text=text,
+            kind=EVENT_TYPE_BLOCKED, text=text,
             discriminator=episode,
             stage=str(task.get("agent_type") or task.get("skill") or ""),
             reason=str(reason.get("message") or reason.get("kind") or ""),
             retry_url=build_retry_url(task), event_url=build_retry_url(task))
         log.warning(f"stall_observe: task {tid} blocking error in stream "
-                    f"code={reason.get('error_code')} (still running, observe-only)")
+                    f"code={reason.get('error_code')} (task_status={live_status})")
