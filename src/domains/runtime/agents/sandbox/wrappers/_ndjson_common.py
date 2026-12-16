@@ -6,6 +6,14 @@ import subprocess
 import sys
 
 
+def read_task_prompt() -> str:
+    prompt_file = os.environ.get("GRAPE_TASK_PROMPT_FILE", "")
+    if prompt_file and os.path.isfile(prompt_file):
+        with open(prompt_file, encoding="utf-8") as fh:
+            return fh.read()
+    return os.environ.get("GRAPE_TASK_PROMPT", "")
+
+
 def emit(event: dict):
     sys.stdout.write(json.dumps(event, ensure_ascii=False) + "\n")
     sys.stdout.flush()
@@ -53,13 +61,17 @@ def convert_event(raw: dict) -> dict | None:
         return {"type": etype, "raw": True}
 
 
-def run_once(cmd: list[str], timeout: int, cwd: str, engine_name: str
+def run_once(cmd: list[str], timeout: int, cwd: str, engine_name: str,
+             *, stdin_text: str | None = None,
+             event_converter=None,
              ) -> tuple[int, str, str]:
     _cwd = os.path.expanduser(cwd) if cwd else None
+    _converter = event_converter or convert_event
 
     try:
         proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             cwd=_cwd if _cwd and os.path.isdir(_cwd) else None,
@@ -69,6 +81,13 @@ def run_once(cmd: list[str], timeout: int, cwd: str, engine_name: str
     except FileNotFoundError:
         sys.stderr.write(f"[{engine_name}_wrapper] {cmd[0]} not found\n")
         sys.exit(127)
+
+    if stdin_text is not None and proc.stdin is not None:
+        try:
+            proc.stdin.write(stdin_text.encode("utf-8"))
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
 
     _session_id = ""
     try:
@@ -82,9 +101,17 @@ def run_once(cmd: list[str], timeout: int, cwd: str, engine_name: str
             try:
                 raw = json.loads(line_str)
                 if not _session_id:
-                    _session_id = raw.get("sessionID", "") or raw.get("part", {}).get("sessionID", "")
-                converted = convert_event(raw)
+                    _session_id = (
+                        raw.get("sessionID", "")
+                        or raw.get("sessionId", "")
+                        or raw.get("session_id", "")
+                        or raw.get("thread_id", "")
+                        or (raw.get("part") or {}).get("sessionID", "")
+                    )
+                converted = _converter(raw)
                 if converted:
+                    if not _session_id and isinstance(converted, dict):
+                        _session_id = converted.get("sessionID", "") or ""
                     emit(converted)
             except json.JSONDecodeError:
                 pass

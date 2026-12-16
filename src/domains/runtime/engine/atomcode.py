@@ -99,6 +99,19 @@ class AtomCodeRuntime(AgentRuntime):
             args.extend(["--resume", session_id])
         return args
 
+    def pty_wrapper_name(self) -> str | None:
+        return "atomcode_wrapper.py"
+
+    def pty_use_ndjson_common(self) -> bool:
+        return True
+
+    def pty_needs_stdin_payload(self) -> bool:
+        return False
+
+    def pty_prepare_env(self, env: dict, session_id: str) -> None:
+        if session_id:
+            env["GRAPE_TASK_SESSION"] = session_id
+
     def parse_output(self, line: str) -> dict | None:
         try:
             event = json.loads(line)

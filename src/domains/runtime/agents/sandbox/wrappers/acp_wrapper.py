@@ -535,7 +535,12 @@ class ACPWrapper:
 
 
 def main():
-    prompt = os.environ.get("GRAPE_TASK_PROMPT", "")
+    prompt_file = os.environ.get("GRAPE_TASK_PROMPT_FILE", "")
+    if prompt_file and os.path.isfile(prompt_file):
+        with open(prompt_file, encoding="utf-8") as fh:
+            prompt = fh.read()
+    else:
+        prompt = os.environ.get("GRAPE_TASK_PROMPT", "")
     if not prompt:
         emit_done(1, errors=["GRAPE_TASK_PROMPT not set"])
         sys.exit(1)

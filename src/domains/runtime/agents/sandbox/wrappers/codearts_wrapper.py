@@ -3,11 +3,11 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _ndjson_common import run_once, emit_done
+from _ndjson_common import run_once, emit_done, read_task_prompt
 
 
 def main():
-    prompt = os.environ.get("GRAPE_TASK_PROMPT", "")
+    prompt = read_task_prompt()
     if not prompt:
         sys.exit(1)
 

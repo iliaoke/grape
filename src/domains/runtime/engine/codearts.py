@@ -160,7 +160,15 @@ def probe_env(cwd: str = "") -> dict:
         try:
             os.symlink(os.path.join(host_cli, "system", "skills"), sys_skills)
         except OSError:
-            pass
+            try:
+                import shutil
+                shutil.copytree(
+                    os.path.join(host_cli, "system", "skills"),
+                    sys_skills,
+                    dirs_exist_ok=True,
+                )
+            except OSError:
+                pass
     return {"KERNEL_DATA_DIR": data_dir}
 
 class CodeArtsRuntime(AgentRuntime):
@@ -203,6 +211,19 @@ class CodeArtsRuntime(AgentRuntime):
         if prompt:
             args.append(prompt)
         return args
+
+    def pty_wrapper_name(self) -> str | None:
+        return "codearts_wrapper.py"
+
+    def pty_use_ndjson_common(self) -> bool:
+        return True
+
+    def pty_needs_stdin_payload(self) -> bool:
+        return False
+
+    def pty_prepare_env(self, env: dict, session_id: str) -> None:
+        if session_id:
+            env["GRAPE_TASK_SESSION"] = session_id
 
     def get_env(self, account: str = "", user_id: str = "") -> dict:
         from src.domains.runtime.engine.os_adapter import home_dir
