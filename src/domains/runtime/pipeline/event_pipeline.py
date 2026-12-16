@@ -1,8 +1,8 @@
 """事件处理管道：归一化 → 路由 → 存储 → Agent 执行"""
 import hashlib, json, os, re, time, uuid, threading
-from concurrent.futures import ThreadPoolExecutor, Future
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from src.kernel.config import log, WORKSPACE_DIR
+from src.kernel.config import log
 # Issue #5939：兜底 git 身份单点定义在 cli_env_guard（注入侧与启动自检侧共同引用），
 # 不在本模块再维护一份字面量，避免双源漂移。
 from src.domains.runtime.engine.cli_env_guard import (
@@ -91,9 +91,7 @@ from src.domains.runtime.vcs.event_types import (
     ISSUE_CLOSED,
     pr_update_triggers_subscription as _pr_update_triggers_subscription,
 )
-from src.api.event_store import get_issue_summary
 from src.kernel.session_manager import db, db_lock
-from src.kernel.token_service import is_auth_401_error
 # S86/D62：模块级统一导入——S75/S76 机械收口在 event_pipeline 留下多处
 # 裸名 _native_issue_number 调用（cancelled 检查/关单/标题回写等），无此
 # import 全部 NameError 被各自 try/except 吞成静默 no-op。别名字导入口（_nin_*）保留不动。
@@ -9192,27 +9190,6 @@ _PI_REFRESH_GATE = threading.Lock()
 _PI_REFRESH_INFLIGHT: set = set()
 
 _PI_REFRESH_MAX_CONCURRENT = 4
-
-def _spawn_project_info_refresh(repo_key: str, token: str) -> None:
-    """单飞 + 并发上限的后台 project-info 刷新派发（零危害：跳过即返回）。"""
-    with _PI_REFRESH_GATE:
-        if repo_key in _PI_REFRESH_INFLIGHT:
-            return
-        if len(_PI_REFRESH_INFLIGHT) >= _PI_REFRESH_MAX_CONCURRENT:
-            return
-        _PI_REFRESH_INFLIGHT.add(repo_key)
-
-    def _run():
-        try:
-            from src.domains.runtime.project_info.builder import maybe_refresh_project_info
-            maybe_refresh_project_info(repo_key, token)
-        except Exception as e:
-            log.warning(f"Pipeline: project-info refresh failed {repo_key}: {e}")
-        finally:
-            with _PI_REFRESH_GATE:
-                _PI_REFRESH_INFLIGHT.discard(repo_key)
-
-    threading.Thread(target=_run, daemon=True, name="pi-refresh").start()
 
 def wait_pi_refresh_drain(timeout: float = 30.0) -> bool:
     """等待在飞的 project-info 刷新线程排空（D45/S67：供测试 teardown 用）。
