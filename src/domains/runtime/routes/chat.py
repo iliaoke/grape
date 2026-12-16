@@ -146,10 +146,6 @@ def _resolve_effective_plugins(body_plugins, cfg: dict) -> list[str]:
     return _normalize_plugins(body_plugins)
 
 
-def _validate_plugins(plugins, repo_key: str = "") -> list[str]:
-    """全 Skill 架构已下线旧版插件体系，不再校验插件清单。"""
-    return []
-
 @router.get("/analyze-image")
 async def analyze_image(request: Request):
     """供 agent curl 调用：下载图片 → VLM 分析 → 返回文字描述。
@@ -571,7 +567,6 @@ def _build_chat_prompt_for(cfg: dict, user: dict, acc: dict | None, history: lis
         prompt = build_issue_chat_prompt(message, repo_key, history, conv,
                                          account=account, runtime_id=runtime_id,
                                          has_valid_session=has_valid_session,
-                                         plugins=plugins,
                                          user_id=str(user.get("id") or ""))
     else:
         prompt = build_general_chat_prompt(message, repo_key, history, skill_name, skill_id,
@@ -579,7 +574,6 @@ def _build_chat_prompt_for(cfg: dict, user: dict, acc: dict | None, history: lis
                                            backend_name=backend_name,
                                            user_info=_build_web_user_info(user, acc),
                                            has_valid_session=has_valid_session,
-                                           plugins=plugins,
                                            user_id=str(user.get("id") or ""))
     return prompt, runtime_session_id
 
@@ -799,7 +793,6 @@ async def send_message(body: ChatMessage, user: dict = Depends(require_no_sessio
     gitcode_token = _resolve_gitcode_token(user_token, repo_key)
     # Issue #5462：本条实际生效插件（缺省回退会话默认；校验仅告警）
     _plugins = _resolve_effective_plugins(body.plugins, cfg)
-    _validate_plugins(_plugins, repo_key)
     prompt, runtime_session_id = _build_chat_prompt_for(cfg, user, acc, history, repo_key, conv, body.message,
                                                         skill_name, skill_id, backend_name=backend_name,
                                                         plugins=_plugins)
@@ -979,7 +972,6 @@ async def send_message_stream(body: ChatMessage, user: dict = Depends(require_no
     gitcode_token = _resolve_gitcode_token(user_token, repo_key)
     # Issue #5462：本条实际生效插件（缺省回退会话默认；校验仅告警）
     _plugins = _resolve_effective_plugins(body.plugins, cfg)
-    _validate_plugins(_plugins, repo_key)
     prompt, runtime_session_id = _build_chat_prompt_for(cfg, user, acc, history, repo_key, conv, body.message,
                                                         skill_name, skill_id, backend_name=backend_name,
                                                         plugins=_plugins)
@@ -2200,7 +2192,6 @@ async def chat_submit(body: ChatMessage, user: dict = Depends(require_no_session
 
     # Issue #5462：本条实际生效插件 + 逐项存在性校验（缺省回退会话默认；缺失仅告警不阻塞）
     _plugins = _resolve_effective_plugins(body.plugins, cfg)
-    _plugin_warnings = _validate_plugins(_plugins, repo_key)
 
     # prompt 统一构建入口（Issue #2546）：task 会话走独立 prompt；一般会话走通用
     # prompt；返回引擎感知门生效后的 conv 会话 id，供 agent_fn/入队续用
@@ -2505,8 +2496,7 @@ async def chat_submit(body: ChatMessage, user: dict = Depends(require_no_session
         ChatTaskManager.submit(chat_task_id, conv_id, user["id"], user["username"], remote_agent_fn)
 
     return {"task_id": chat_task_id, "conversation_id": conv_id, "status": "running",
-            "message_id": message_id, "plugins": _plugins,
-            "plugin_warnings": _plugin_warnings}
+            "message_id": message_id}
 
 @router.get("/task/{task_id}/stream", operation_id="chat_task_stream", summary="Async task stream", description="SSE subscribe to task output: replays the buffer then appends live events; DB fallback for finished tasks.")
 async def chat_task_stream(task_id: str, user: dict = Depends(require_no_session_token)):
@@ -2664,9 +2654,7 @@ def _sync_send_async(body: ChatMessage, user: dict) -> dict:
     user_token = get_user_token_for_repo(repo_key, user["username"], user_id=user["id"])
     gitcode_token = _resolve_gitcode_token(user_token, repo_key)
 
-    # Issue #5462：本条实际生效插件（缺省回退会话默认；校验仅告警）
     _plugins = _resolve_effective_plugins(body.plugins, cfg)
-    _validate_plugins(_plugins, repo_key)
 
     # prompt 统一构建入口（Issue #2546）：task 会话走独立 prompt；一般会话走通用
     # prompt；返回引擎感知门生效后的 conv 会话 id，供入队 payload 续用
