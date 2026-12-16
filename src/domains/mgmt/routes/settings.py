@@ -2290,99 +2290,15 @@ def user_db_get_backend_agents_alias():
     from src.domains.mgmt.user import db as user_db
     return user_db.get_backend_agents()
 
-def _runtime_seed_desired_plugins(rt: dict) -> list[str]:
-    """Plugin subsystem retired (consolidated into Skills)."""
-    return []
-
-
-def _runtime_console_desired_plugins(rt: dict) -> list[str]:
-    """Plugin subsystem retired (consolidated into Skills)."""
-    return []
-
-
-def _runtime_desired_plugins(rt: dict) -> list[str]:
-    """Plugin subsystem retired (consolidated into Skills)."""
-    return []
-
-
-@router.get("/agent-runtimes/{rid}", operation_id="settings_agent_runtime_detail", summary="Get agent runtime detail", description="Returns a single agent runtime by id with full engine-modal fields (health/health_score/tags/local_skills/alias/worker_name/worker_ip/scope/owner/desired_plugins). Visibility check reuses the agent-runtimes list logic (credential scope + org isolation + repo filter); invisible or missing ids return 404. Issue #364: frontend fallback for engines visible in the Workers device view but not in the Engines list page.")
+@router.get("/agent-runtimes/{rid}", operation_id="settings_agent_runtime_detail", summary="Get agent runtime detail", description="Returns a single agent runtime by id with full engine-modal fields (health/health_score/tags/local_skills/alias/worker_name/worker_ip/scope/owner). Visibility check reuses the agent-runtimes list logic (credential scope + org isolation + repo filter); invisible or missing ids return 404.")
 def get_agent_runtime_detail(rid: int, user: dict = Depends(require_org_member_or_platform_admin), repo: str = ""):
-    """单引擎详情（Issue #364）：按 agent_runtimes.id 精确返回。
-
-    复用 get_agent_runtimes 的全量可见性过滤与字段派生（page_size=0 全量口径），
-    保证详情与 Engines 列表可见性 100% 一致（credential scope + org 隔离 +
-    repo 过滤 + 已删除用户/已吊销凭据过滤），未命中/不可见统一 404。
-    Issue #3169：详情额外下发 desired_plugins（插件面板协商口径）。
-    """
+    """单引擎详情（按 agent_runtimes.id 精确返回）。"""
     result = get_agent_runtimes(user=user, page=1, page_size=0, scope="", repo=repo)
     for rt in result.get("runtimes", []):
         if rt.get("id") == rid:
-            rt["desired_plugins_seed"] = _runtime_seed_desired_plugins(rt)
-            rt["desired_plugins_console"] = _runtime_console_desired_plugins(rt)
-            rt["desired_plugins"] = _runtime_desired_plugins(rt)
             return rt
     raise HTTPException(status_code=404, detail={"code": 404, "message": "引擎不存在或不可见"})
 
-
-# Issue #5490：期望插件名白名单（小写字母/数字/连字符，可选 @owner/ 命名空间）。
-# 与 registry 的插件名规则同族；只校验形态，不要求在架（缺件插件正是需要落队安装的对象）。
-_DESIRED_PLUGIN_NAME_RE = re.compile(
-    r"^(@[a-z0-9][a-z0-9-]*/)?[a-z0-9][a-z0-9-]*$")
-#: 期望插件清单长度上限（B2 数值证据门 · PR #2871 Critical-1）：
-#: `<undecided: 需控制台实测最大清单长度 / #5490 规格补充定值>`——
-#: contracts/plugin.schema.json 的 maxItems（adapters=16 / commands=128）均为
-#: **单包 manifest 字段**，不含「每引擎期望插件数」语义，不得挪用；Issue #5490
-#: 规格正文未定值。默认 100 系工程临时上限（仅防清单无限增长），已登记
-#: PR #2871 待决策清单；定值前可用 DESIRED_PLUGIN_MAX 收紧/放宽
-#: （env_int 受控解析：非法/越界回退默认并告警，不阻塞路由导入）。
-_DESIRED_PLUGIN_MAX = env_int(
-    "DESIRED_PLUGIN_MAX", 100,
-    why="每引擎期望插件清单长度上限（B2 待定值：临时工程上限，见 PR #2871 待决策清单）")
-
-
-class AgentRuntimeDesiredPluginsBody(BaseModel):
-    plugins: list[str] = []
-
-
-def _normalize_desired_plugin_names(names) -> list[str]:
-    """整体覆盖前的名称白名单校验（规范化去重 + 形态校验 + 数量上限）。"""
-    norm = list(dict.fromkeys(
-        str(n).strip().lower() for n in (names or []) if str(n).strip()))
-    bad = [n for n in norm if not _DESIRED_PLUGIN_NAME_RE.match(n)]
-    if bad:
-        raise HTTPException(status_code=400, detail={
-            "code": 400, "message": f"插件名不合法: {', '.join(bad)}"})
-    if len(norm) > _DESIRED_PLUGIN_MAX:
-        raise HTTPException(status_code=400, detail={
-            "code": 400, "message": f"期望插件数量超过上限 {_DESIRED_PLUGIN_MAX}"})
-    return norm
-
-
-@router.put("/agent-runtimes/{rid}/desired-plugins",
-            operation_id="settings_agent_runtime_desired_plugins_put",
-            summary="Overwrite agent runtime desired plugins",
-            description=("Issue #5490: console-editable desired plugin declaration. Overwrites "
-                         "agent_runtimes.desired_plugins (full snapshot, not incremental); names "
-                         "are normalized + whitelisted. Visibility reuses the runtime detail "
-                         "filter (invisible/missing ids return 404). Only the declaration is "
-                         "written — installed/disabled facts stay in grape_t_plugin_registry."))
-def put_agent_runtime_desired_plugins(rid: int, body: AgentRuntimeDesiredPluginsBody,
-                                     user: dict = Depends(require_org_member_or_platform_admin),
-                                     repo: str = ""):
-    """写入引擎期望插件（整体覆盖，幂等；Issue #5490）。"""
-    names = _normalize_desired_plugin_names(body.plugins)
-    result = get_agent_runtimes(user=user, page=1, page_size=0, scope="", repo=repo)
-    if not any(rt.get("id") == rid for rt in result.get("runtimes", [])):
-        raise HTTPException(status_code=404, detail={"code": 404, "message": "引擎不存在或不可见"})
-    try:
-        _rt.set_desired_plugins(int(rid), names)
-    except Exception as _we:
-        log.warning(f"desired-plugins write failed runtime={rid}: {_we}")
-        raise HTTPException(status_code=500, detail={
-            "code": 500, "message": "期望插件写入失败，请稍后重试"}) from _we
-    _audit_engine_tag_change("desired_plugins_set", int(rid), "", user,
-                             plugins=list(names))
-    return {"runtime_id": rid, "desired_plugins": names}
 
 @router.post("/agent-runtimes/{rid}/health-reset", operation_id="settings_agent_runtime_health_reset", summary="Reset runtime health score", description="Resets a single runtime engine's health score (Issue #394). Writes agent_runtimes.health_reset_at as the pardon point so the health-score window restarts from the reset moment; previously accumulated failures are pardoned. Only repo-scope (repo members) and personal-scope (owner) worker engines are resettable; global engines return 403. Invisible or missing ids return 404.")
 def reset_agent_runtime_health(rid: int, user: dict = Depends(require_org_member), repo: str = ""):
