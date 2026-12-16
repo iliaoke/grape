@@ -1552,7 +1552,7 @@ def _redispatch_log_failure(seq: int, detail) -> None:
         cand = str(detail.get("candidate_base_url") or "")
         up = detail.get("upstream_status") or 0
         try:
-            from src.kernel.prompt_builder import format_base_url_candidates
+            from src.kernel.service_diagnostics import format_base_url_candidates
             cands = format_base_url_candidates("/api/a2a")
         except Exception:
             cands = ""
