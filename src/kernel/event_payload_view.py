@@ -17,6 +17,9 @@ def payload_view(payload) -> dict:
         view["files"] = payload["files"]
     if payload.get("guard_impact"):
         view["guard_impact"] = payload["guard_impact"]
+    for _fk in ("flow_run_id", "flow_step_id", "flow_step_label", "scene_id", "trigger_event"):
+        if payload.get(_fk):
+            view[_fk] = payload[_fk]
     return view
 
 
