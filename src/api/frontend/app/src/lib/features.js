@@ -10,7 +10,3 @@ export function isFeatureEnabled(name, fallback = true) {
   const value = featureFlags()[name]
   return typeof value === 'boolean' ? value : fallback
 }
-
-export function pluginsEnabled() {
-  return isFeatureEnabled('plugins', true)
-}

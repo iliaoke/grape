@@ -6,7 +6,6 @@
       <div class="seg-bar sk__seg">
         <a @click="G.app.nav('scene-market')">🏪 {{ tt('scenes_tab') }}</a>
         <a class="ac">⚙ {{ tt('skills_tab') }}</a>
-        <a v-if="showPlugins" @click="G.app.nav('plugins')">🧩 {{ tt('plugins_tab') }}</a>
       </div>
       <div class="sk__intro">
         <div class="sk__intro-line">
@@ -1047,11 +1046,8 @@ import AGButton from '@/components/ui/AGButton.vue'
 import AGModal from '@/components/ui/AGModal.vue'
 import AGDrawer from '@/components/ui/AGDrawer.vue'
 import AGSelect from '@/components/ui/AGSelect.vue'
-import { pluginsEnabled } from '@/lib/features'
 
 const G = globalThis
-// Issue #3395：插件市场前端入口开关（服务端注入 window.__FEATURES__，默认开）
-const showPlugins = pluginsEnabled()
 
 // app.js 契约：renderSkillDetail(d) 入口注入完整数据对象（含 huawei-cloud 分包）
 const props = defineProps({ initialDetail: { type: Object, default: null } })
