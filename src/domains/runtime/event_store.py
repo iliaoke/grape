@@ -220,6 +220,35 @@ def payload_size_guard(payload_bytes: int, event_type: str, repo_key: str,
     return True
 
 
+_EVENTS_FLOW_RUN_COL_READY: bool | None = None
+
+
+def ensure_events_flow_run_index(c) -> bool:
+    """按需确保 events.flow_run_id 列与 (repo_key, flow_run_id, seq) 复合索引就绪。"""
+    global _EVENTS_FLOW_RUN_COL_READY
+    if _EVENTS_FLOW_RUN_COL_READY is True:
+        return True
+    try:
+        try:
+            c.execute("SELECT flow_run_id FROM events LIMIT 1")
+            has_col = True
+        except Exception:
+            has_col = False
+        if not has_col:
+            c.execute("ALTER TABLE events ADD COLUMN flow_run_id TEXT DEFAULT ''")
+        try:
+            c.execute(
+                "CREATE INDEX IF NOT EXISTS idx_events_repo_flow_run "
+                "ON events (repo_key, flow_run_id, seq)"
+            )
+        except Exception:
+            pass
+        _EVENTS_FLOW_RUN_COL_READY = True
+        return True
+    except Exception:
+        return False
+
+
 def _insert_event_row(c, repo_key: str, event_type: str, title: str, issue_id: str,
                       agent_type: str, source: str, actor: str, summary: str,
                       payload: dict, status: str, result: str, scene_id: str,
@@ -227,28 +256,42 @@ def _insert_event_row(c, repo_key: str, event_type: str, title: str, issue_id: s
                       completed_at: str) -> int:
     """在调用方已持 db_lock/事务内 INSERT 一条事件，返回 seq（失败返回 0）。
 
-    不 commit：由调用方统一提交，便于排队幂等「查重 + 插入」在同一事务内原子完成
-    （Issue #1667 审查修复②）。
+    不 commit：由调用方统一提交，便于排队幂等「查重 + 插入」在同一事务内原子完成。
     """
     from src.domains.mgmt.public import get_org_id_by_repo_key
     _org_id = get_org_id_by_repo_key(repo_key)
     _payload_json = json.dumps(payload or {})
-    # Issue #4339：超 MEDIUMTEXT 上限直接拒绝（返回 0 = 既有写入失败语义），绝不截断落库。
     if not payload_size_guard(len(_payload_json.encode("utf-8")),
                               event_type, repo_key, issue_id):
         return 0
+    _flow_run_id = str((payload or {}).get("flow_run_id") or "").strip() if isinstance(payload, dict) else ""
+    _has_fr_col = ensure_events_flow_run_index(c)
     if idempotency_key:
-        c.execute(
-            "INSERT INTO events (repo_key, issue_id, event_type, source, agent_type, title, actor, summary, payload, status, result, scene_id, entity_type, org_id, idempotency_key, completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (repo_key, issue_id, event_type, source, agent_type, title, actor, summary,
-             _payload_json, status, result, scene_id, entity_type, _org_id,
-             idempotency_key, completed_at))
+        if _has_fr_col:
+            c.execute(
+                "INSERT INTO events (repo_key, issue_id, event_type, source, agent_type, title, actor, summary, payload, status, result, scene_id, entity_type, org_id, idempotency_key, completed_at, flow_run_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (repo_key, issue_id, event_type, source, agent_type, title, actor, summary,
+                 _payload_json, status, result, scene_id, entity_type, _org_id,
+                 idempotency_key, completed_at, _flow_run_id))
+        else:
+            c.execute(
+                "INSERT INTO events (repo_key, issue_id, event_type, source, agent_type, title, actor, summary, payload, status, result, scene_id, entity_type, org_id, idempotency_key, completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (repo_key, issue_id, event_type, source, agent_type, title, actor, summary,
+                 _payload_json, status, result, scene_id, entity_type, _org_id,
+                 idempotency_key, completed_at))
     else:
-        c.execute(
-            "INSERT INTO events (repo_key, issue_id, event_type, source, agent_type, title, actor, summary, payload, status, result, scene_id, entity_type, org_id, completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (repo_key, issue_id, event_type, source, agent_type, title, actor, summary,
-             _payload_json, status, result, scene_id, entity_type, _org_id,
-             completed_at))
+        if _has_fr_col:
+            c.execute(
+                "INSERT INTO events (repo_key, issue_id, event_type, source, agent_type, title, actor, summary, payload, status, result, scene_id, entity_type, org_id, completed_at, flow_run_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (repo_key, issue_id, event_type, source, agent_type, title, actor, summary,
+                 _payload_json, status, result, scene_id, entity_type, _org_id,
+                 completed_at, _flow_run_id))
+        else:
+            c.execute(
+                "INSERT INTO events (repo_key, issue_id, event_type, source, agent_type, title, actor, summary, payload, status, result, scene_id, entity_type, org_id, completed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (repo_key, issue_id, event_type, source, agent_type, title, actor, summary,
+                 _payload_json, status, result, scene_id, entity_type, _org_id,
+                 completed_at))
     _seq = c.lastrowid
     # 验证行确实写入（防止 WAL 并发写入冲突时 lastrowid 返回旧值）
     c.execute("SELECT seq FROM events WHERE seq=?", (_seq,))
