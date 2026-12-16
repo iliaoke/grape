@@ -26,35 +26,6 @@ class _StubCounter:
         pass
 
 
-class TestQaVerdictGuardMetrics:
-    def test_counter_registered_or_none(self):
-        from src.domains.runtime.engine import qa_verdict_dispatch_guard as g
-        assert g._qa_verdict_guard_total is not None, "主控环境应有 prometheus_client"
-
-    def test_bump_accumulates_labels(self, monkeypatch):
-        from src.domains.runtime.engine import qa_verdict_dispatch_guard as g
-        stub = _StubCounter()
-        monkeypatch.setattr(g, "_qa_verdict_guard_total", stub)
-        g._metrics_guard_inc("block", "qa_verdict_head_aligned")
-        g._metrics_guard_inc("allow", "")
-        assert stub.calls == [
-            {"action": "block", "reason": "qa_verdict_head_aligned"},
-            {"action": "allow", "reason": "noop"}]
-
-    def test_noop_when_none(self, monkeypatch):
-        from src.domains.runtime.engine import qa_verdict_dispatch_guard as g
-        monkeypatch.setattr(g, "_qa_verdict_guard_total", None)
-        g._metrics_guard_inc("allow", "x")  # 不得抛
-
-    def test_evaluate_bumps_metric(self, monkeypatch):
-        from src.domains.runtime.engine import qa_verdict_dispatch_guard as g
-        stub = _StubCounter()
-        monkeypatch.setattr(g, "_qa_verdict_guard_total", stub)
-        monkeypatch.setattr(g, "latest_qa_verdict", lambda *a, **k: {})
-        out = g.evaluate_coding_dispatch("gitcode:o/r", 1)
-        assert out["action"] == "allow"  # 判定不受埋点影响
-        assert stub.calls and stub.calls[0]["action"] == "allow"
-
 
 class TestA2aShaAuthorityMetrics:
     def test_counter_registered_or_none(self):

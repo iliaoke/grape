@@ -78,21 +78,3 @@ def test_head_sha_and_comment_id_are_not_cross_rewritten(monkeypatch):
     assert STALE_SHA in stored["context"], "正文基准 sha 不被改写"
     assert COMMENT_ID in stored["context"], "评论 id 不被改写"
     assert HEAD_SHA not in stored["context"], "交付 sha 不覆盖正文"
-
-
-def test_verdict_guard_head_reads_delivery_sha_not_stale_context(monkeypatch):
-    """context 原样保留后，下游门禁必须读权威 delivery_sha 而非正文旧 head。"""
-    import src.domains.runtime.engine.repogit as repogit
-    from src.api.a2a_dispatch import apply_a2a_sha_authority
-    from src.domains.runtime.engine.qa_verdict_dispatch_guard import _event_head_sha
-
-    monkeypatch.setattr(repogit, "resolve_pr_head_from_api",
-                        lambda *a, **k: {"sha": HEAD_SHA, "ref": "feat/issue-22", "reason": ""})
-    ctx = f"上一轮被审 head sha: {STALE_SHA} 已定位，评论 id={COMMENT_ID}。"
-    seq = _seed_event(ctx)
-    evt = {"type": "a2a_event", "payload": {"pr_number": "22", "context": ctx}}
-    apply_a2a_sha_authority(REPO_KEY, seq, "qa", evt, evt["payload"])
-
-    stored = _event_payload(seq)
-    assert stored["delivery_sha"] == HEAD_SHA
-    assert _event_head_sha(stored) == HEAD_SHA

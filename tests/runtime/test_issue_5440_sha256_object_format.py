@@ -246,13 +246,6 @@ def test_node_artifacts_recognizes_sha256_commit():
     assert extract_commit_refs(["commit: " + SHA1_HEX]) == [SHA1_HEX]
 
 
-def test_qa_guard_extracts_sha256_head():
-    from src.domains.runtime.engine import qa_verdict_dispatch_guard as qg
-
-    assert qg._extract_sha_from_text("被审 head: " + SHA256_HEX) == SHA256_HEX
-    assert qg._extract_sha_from_text("commit: " + SHA1_HEX) == SHA1_HEX
-
-
 def test_runs_shapes_sha256_as_commit():
     from src.domains.runtime.routes import runs
 

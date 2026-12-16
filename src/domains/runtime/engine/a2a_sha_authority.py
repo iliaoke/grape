@@ -198,14 +198,9 @@ def build_sha_authority_payload(context: str, pr_number, repo_key: str,
         if resolver is None:
             from src.domains.runtime.engine.repogit import resolve_pr_head_from_api
             # B2（平台第2轮复审）：与门禁侧同一解析器同一重试口径
-            # （qa_verdict_dispatch_guard._LIVE_HEAD_ATTEMPTS，#4842 有界重试）
             # ——避免「门禁3次放行而交付sha侧2次即降级」的分叉归因。
             # <undecided: 需要 PR head 解析抖动失败率实测定值>。
-            try:
-                from src.domains.runtime.engine.qa_verdict_dispatch_guard import (
-                    _LIVE_HEAD_ATTEMPTS as _ATTEMPTS)
-            except Exception:  # noqa: BLE001 - 取不到常量时回落同值
-                _ATTEMPTS = 3
+            _ATTEMPTS = 3
             resolved_info = resolve_pr_head_from_api(
                 repo_key, pr, attempts=_ATTEMPTS, with_base=capture_base) or {}
         else:

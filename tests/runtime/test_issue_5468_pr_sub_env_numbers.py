@@ -379,29 +379,6 @@ class TestPrEntityPayloadResolvesAsPrEvenForA2A:
         assert _extract_pr_number({}, payload, "a2a_event") == ("777", "payload")
 
 
-class TestEnsurePrReviewMetaNoteHook:
-    def test_note_hook_uses_noteable_iid_and_overrides_polluted_pr_number(self):
-        from src.domains.runtime.engine.qa_verdict_dispatch_guard import (
-            ensure_pr_review_meta)
-
-        payload = {
-            "pr_number": "88001",  # 被评论 id 污染的旧值
-            "object_attributes": {"iid": 88001, "noteable_type": "MergeRequest",
-                                  "noteable_iid": 777,
-                                  "last_commit": {"id": "a" * 40}},
-        }
-        out = ensure_pr_review_meta(payload)
-        assert str(out["pr_number"]) == "777"
-        assert out["_review_head_sha"] == "a" * 40
-
-    def test_non_note_event_still_keeps_existing_pr_number(self):
-        from src.domains.runtime.engine.qa_verdict_dispatch_guard import (
-            ensure_pr_review_meta)
-
-        out = ensure_pr_review_meta({"pr_number": "999", "pull_request": {"number": 257}})
-        assert str(out["pr_number"]) == "999"
-
-
 class TestRedispatchLoadEventShape:
     """Issue #5468 复审：_dispatch_pr_subscription_redispatch 消费 _load_event 形态
     （只有 event_type=a2a_event、payload 为 JSON 字符串、无 type 键）也必须拿到

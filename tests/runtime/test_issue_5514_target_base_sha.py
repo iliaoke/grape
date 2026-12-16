@@ -182,13 +182,12 @@ def test_merge_readiness_aligned_snapshot_stays_ready():
 def test_sha_equality_single_implementation():
     """QA Standards 1：sha 等值全仓统一委托 kernel.sha_snapshot.same_commit。"""
     from src.kernel.sha_snapshot import same_commit
-    from src.domains.runtime.engine import a2a_sha_authority, qa_verdict_dispatch_guard
+    from src.domains.runtime.engine import a2a_sha_authority
     from src.api import merge_readiness
 
     assert a2a_sha_authority._same_commit("abcdef1", "abcdef1" + "0" * 33) is True
-    assert qa_verdict_dispatch_guard._sha_aligned("abcdef1", "abcdef1" + "0" * 33) is True
     assert merge_readiness.evaluate_conflict("abcdef1", "abcdef1" + "0" * 33)["mismatch"] is False
-    # 短于 MIN_SHA_LEN 一律不可判定，四处同阈值
+    # 短于 MIN_SHA_LEN 一律不可判定，同阈值
     assert same_commit("abc", "abc") is False
 
 
