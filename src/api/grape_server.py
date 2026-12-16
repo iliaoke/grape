@@ -554,10 +554,6 @@ from src.domains.mgmt.routes import (
     patrol, org_context_store, org_knowledge, org_audit, org_analysis,
     categories as categories_routes, engines, install, version_gate,
 )
-from src.domains.mgmt.routes.plugins import router as plugins_router  # Issue #1084: 插件市场货架
-from src.domains.mgmt.routes.plugins_agent import router as plugins_agent_router  # Issue #1090: Agent 协商
-from src.domains.mgmt.routes.plugin_exec import router as plugin_exec_router  # 插件执行
-from src.domains.mgmt.routes.plugin_market import router as plugin_market_router  # Issue #1079: L0 门禁
 
 app.include_router(grape_auth.router)
 
@@ -572,14 +568,6 @@ app.include_router(settings.router)
 app.include_router(skills.router)
 
 app.include_router(scenes.router)
-
-app.include_router(plugins_router)  # Issue #1084: 插件市场——四进程拆分时遗漏，补挂
-
-app.include_router(plugins_agent_router)  # Issue #1090: Agent 侧协商
-
-app.include_router(plugin_exec_router)  # 插件命令执行
-
-app.include_router(plugin_market_router)  # Issue #1079: 上传 L0 门禁
 
 app.include_router(categories_routes.router)
 
@@ -640,7 +628,7 @@ app.include_router(git_repo_router)
 app.include_router(git_proxy_router)
 
 # 运行域用户面路由（设计 §5.5 跨进程分配）
-from src.domains.runtime.routes import events, chat, issues, pipeline, task_logs, runtime
+from src.domains.runtime.routes import events, chat, issues, pipeline, task_logs, runtime, approvals, a2a_protocol
 # 运行视图端点（A 进程用户面视图）：runtime_view 与 runtime.py 同一实现源，
 # 只重新注册视图 GET/PUT 端点，与 runtime.router 的全量挂载互斥（避免 405 歧义）。
 from src.domains.runtime.routes.runtime_view import view_router as runtime_view_router
@@ -648,6 +636,9 @@ from src.domains.runtime.routes.runtime_view import view_router as runtime_view_
 app.include_router(events.router)        # 事件查看/操作（GET 查看 + 用户面操作）
 
 app.include_router(issues.router)        # Issue 生命周期/需求中心（GET/PUT + 用户面操作）
+
+app.include_router(approvals.router)     # 手动批准（人工审核/待批准列表）
+app.include_router(a2a_protocol.router)  # 标准 A2A（Agent-to-Agent, JSON-RPC 2.0 + Agent Card）跨仓协议
 
 app.include_router(chat.router)          # 聊天对话、SSE 流式发送
 
