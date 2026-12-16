@@ -384,12 +384,6 @@ def _start_obs_sample_task():
                 if _nc:
                     log.info(f"Observability logs cleaned: {_nc} rows")
                     _obs_loops.beat("obs_log_cleanup")
-                    # 插件调用审计留存（#1091 C3）：同挂点小时限流清理（14 天）
-                    from src.domains.insight.observability import plugin_audit as _plugin_audit_mod
-                    _npc = await asyncio.to_thread(_plugin_audit_mod.maybe_cleanup)
-                    if _npc:
-                        log.info(f"Plugin call logs cleaned: {_npc} rows")
-                        _obs_loops.beat("plugin_audit_cleanup")
                 # Issue #3750：webhook 验签拒绝事实留存（14 天，模块内小时级限流）
                 from src.domains.insight.observability import webhook_rejects as _obs_rejects
                 _nrc = await asyncio.to_thread(_obs_rejects.maybe_cleanup)
@@ -612,13 +606,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         log.warning(f"Skill sync scheduler start failed: {e}")
 
-    # 官方插件同步（#1084 B1）：复用 skill_sync 同步模式（json 权威 → DB → OBS）
-    try:
-        from src.domains.runtime.storage.plugin_sync import start_plugin_sync_scheduler
-        start_plugin_sync_scheduler()
-    except Exception as e:
-        log.warning(f"Plugin sync scheduler start failed: {e}")
-
     # 反馈→Issue reconcile：Agent 自动反馈定时转官方技能仓库/所属仓库 Issue（weekly-08）
     try:
         from src.api.feedback_issue_converter import start_feedback_reconcile_scheduler
@@ -696,13 +683,6 @@ async def lifespan(app: FastAPI):
         _outbox_mod.stop_outbox_consumer(app)
     except Exception as _oe:
         log.warning(f"IM outbox consumer stop failed: {_oe}")
-    # 官方插件同步：优雅关闭定时任务（#1084）
-    try:
-        from src.domains.runtime.storage.plugin_sync import stop_plugin_sync_scheduler
-        await stop_plugin_sync_scheduler()
-    except Exception:
-        pass
-
     await server_tasks.stop_insight_tasks(app, _insight_h)
     await server_tasks.stop_worker_tasks(app, _worker_h)
     await server_tasks.stop_event_tasks(app, _event_h)
@@ -757,19 +737,8 @@ app.include_router(events.router)
 
 app.include_router(chat.router)
 
-from src.domains.mgmt.routes.plugin_exec import router as plugin_exec_router
 app.include_router(settings.router)
 app.include_router(engines.router)  # [P0b B3/B6] /api/engines/meta 只读元数据（descriptor 派生）
-
-app.include_router(plugin_exec_router)
-
-# 插件市场三张路由（arch 移植，总纲 #1078）：B1 货架 /api/plugins、C2 Agent 协商、A1 L0 发布门禁
-from src.domains.mgmt.routes.plugins import router as plugins_router
-from src.domains.mgmt.routes.plugins_agent import router as plugins_agent_router
-from src.domains.mgmt.routes.plugin_market import router as plugin_market_router
-app.include_router(plugins_router)
-app.include_router(plugins_agent_router)  # Issue #1090 C2/D1-a：Agent 侧协商端点
-app.include_router(plugin_market_router)  # Issue #1079：上传/上架前 L0 强校验门禁
 
 # Issue #4081 结构性约束（必须保持）：`plugins_agent_router` 末位注册了一条命名空间兜底
 # `/api/plugins/agent/{rest:path}`（未登记路径/方法 → 501 NOT_IMPLEMENTED）。它只保证在
@@ -800,6 +769,11 @@ app.include_router(tasks.router)
 app.include_router(commit_binding_routes.router)
 
 app.include_router(issues.router)
+
+from src.domains.runtime.routes import approvals as approvals_routes
+app.include_router(approvals_routes.router)
+from src.domains.runtime.routes import a2a_protocol as a2a_protocol_routes
+app.include_router(a2a_protocol_routes.router)
 
 app.include_router(runtime.router)
 

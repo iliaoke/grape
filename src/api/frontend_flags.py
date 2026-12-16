@@ -27,9 +27,8 @@ _OFF_VALUES = {"0", "false", "no", "off", "disable", "disabled"}
 
 
 def plugins_enabled() -> bool:
-    """插件市场前端入口是否开启（默认开启）。"""
-    raw = os.environ.get("GRAPE_FEATURE_PLUGINS", "1")
-    return str(raw).strip().lower() not in _OFF_VALUES
+    """全 Skill 架构已下线旧版插件市场视图，始终返回 False。"""
+    return False
 
 
 def feature_flags() -> dict:

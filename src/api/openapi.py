@@ -300,10 +300,6 @@ def _side_process_openapi_paths(router, prefixes) -> tuple[dict, dict]:
 # plugin / plugins / sandbox 三组（基线由 legacy 全量渲染生成）——契约 owner 合并时
 # 必须一并补齐，否则合并结果永远缺这三组、门禁恒红。
 _LEGACY_ONLY_ROUTERS = (
-    ("src.domains.mgmt.routes.plugin_exec", "/api/plugins"),
-    ("src.domains.mgmt.routes.plugins", "/api/plugins"),
-    ("src.domains.mgmt.routes.plugins_agent", "/api/plugins"),
-    ("src.domains.mgmt.routes.plugin_market", "/api/plugin-market"),
     ("src.domains.mgmt.routes.sandbox_admin", "/admin/sandbox"),
 )
 
