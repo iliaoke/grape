@@ -200,9 +200,7 @@ _install_sandbox_status_metrics(registry)
 _install_issue_card_metrics(registry)
 # 交接校验（handoff guard）：自报完成的判定结果 + 巡检告警投递结果——
 # 两段能力都是「静默兜底」，不接指标就只能翻日志才知道是否真的在生效。
-from src.kernel.handoff_metrics import install as _install_handoff_metrics
 
-_install_handoff_metrics(registry)
 # Issue #6445：provider 空响应观测指标（grape_provider_empty_response_total{engine,outcome}）。
 # 此前只有进程内计数器 + ERROR 日志，/metrics 上看不到该失败类别；收集器定义在 kernel，
 # 这里注册进本模块 registry，/metrics 才能带出。
@@ -556,33 +554,6 @@ RUNTIME_CREDENTIAL_REJECTED_TOTAL = Counter(
     "grape_runtime_credential_reject_by_reason",
     "Runtime API requests rejected because the provided rta_ credential was invalid or inactive.",
     ["reason"],
-    registry=registry,
-)
-
-# Issue #4081：插件代理缺插件上报结果（agent negotiation 闭环）。
-# 语义：result=submitted（入统一确认单/队列成功，闭环可用）| degraded（市场契约/
-# 确认队列不可用 → comment 通道降级，需要人看一眼）。此前该结果只有 logger.debug，
-# 值守只能翻 nginx/应用日志。标签只有 result 一维（repo_key 高基数，不引入）。
-PLUGIN_MISSING_REPORT_METRIC = "grape_plugin_missing_report_total"
-
-PLUGIN_MISSING_REPORT = Counter(
-    PLUGIN_MISSING_REPORT_METRIC,
-    "Agent report-missing submissions by result (submitted|degraded).",
-    ["result"],
-    registry=registry,
-)
-
-# Issue #4081：插件代理命名空间下「本构建未实现」的请求计数。
-# 语义：/api/plugins/agent/* 未登记的路径/方法命中路由级兜底 → 501 NOT_IMPLEMENTED
-# 并在此自增（method 一维即可；具体路径只落日志，避免探测流量打高基数）。
-# 用途：deploy/alerts.yml 的 GrapePluginAgentEndpointMissing 据此告警，
-# 取代「每台 runtime 静默 404/405、只能翻 nginx 日志」的现状。
-PLUGIN_AGENT_UNIMPLEMENTED_METRIC = "grape_plugin_agent_unimplemented_total"
-
-PLUGIN_AGENT_UNIMPLEMENTED = Counter(
-    PLUGIN_AGENT_UNIMPLEMENTED_METRIC,
-    "Requests to plugin-agent paths this build does not implement (answered 501).",
-    ["method"],
     registry=registry,
 )
 
