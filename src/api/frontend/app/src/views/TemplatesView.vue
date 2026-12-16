@@ -465,18 +465,6 @@ function fmtStars(n) {
   return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : n
 }
 
-// ── pipeline stages / tag highlights / local previews (data copied verbatim from legacy) ──
-const PIPELINE_STAGES = {
-  default: ['require', 'issue_ops', 'coding', 'pr_review', 'deploy'],
-  'hello-demo': ['require', 'issue_classify', 'coding', 'pr_review', 'deploy'],
-  'cloud-native': ['require', 'issue_ops', 'coding', 'pr_review', 'deploy'],
-  iac: ['iac_require', 'iac_issue', 'iac_coding', 'iac_review', 'iac_deploy'],
-  'agent-dev': ['require', 'issue_ops', 'coding', 'pr_review', 'deploy'],
-  'skill-dev': ['require', 'skill_issue', 'skill_create', 'skill_test', 'skill_publish'],
-  'api-skill-dev': ['require', 'skill_issue', 'api_skill_create', 'api_skill_test', 'skill_publish'],
-  'blog-publish': ['blog_require', 'issue_ops', 'blog_generate', 'blog_publish'],
-  harmony: ['require', 'issue_ops', 'coding', 'pr_review', 'deploy'],
-}
 function pipelineStages(x) {
   const fgNodes = (x && x.flow_graph && Array.isArray(x.flow_graph.nodes))
     ? x.flow_graph.nodes.filter((n) => n && n.kind === 'agent_step' && n.enabled !== false)
@@ -484,8 +472,7 @@ function pipelineStages(x) {
   if (fgNodes.length) {
     return fgNodes.map((n) => n.label || n.name || n.id || 'Agent')
   }
-  const keys = PIPELINE_STAGES[(x && x.scene_id) || 'default'] || PIPELINE_STAGES.default
-  return keys.map((k) => G.I18N.t('templates.stage.' + k))
+  return ['项目主 Agent']
 }
 
 const TAG_HIGHLIGHTS = {

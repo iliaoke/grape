@@ -383,7 +383,7 @@
                 </button>
                 <span v-if="!f.preset" class="dbv-cfscope">
                   <label
-                    v-for="sc in ['all', 'vod', 'issue', 'coding', 'qa', 'sre']"
+                    v-for="sc in ['all', 'coding']"
                     :key="sc"
                     class="dbv-scope-lbl"
                   >
@@ -3232,11 +3232,9 @@ function renderDash(data) {
   })
   const unifiedEngines = Object.assign({}, rawEngines)
   if (mergedList.length) {
-    ;['vod', 'issue', 'coding', 'qa', 'sre'].forEach((k) => {
-      if (!Array.isArray(unifiedEngines[k]) || !unifiedEngines[k].length) {
-        unifiedEngines[k] = mergedList.slice()
-      }
-    })
+    if (!Array.isArray(unifiedEngines.coding) || !unifiedEngines.coding.length) {
+      unifiedEngines.coding = mergedList.slice()
+    }
   }
   agentEngines.value = unifiedEngines
   scenes.value = data._scenes || []
