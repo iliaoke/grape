@@ -42,8 +42,27 @@ class AgentRuntime:
             part = event.get("part", {})
             if isinstance(part, dict):
                 tool = part.get("tool", "")
-                inp = part.get("state", {}).get("input", {})
-                return {"type": "tool_use", "tool": tool, "input": inp}
+                state = part.get("state") or {}
+                if not isinstance(state, dict):
+                    state = {}
+                inp = state.get("input", {})
+                res: dict = {"type": "tool_use", "tool": tool, "input": inp}
+                call_id = part.get("callID") or part.get("call_id") or ""
+                if call_id:
+                    res["tool_call_id"] = str(call_id)
+                status = str(state.get("status") or "")
+                if status:
+                    res["status"] = status
+                out = state.get("output")
+                err = state.get("error")
+                if out is not None and out != "":
+                    res["output"] = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False, default=str)
+                if err is not None and err != "":
+                    res["error"] = err if isinstance(err, str) else json.dumps(err, ensure_ascii=False, default=str)
+                meta = state.get("metadata")
+                if isinstance(meta, dict) and meta.get("exit") is not None:
+                    res["exit_code"] = meta.get("exit")
+                return res
         elif et == "step_finish":
             tokens = event.get("part", {}).get("tokens", {})
             return {"type": "step_finish", "tokens": tokens.get("total", 0)}

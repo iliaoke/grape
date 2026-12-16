@@ -132,7 +132,8 @@ def get_task_runtime_info(task_id: str, user: dict = Depends(require_no_session_
     from src.domains.runtime.engine.payload_guard import redact as _payload_redact
     _prompt_len = len(prompt or "")
     _prompt = _payload_redact(prompt or "")
-    _PROMPT_CAP = 8000
+    # 完整 Prompt 单一真源：取消 8000 字硬截断（仅保留 100KB 安全上限）
+    _PROMPT_CAP = 100000
     return {
         "agent_name": agent_name or "",
         "agent_version": ver,
@@ -187,8 +188,11 @@ async def stream_task_messages(task_id: str, request: Request,
     超时则查 task_messages（共享 DB）补发 since=last_seq 之后的增量——
     解决双主 fanout 不互通导致远端 worker 事件面板不刷新（#379）。
     """
-    _require_task_access(task_id, user)
+    _task_init = _require_task_access(task_id, user)
     from src.domains.runtime.engine.task_log_stream import subscribe, unsubscribe, sse_frame
+    from src.domains.runtime.engine.service import get_task as _get_task_status
+
+    _TERMINAL_STATUSES = {"completed", "failed", "cancelled", "stopped"}
 
     async def gen():
         last_seq = since
@@ -200,6 +204,9 @@ async def stream_task_messages(task_id: str, request: Request,
                 last_seq = initial[-1].get("seq", last_seq)
         except Exception as e:
             log.warning(f"task-log stream: catch-up failed: {e}")
+        # 任务已处于终态：发完存量消息后立即收流，不再永久挂起连接占用浏览器并发槽位
+        if str((_task_init or {}).get("status") or "").lower() in _TERMINAL_STATUSES:
+            return
         q = await subscribe(task_id)
         idle = 0.0
         try:
@@ -225,6 +232,16 @@ async def stream_task_messages(task_id: str, request: Request,
                             idle = 0.0
                         else:
                             idle += _TAIL_POLL_S
+                            # 无新消息时检查任务是否已终态；若是，补刷一次尾部消息后干净关闭 SSE
+                            try:
+                                _cur_t = _get_task_status(task_id)
+                                if str((_cur_t or {}).get("status") or "").lower() in _TERMINAL_STATUSES:
+                                    final_tail = list_task_messages(task_id, since=last_seq)
+                                    for m in final_tail:
+                                        yield sse_frame(m)
+                                    break
+                            except Exception:
+                                pass
                     except Exception as e:
                         log.warning(f"task-log stream: tail query failed: {e}")
                         idle += _TAIL_POLL_S

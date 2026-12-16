@@ -102,6 +102,22 @@ def _to_payload(m: dict) -> dict | None:
             payload.update({"tool": tool, "content": "", "input": inp, "output": "",
                             "tool_call_id": tool_call_id, "created_at": _now})
             return payload
+        if t == "tool_result":
+            raw_out = d.get("output")
+            if raw_out is None:
+                raw_out = d.get("text") if d.get("text") is not None else (d.get("content") or "")
+            out_str = raw_out if isinstance(raw_out, str) else json.dumps(raw_out, ensure_ascii=False, default=str)
+            if len(out_str) > 8192:
+                out_str = out_str[: 8192 - 13] + "\n…[truncated]"
+            is_err = bool(d.get("is_error") or d.get("isError") or (d.get("exit_code") is not None and str(d.get("exit_code")) != "0"))
+            meta_inp: dict = {}
+            if is_err:
+                meta_inp["is_error"] = True
+            if d.get("exit_code") is not None:
+                meta_inp["exit_code"] = d.get("exit_code")
+            payload.update({"tool": tool, "content": "", "input": meta_inp, "output": out_str,
+                            "is_error": is_err, "tool_call_id": tool_call_id, "created_at": _now})
+            return payload
         content = str(d.get("text") or d.get("content") or "")
         payload.update({"tool": tool, "content": content, "input": {}, "output": "",
                         "tool_call_id": tool_call_id, "created_at": _now})
@@ -109,6 +125,13 @@ def _to_payload(m: dict) -> dict | None:
         _ss = d.get("skill_source")
         if isinstance(_ss, dict):
             payload["skill_source"] = _ss
+        return payload
+    if t == "tool_result":
+        out_str = str(d or "")
+        if len(out_str) > 8192:
+            out_str = out_str[: 8192 - 13] + "\n…[truncated]"
+        payload.update({"tool": "", "content": "", "input": {}, "output": out_str,
+                        "tool_call_id": "", "created_at": _now})
         return payload
     payload.update({"tool": "", "content": str(d or ""), "input": {}, "output": "", "created_at": _now})
     return payload
