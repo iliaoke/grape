@@ -549,26 +549,6 @@ const FLOW_TRIGGER_ICONS = {
   a2a_message: '🔗',
   manual: '▶',
 }
-const FLOW_ACTION_ICONS = {
-  vcs_comment: '💬',
-  vcs_label: '🏷️',
-  vcs_merge_pr: '✅',
-  vcs_create_issue: '📝',
-  http_post: '📡',
-  vcs_create_branch: '🌿',
-  vcs_create_pr: '🔀',
-  vcs_fetch_comments: '📥',
-  vcs_fetch_attachments: '📎',
-  register_deploy_url: '🌐',
-}
-const FLOW_CAP_ICONS = {
-  workspace: '📂',
-  fetch_comments: '📥',
-  fetch_attachments: '📎',
-  create_branch: '🌿',
-  create_pr: '🔀',
-  register_deploy_url: '🌐',
-}
 
 function loadRepoFlowScenes() {
   const repo = stripRepoPrefix((pipeData.value && pipeData.value.repo) || (props.data && props.data.repo) || '')
@@ -613,7 +593,6 @@ function runStatusText(st) {
 }
 function stepKindLabel(kind) {
   if (kind === 'trigger') return '触发器'
-  if (kind === 'action') return '动作节点'
   return 'Agent 步骤'
 }
 function fmtTime(ts) {
@@ -740,18 +719,11 @@ const flowPreview = computed(function () {
       icon = FLOW_TRIGGER_ICONS[n.event_type] || '⚡'
       barColor = 'linear-gradient(90deg, #f59e0b, #ef4444)'
       sub = n.event_type || 'trigger'
-    } else if (kind === 'action') {
-      icon = FLOW_ACTION_ICONS[n.action_type] || '📡'
-      barColor =
-        n.action_type === 'http_post'
-          ? 'linear-gradient(90deg, #8b5cf6, #0ea5e9)'
-          : 'linear-gradient(90deg, #10b981, #14b8a6)'
-      sub = n.action_type === 'http_post' ? (n.config && n.config.url) || 'HTTP POST' : n.action_type || 'action'
     } else {
       icon = '🤖'
       barColor = 'linear-gradient(90deg, #2563eb, #3b82f6)'
       const caps = Array.isArray(n.capabilities) ? n.capabilities : []
-      const capStr = caps.map((c) => FLOW_CAP_ICONS[c] || '').join('')
+      const capStr = caps.includes('workspace') ? '📂' : ''
       sub = (n.skill_display_name || n.skill || (n.custom_prompt ? n.custom_prompt.slice(0, 18) : '主 Agent')) + (capStr ? ' ' + capStr : '')
     }
 

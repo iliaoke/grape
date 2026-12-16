@@ -997,12 +997,6 @@ watch(
 )
 const FLOW_CAP_LABELS = {
   workspace: '📂 代码仓库',
-  fetch_comments: '📥 读评论',
-  fetch_attachments: '📎 读附件',
-  create_branch: '🌿 建分支',
-  create_pr: '🔀 提 PR',
-  register_deploy_url: '🌐 登记部署',
-  manual_approval: '✋ 手动批准',
 }
 function flowCapLabel(id) {
   return FLOW_CAP_LABELS[id] || id

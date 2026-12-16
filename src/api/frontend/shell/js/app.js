@@ -166,7 +166,7 @@ window._cfRevealSecretField = function(input, btn) {
 
 const app = (() => {
   const $ = id => document.getElementById(id);
-  const VIEWS = ['dash','pipe','vod','issue','coding','qa','sre','chat','im-channel','settings','skills','knowledge','runtimes','event','repos','skill','tasks','observability','scene-market','scene-detail','my-feedback','my-feedback-detail','account','sandbox'];
+  const VIEWS = ['dash','pipe','coding','chat','im-channel','settings','skills','knowledge','runtimes','event','repos','skill','tasks','observability','scene-market','scene-detail','my-feedback','my-feedback-detail','account','sandbox'];
 
   // ── 非仓库视图清单（单一事实源）──
   // 历史上 app.js 内有 4 份内容不一致的拷贝（restore 198 / check 1125 / nav 1458 /
@@ -842,7 +842,7 @@ const AUTO_DEFAULT_REPO_VIEWS = ['autopilot', 'scene-market', 'scene-detail', 's
     } catch (_) {}
     _updateRepoOrgBadge();
     // 刷新后 currentRepo 的 isOrgRepo 可能缺失，等 /repos/managed 返回后补一次顶栏文案。
-    var _repoViews = ['dash', 'pipe', 'vod', 'issue', 'coding', 'qa', 'sre', 'chat', 'knowledge', 'skills'];
+    var _repoViews = ['dash', 'pipe', 'coding', 'chat', 'knowledge', 'skills'];
     if (_isOrgRepo(current) && _repoViews.indexOf(window._currentView || '') >= 0) {
       var _rt = $('repoTitle');
       if (_rt) _rt.innerHTML = _orgProjectLink(current.orgId);
@@ -3503,8 +3503,9 @@ function loadEngineMeta() {
   }
 
   function nav(view, param, opts) {
-    // 旧版插件市场已下线，#plugins 深链自动收口到技能市场。
+    // 旧版插件市场与 5 阶段独立 Agent 视图已下线，旧深链自动收口到新入口。
     if (view === 'plugins') view = 'skills';
+    if (view === 'vod' || view === 'issue' || view === 'qa' || view === 'sre') view = 'coding';
     // 组织流水线独立页面已下线：旧深链（#org-pipeline/<id>）回落到组织工作台详情。
     if (view === 'org-pipeline') view = 'organizations';
     // Issue #5415: pipeline entry from event detail carries the event's repo/stage.
@@ -3535,7 +3536,7 @@ function loadEngineMeta() {
       repo = null;
     }
     // 需求17: 未绑定平台守卫——依赖仓库的视图需检查 bindings
-    var _repoDependentViews = ['dash', 'pipe', 'vod', 'issue', 'coding', 'qa', 'sre', 'chat', 'im-channel', 'skills', 'skill', 'knowledge', 'scene-market', 'scene-detail', 'scene-detail-local'];
+    var _repoDependentViews = ['dash', 'pipe', 'coding', 'chat', 'im-channel', 'skills', 'skill', 'knowledge', 'scene-market', 'scene-detail', 'scene-detail-local'];
     var _nonRepoViews = NO_REPO_VIEWS;
     // Issue #5483：切到 0 仓库组织时 switchOrg 携带 orgEmpty 标记——早退到组织空态，
     // 跳过 ensureCurrentRepo 的自动补仓（否则会拿其它组织的仓库复活上一个上下文）。
