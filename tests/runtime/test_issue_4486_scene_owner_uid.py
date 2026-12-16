@@ -92,29 +92,6 @@ def test_set_issue_scene_accepts_uuid_without_int_coercion(monkeypatch):
     assert "scene_user_id" not in captured  # None must preserve the stored value
 
 
-def test_pr_merged_sre_retry_keeps_uuid_scene_uid(monkeypatch):
-    """int() on a UUID used to raise and drop the whole retry chain."""
-    from src.domains.runtime import pr_merged_sre_retry as r
-
-    uuid_uid = "9f1c2a44-1234-4c56-8d90-abcdef012345"
-    params = r._normalize_params(REPO, 1, "sre", "hermes", "skill", 2, "/tmp/s",
-                                 {"type": "pull_request_merged"}, "#101", 0,
-                                 "scene-a", uuid_uid)
-    assert params["scene_uid"] == uuid_uid
-
-
-def test_pr_merged_sre_retry_backfills_unresolved_uid(monkeypatch):
-    from src.domains.runtime import pr_merged_sre_retry as r
-
-    monkeypatch.setattr(sou, "resolve_scene_owner_uid",
-                        lambda repo, scene, candidates=(), preferred_uid=None: "9",
-                        raising=True)
-    params = r._normalize_params(REPO, 1, "sre", "hermes", "skill", 2, "/tmp/s",
-                                 {"type": "pull_request_merged"}, "#101", 0,
-                                 "scene-a", 0)
-    assert params["scene_uid"] == "9"
-
-
 def test_dispatch_falls_back_to_scene_owner_for_legacy_zero(monkeypatch):
     """Issues already stored with scene_user_id=0 still get a real owner."""
     from src.domains.runtime.engine import engine_select as es

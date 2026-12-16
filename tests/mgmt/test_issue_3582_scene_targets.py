@@ -306,10 +306,8 @@ def test_t11_every_detail_valid_target_is_post_accepted(monkeypatch):
         {"id": "qa"}, {"id": "sre"},
     ])
     client, app = _client_and_managed_repo(monkeypatch)
-    # 真实派发会触发引擎选择/入队，与本验收无关：stub 掉派发与终态 guard，
+    # 真实派发会触发引擎选择/入队，与本验收无关：stub 掉派发，
     # 只验证「场景校验 + 400 白名单」不再拒绝清单内目标。
-    import src.api.a2a_terminal_guard as _tg
-    monkeypatch.setattr(_tg, "guard_terminal_dispatch", lambda *a, **k: None)
     monkeypatch.setattr("src.domains.runtime.routes.webhook.run_a2a_dispatch",
                         lambda *a, **k: {"status": "ok", "seq": 0})
     try:
@@ -427,8 +425,6 @@ def test_t13_org_scene_tag_roles_resolve_and_route_accepts(monkeypatch):
 
     # 路由级（QA 要求）：POST /api/a2a 对组织场景 tag 角色全部接受
     client, app = _client_and_managed_repo(monkeypatch)
-    import src.api.a2a_terminal_guard as _tg
-    monkeypatch.setattr(_tg, "guard_terminal_dispatch", lambda *a, **k: None)
     monkeypatch.setattr("src.domains.runtime.routes.webhook.run_a2a_dispatch",
                         lambda *a, **k: {"status": "ok", "seq": 0})
     try:

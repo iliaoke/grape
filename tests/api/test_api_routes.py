@@ -2066,18 +2066,6 @@ class TestEventPipeline:
             db.execute("DELETE FROM events WHERE repo_key=?", (repo,))
             db.commit()
 
-    def test_routing_db(self):
-        from src.api.routing import get_domain_agent, get_agent_skill_map
-        from src.kernel.session_manager import db, db_lock
-        with db_lock:
-            db.execute("INSERT OR REPLACE INTO agent_type (agent_type, display_name, description, icon, order_num, subscribe_events) VALUES (?,?,?,?,?,?)",
-                       ("issue", "Issue Agent", "Test", "●", 2, '["issue_opened"]'))
-            db.commit()
-        skill = get_domain_agent("issue_opened")
-        assert skill == "issue" or skill != ""
-        sm = get_agent_skill_map()
-        assert len(sm) > 0
-
     def test_session_independent(self):
         from src.api.session_store import get_or_create_agent_session, delete_agent_session
         repo = "gitcode:test/sess"

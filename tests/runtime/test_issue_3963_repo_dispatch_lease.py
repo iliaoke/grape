@@ -516,39 +516,6 @@ def test_autopilot_direct_busy_writes_skipped_error_code(monkeypatch):
     _drop_task(TID_BASE + 4)
 
 
-def test_sre_redispatch_direct_busy_fails_with_fingerprint(monkeypatch):
-    """调用点2（SRE 重试）：直连派发撞锁 -> 收口文案保留 busy 指纹（failed 态可被下一轮 claim 复试）。"""
-    import src.domains.runtime.pr_merged_sre_retry as R
-    seq = 900_000_396
-    with db_lock:
-        c = db.cursor()
-        c.execute("DELETE FROM events WHERE seq=?", (seq,))
-        c.execute(
-            "INSERT INTO events (seq, repo_key, event_type, issue_id, agent_type, status, "
-            "created_at) VALUES (?,?,?,?,?,?,?)",
-            (seq, RK, "issue", "#3963", "issue", "failed", CLOCK_START.isoformat()))
-        db.commit()
-
-    def _raise_busy(p, engine_id, pool):
-        raise service.RepoDispatchBusyError(RK, waited_seconds=35.0)
-
-    monkeypatch.setattr(R, "_dispatch_picked", _raise_busy)
-    p = {"seq": seq, "repo_key": RK, "agent_type": "issue", "backend": "codex",
-         "skill_name": "issue", "skill_path": "", "skill_id": 0, "evt": {},
-         "issue_id": "#3963", "runtime_id": 1, "scene_id": 1, "scene_uid": 0}
-    assert R._redispatch(p, 1, "") is False
-    with db_lock:
-        row = db.cursor().execute(
-            "SELECT status, result FROM events WHERE seq=?", (seq,)).fetchone()
-    try:
-        assert row and row[0] == "failed", f"busy 收口必须回到 failed 供下一轮 claim：{row}"
-        assert "task enqueue busy for repo" in (row[1] or ""), row
-    finally:
-        with db_lock:
-            db.cursor().execute("DELETE FROM events WHERE seq=?", (seq,))
-            db.commit()
-
-
 def test_busy_fingerprint_is_shared_constant():
     """复审 Optional 落地：busy 文案指纹两侧同源（scheduler 判定串 = service 异常文案子串）。"""
     assert S._BUSY_LOG_FINGERPRINT == service.REPO_DISPATCH_BUSY_LOG_FINGERPRINT

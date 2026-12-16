@@ -288,8 +288,8 @@ def test_redact_summary_masks_tokens():
     assert "tk_abc123secret" not in out
     assert "Bearer" not in out or "[REDACTED]" in out
 
-# ===== R4 复审：_create_direct_task 是活代码（scheduler / pr_merged_sre_retry /
-# a2a_dispatch 三处调用），补 INSERT / 装配失败 + a2a direct 分支回归 =====
+# ===== R4 复审：_create_direct_task 是活代码（scheduler /
+# a2a_dispatch 调用），补 INSERT / 装配失败 + a2a direct 分支回归 =====
 
 
 def test_create_direct_task_insert_failure_fails_event(monkeypatch):

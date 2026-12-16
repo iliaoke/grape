@@ -294,34 +294,3 @@ class TestEventTypes:
         result = normalize_changes({"assignee": {"id": 1}})
         assert "assignees" in result
 
-
-class TestRouting:
-    """routing.py 事件路由测试。"""
-
-    def test_issue_opened_routes_to_vod(self):
-        from src.api.routing import get_domain_agent
-        assert get_domain_agent(ISSUE_OPENED) == "vod"
-
-    def test_issue_closed_not_routable(self):
-        from src.api.routing import get_domain_agent
-        assert get_domain_agent(ISSUE_CLOSED) == ""
-
-    def test_issue_reopened_not_routable(self):
-        from src.api.routing import get_domain_agent
-        assert get_domain_agent(ISSUE_REOPENED) == ""
-
-    def test_issue_assigned_not_routable(self):
-        from src.api.routing import get_domain_agent
-        assert get_domain_agent(ISSUE_ASSIGNED) == ""
-
-    def test_pr_closed_not_routable(self):
-        from src.api.routing import get_domain_agent
-        assert get_domain_agent(PR_CLOSED) == ""
-
-    def test_issue_updated_routes_to_issue(self):
-        from src.api.routing import get_domain_agent
-        assert get_domain_agent(ISSUE_UPDATED) == "issue"
-
-    def test_issue_comment_routes_to_issue(self):
-        from src.api.routing import get_domain_agent
-        assert get_domain_agent(ISSUE_COMMENT) == "issue"

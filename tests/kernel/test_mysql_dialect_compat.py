@@ -188,7 +188,7 @@ def test_f3_u1_generic_concat_translation():
     """F3-U1：`a || b` 通用翻译为 CONCAT(a, b)（双方言安全：SQLite 原生 || 不动，
     MySQL 翻译层覆盖占位符/字面量/列/一级函数调用等简单操作数）。"""
     from src.kernel.mysql_compat import translate_sql
-    # P0 现场一：pr_merged_sre_retry.py 结果追加
+    # 现场一：结果追加
     out = translate_sql("UPDATE events SET result=COALESCE(result,'') || ? WHERE seq=?")
     assert out == "UPDATE events SET result=CONCAT(COALESCE(result,''), %s) WHERE seq=%s", out
     # 链式拼接：a || b || c → 嵌套 CONCAT

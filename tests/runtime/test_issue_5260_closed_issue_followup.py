@@ -6,8 +6,7 @@
   放行派发并产生 A2A 事件；无显式语义时行为不变（拒绝）。
 - 口径 B：structured rejection 不再是裸 ``issue_closed`` 字符串，而是带
   hint / example / detail.alternatives（reopen / 后续语义 / force / PR 级交办）。
-- 联动：a2a_terminal_guard 对 ``_closed_followup`` 标记豁免；issues_center
-  ``resume_issue_for_closed_followup`` 绕过交付终态短路把 Issue 拉回 processing。
+- 联动：issues_center ``resume_issue_for_closed_followup`` 绕过交付终态短路把 Issue 拉回 processing。
 """
 import uuid
 
@@ -131,22 +130,6 @@ class TestClosedIssueFollowupDispatch(A2AGuardTestBase):
         assert detail.get("pr_level_handoff_hint"), detail
         assert self._events_for("coding") == [], "closed Issue 未声明后续语义不得建任务"
         assert any(r[0] == "issue_closed" for r in self._skips_for())
-
-
-class TestTerminalGuardFollowupExemption:
-    """a2a_terminal_guard：显式后续语义标记豁免终态二次短路。"""
-
-    def test_followup_marker_exempts_terminal_guard(self, monkeypatch):
-        import src.api.a2a_terminal_guard as tg
-        monkeypatch.setattr(tg, "resolve_terminal_state", lambda *a, **k: {
-            "terminal": True, "triggers": ["needs-human"], "carrier_pr": 7})
-        marker = {"_closed_followup": "context:复审"}
-        assert tg.guard_terminal_dispatch(
-            "gitcode:owner/repo", "5", "coding", marker) == {}
-        # 无标记时仍按原语义短路
-        blocked = tg.guard_terminal_dispatch(
-            "gitcode:owner/repo", "5", "coding", {})
-        assert blocked.get("terminal") is True
 
 
 class TestClosedFollowupReflowExemption:

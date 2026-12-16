@@ -245,8 +245,6 @@ def test_t6_409_unchanged_and_same_source_as_detail(monkeypatch):
         {"id": "qa", "tag": "qa", "enabled": False},
     ])
     client, app = _jwt_client(monkeypatch)
-    import src.api.a2a_terminal_guard as _tg
-    monkeypatch.setattr(_tg, "guard_terminal_dispatch", lambda *a, **k: None)
     try:
         detail = client.get("/api/scenes/scene-4502?repo=org/issue4502&issue_number=6")
         assert detail.status_code == 200, detail.text
