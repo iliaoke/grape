@@ -8068,3 +8068,109 @@ def bot_token_status():
     """repo_bot_status 模块只读代理（runtime 域唯一合法入口，QA A10/F2）。"""
     from src.domains.mgmt import repo_bot_status as _impl
     return _impl
+
+
+def resolve_repo_owner_uids(repo_candidates: list[str]) -> set[str]:
+    """查询仓库归属用户 ID 集合（managed_repos.host_user_id + user_repos owner/admin）。"""
+    cands = [str(c).strip().lower() for c in (repo_candidates or []) if str(c or "").strip()]
+    owners: set[str] = set()
+    if not cands:
+        return owners
+    from src.domains.mgmt.user import db as user_db
+    ph = ",".join("?" * len(cands))
+    with user_db.db_lock:
+        cur = user_db._mg_db.cursor()
+        try:
+            try:
+                for r in cur.execute(
+                    f"SELECT host_user_id FROM managed_repos WHERE LOWER(repo_key) IN ({ph})",
+                    tuple(cands),
+                ).fetchall() or []:
+                    u = str(r[0] or "").strip()
+                    if u and u not in ("0", "None", "null"):
+                        owners.add(u)
+            except Exception:
+                pass
+            try:
+                for r in cur.execute(
+                    f"SELECT DISTINCT user_id FROM user_repos "
+                    f"WHERE LOWER(repo_key) IN ({ph}) "
+                    f"AND (is_admin = 1 OR LOWER(COALESCE(role, '')) IN ('owner', 'admin'))",
+                    tuple(cands),
+                ).fetchall() or []:
+                    u = str(r[0] or "").strip()
+                    if u and u not in ("0", "None", "null"):
+                        owners.add(u)
+            except Exception:
+                pass
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
+    return owners
+
+
+def same_managed_repo_owner_name(src_candidates: list[str], tgt_candidates: list[str]) -> bool:
+    """校验两仓在 managed_repos 中是否具有相同的 repo_owner（纯 Bot 托管兜底）。"""
+    s_cands = [str(c).strip().lower() for c in (src_candidates or []) if str(c or "").strip()]
+    t_cands = [str(c).strip().lower() for c in (tgt_candidates or []) if str(c or "").strip()]
+    if not s_cands or not t_cands:
+        return False
+    from src.domains.mgmt.user import db as user_db
+    with user_db.db_lock:
+        cur = user_db._mg_db.cursor()
+        try:
+            s_rows = cur.execute(
+                f"SELECT LOWER(TRIM(repo_owner)) FROM managed_repos WHERE LOWER(repo_key) IN ({','.join('?' * len(s_cands))})",
+                tuple(s_cands),
+            ).fetchall()
+            t_rows = cur.execute(
+                f"SELECT LOWER(TRIM(repo_owner)) FROM managed_repos WHERE LOWER(repo_key) IN ({','.join('?' * len(t_cands))})",
+                tuple(t_cands),
+            ).fetchall()
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
+    s_owners = {str(r[0] or "").strip() for r in (s_rows or []) if r and str(r[0] or "").strip()}
+    t_owners = {str(r[0] or "").strip() for r in (t_rows or []) if r and str(r[0] or "").strip()}
+    return bool(s_owners and t_owners and (s_owners & t_owners))
+
+
+def get_user_owned_repo_keys(user_id: str) -> list[str]:
+    """返回指定用户作为 owner/admin 归属的全部 repo_key 列表（供跨域 SQL 过滤分页）。"""
+    uid = str(user_id or "").strip()
+    if not uid or uid in ("0", "None", "null"):
+        return []
+    from src.domains.mgmt.user import db as user_db
+    keys: set[str] = set()
+    with user_db.db_lock:
+        cur = user_db._mg_db.cursor()
+        try:
+            try:
+                for r in cur.execute(
+                    "SELECT repo_key FROM managed_repos WHERE host_user_id=?",
+                    (uid,),
+                ).fetchall() or []:
+                    if r and r[0]:
+                        keys.add(str(r[0]).strip())
+            except Exception:
+                pass
+            try:
+                for r in cur.execute(
+                    "SELECT repo_key FROM user_repos WHERE user_id=? "
+                    "AND (is_admin = 1 OR LOWER(COALESCE(role, '')) IN ('owner', 'admin'))",
+                    (uid,),
+                ).fetchall() or []:
+                    if r and r[0]:
+                        keys.add(str(r[0]).strip())
+            except Exception:
+                pass
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
+    return sorted(keys)

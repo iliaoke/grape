@@ -22,14 +22,15 @@
 from __future__ import annotations
 
 import json
-import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from src.api.deps import get_current_user_or_api_key
+from src.domains.runtime.routes.pipeline import _rt_db
 from src.kernel.config import log
 
 router = APIRouter(tags=["a2a-protocol"])
@@ -39,6 +40,7 @@ DEFAULT_MAX_HOPS = 3
 HARD_MAX_HOPS = 5
 
 _TABLE_READY = False
+_A2A_DISPATCH_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="a2a-dispatch")
 
 
 def _now_iso() -> str:
@@ -46,8 +48,8 @@ def _now_iso() -> str:
 
 
 def _get_db():
-    from src.kernel.session_manager import db, db_lock
-    return db, db_lock
+    from src.kernel.session_manager import db_lock
+    return _rt_db, db_lock
 
 
 def _ensure_table(db, db_lock) -> None:
@@ -56,34 +58,47 @@ def _ensure_table(db, db_lock) -> None:
         return
     with db_lock:
         c = db.cursor()
-        c.execute(
-            """
-            CREATE TABLE IF NOT EXISTS a2a_protocol_tasks (
-                id TEXT PRIMARY KEY,
-                context_id TEXT NOT NULL DEFAULT '',
-                idempotency_key TEXT NOT NULL DEFAULT '',
-                source_repo TEXT NOT NULL DEFAULT '',
-                target_repo TEXT NOT NULL DEFAULT '',
-                topic TEXT NOT NULL DEFAULT '',
-                summary TEXT NOT NULL DEFAULT '',
-                message_json TEXT NOT NULL DEFAULT '{}',
-                payload_json TEXT NOT NULL DEFAULT '{}',
-                status TEXT NOT NULL DEFAULT 'submitted',
-                status_message TEXT NOT NULL DEFAULT '',
-                hop_count INTEGER NOT NULL DEFAULT 1,
-                max_hops INTEGER NOT NULL DEFAULT 3,
-                source_event_seq INTEGER NOT NULL DEFAULT 0,
-                source_flow_run_id TEXT NOT NULL DEFAULT '',
-                target_scene_id TEXT NOT NULL DEFAULT '',
-                target_flow_run_id TEXT NOT NULL DEFAULT '',
-                triggered_seqs_json TEXT NOT NULL DEFAULT '[]',
-                artifacts_json TEXT NOT NULL DEFAULT '[]',
-                created_at TEXT NOT NULL DEFAULT '',
-                updated_at TEXT NOT NULL DEFAULT ''
+        try:
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS a2a_protocol_tasks (
+                    id TEXT PRIMARY KEY,
+                    context_id TEXT NOT NULL DEFAULT '',
+                    idempotency_key TEXT NOT NULL DEFAULT '',
+                    source_repo TEXT NOT NULL DEFAULT '',
+                    target_repo TEXT NOT NULL DEFAULT '',
+                    topic TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL DEFAULT '',
+                    message_json TEXT NOT NULL DEFAULT '{}',
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'submitted',
+                    status_message TEXT NOT NULL DEFAULT '',
+                    hop_count INTEGER NOT NULL DEFAULT 1,
+                    max_hops INTEGER NOT NULL DEFAULT 3,
+                    source_event_seq INTEGER NOT NULL DEFAULT 0,
+                    source_flow_run_id TEXT NOT NULL DEFAULT '',
+                    target_scene_id TEXT NOT NULL DEFAULT '',
+                    target_flow_run_id TEXT NOT NULL DEFAULT '',
+                    triggered_seqs_json TEXT NOT NULL DEFAULT '[]',
+                    artifacts_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT ''
+                )
+                """
             )
-            """
-        )
-        db.commit()
+            try:
+                c.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_a2a_protocol_tasks_idem "
+                    "ON a2a_protocol_tasks(idempotency_key) WHERE idempotency_key != ''"
+                )
+            except Exception:
+                pass
+            db.commit()
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
     _TABLE_READY = True
 
 
@@ -173,36 +188,10 @@ def _resolve_repo_owner_uids(repo_key: str) -> set[str]:
     except Exception as exc:
         log.debug(f"A2A repo_owner_uid lookup failed repo={repo_key}: {exc}")
 
-    # 2) managed_repos.host_user_id & 3) user_repos (owner/admin)
+    # 2) managed_repos.host_user_id & 3) user_repos (owner/admin) via mgmt public contract
     try:
-        from src.domains.mgmt.user import db as user_db
-        ph = ",".join("?" * len(cands))
-        with user_db.db_lock:
-            cur = user_db._mg_db.cursor()
-            try:
-                rows = cur.execute(
-                    f"SELECT host_user_id FROM managed_repos WHERE LOWER(repo_key) IN ({ph})",
-                    tuple(cands),
-                ).fetchall()
-                for r in rows or []:
-                    u = _norm_uid(r[0] if r else "")
-                    if u:
-                        owners.add(u)
-            except Exception as exc:
-                log.debug(f"A2A managed_repos owner lookup failed repo={repo_key}: {exc}")
-            try:
-                rows = cur.execute(
-                    f"SELECT DISTINCT user_id FROM user_repos "
-                    f"WHERE LOWER(repo_key) IN ({ph}) "
-                    f"AND (is_admin = 1 OR LOWER(COALESCE(role, '')) IN ('owner', 'admin'))",
-                    tuple(cands),
-                ).fetchall()
-                for r in rows or []:
-                    u = _norm_uid(r[0] if r else "")
-                    if u:
-                        owners.add(u)
-            except Exception as exc:
-                log.debug(f"A2A user_repos owner lookup failed repo={repo_key}: {exc}")
+        from src.domains.mgmt import public as mgmt_public
+        owners.update(mgmt_public.resolve_repo_owner_uids(cands))
     except Exception as exc:
         log.warning(f"A2A owner resolution failed repo={repo_key}: {exc}")
 
@@ -216,20 +205,8 @@ def _same_managed_repo_owner_name(source_repo: str, target_repo: str) -> bool:
     if not src_cands or not tgt_cands:
         return False
     try:
-        from src.domains.mgmt.user import db as user_db
-        with user_db.db_lock:
-            cur = user_db._mg_db.cursor()
-            s_rows = cur.execute(
-                f"SELECT LOWER(TRIM(repo_owner)) FROM managed_repos WHERE LOWER(repo_key) IN ({','.join('?' * len(src_cands))})",
-                tuple(src_cands),
-            ).fetchall()
-            t_rows = cur.execute(
-                f"SELECT LOWER(TRIM(repo_owner)) FROM managed_repos WHERE LOWER(repo_key) IN ({','.join('?' * len(tgt_cands))})",
-                tuple(tgt_cands),
-            ).fetchall()
-        s_owners = {str(r[0] or "").strip() for r in (s_rows or []) if r and str(r[0] or "").strip()}
-        t_owners = {str(r[0] or "").strip() for r in (t_rows or []) if r and str(r[0] or "").strip()}
-        return bool(s_owners and t_owners and (s_owners & t_owners))
+        from src.domains.mgmt import public as mgmt_public
+        return mgmt_public.same_managed_repo_owner_name(src_cands, tgt_cands)
     except Exception as exc:
         log.debug(f"A2A managed_repos owner-name check failed: {exc}")
         return False
@@ -324,7 +301,7 @@ def _trigger_matches(node: dict, source_repo: str, topic: str) -> bool:
     if isinstance(allowed, list):
         clean_allowed = [str(x).strip() for x in allowed if str(x).strip()]
         if clean_allowed and "*" not in clean_allowed:
-            if not source_repo or source_repo not in clean_allowed:
+            if not source_repo or not any(_same_repo_key(source_repo, a) for a in clean_allowed):
                 return False
     topics = node.get("topics")
     if isinstance(topics, list):
@@ -468,11 +445,18 @@ def _row_to_a2a_task(row, *, sync_live: bool = False) -> dict:
                     artifacts = live_artifacts
                 db, db_lock = _get_db()
                 with db_lock:
-                    db.execute(
-                        "UPDATE a2a_protocol_tasks SET status=?, status_message=?, artifacts_json=?, updated_at=? WHERE id=?",
-                        (status, status_msg, json.dumps(artifacts, ensure_ascii=False), _now_iso(), task_id),
-                    )
-                    db.commit()
+                    c = db.cursor()
+                    try:
+                        c.execute(
+                            "UPDATE a2a_protocol_tasks SET status=?, status_message=?, artifacts_json=?, updated_at=? WHERE id=?",
+                            (status, status_msg, json.dumps(artifacts, ensure_ascii=False), _now_iso(), task_id),
+                        )
+                        db.commit()
+                    finally:
+                        try:
+                            c.close()
+                        except Exception:
+                            pass
         except Exception as exc:
             log.warning(f"A2A tasks/get live sync failed task_id={task_id}: {exc}")
 
@@ -660,9 +644,23 @@ def _dispatch_target_flow_async(
         except Exception as exc:
             log.warning(f"A2A background dispatcher error task_id={task_id}: {exc}")
 
+    if triggered_seqs:
+        try:
+            from src.domains.runtime.pipeline.flow_orchestrator import record_flow_run_meta
+            record_flow_run_meta(
+                flow_run_id,
+                repo_key=target_repo,
+                root_seq=int(triggered_seqs[0]),
+                scene_id=scene_id,
+                scene_name=scene_name or scene_id,
+                status="running",
+                flow_graph=flow_graph,
+            )
+        except Exception:
+            pass
+
     if dispatch_jobs:
-        t = threading.Thread(target=_bg_dispatch, name=f"a2a-dispatch-{task_id[:10]}", daemon=True)
-        t.start()
+        _A2A_DISPATCH_POOL.submit(_bg_dispatch)
 
     return flow_run_id, triggered_seqs
 
@@ -718,7 +716,7 @@ def _handle_message_send(req_id: Any, params: dict, *, user: dict, path_target_r
             f"A2A loop guard triggered: hop_count={hop_count} exceeds max_hops={max_hops}",
             {"code": "A2A_MAX_HOPS_EXCEEDED", "hop_count": hop_count, "max_hops": max_hops},
         )
-    if source_repo and source_repo == target_repo and hop_count >= 2:
+    if source_repo and _same_repo_key(source_repo, target_repo) and hop_count >= 2:
         return _jsonrpc_error(
             req_id,
             -32001,
@@ -737,22 +735,75 @@ def _handle_message_send(req_id: Any, params: dict, *, user: dict, path_target_r
         or ""
     ).strip()[:128]
 
-    # 幂等去重：同 idempotency_key 直接返回既有 Task
-    if idempotency_key:
-        with db_lock:
-            existing = db.execute(
-                f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks WHERE idempotency_key=? LIMIT 1",
-                (idempotency_key,),
-            ).fetchone()
-        if existing:
-            return _jsonrpc_ok(req_id, _row_to_a2a_task(existing, sync_live=True))
-
     task_id = str(params.get("id") or f"a2a_{uuid.uuid4().hex[:14]}").strip()
     try:
         source_event_seq = int(merged_meta.get("source_event_seq") or 0)
     except Exception:
         source_event_seq = 0
     source_flow_run_id = str(merged_meta.get("source_flow_run_id") or "").strip()
+
+    now = _now_iso()
+    # 原子占位防并发 TOCTOU：先持锁检查并 INSERT 占位行，再执行目标仓异步派发
+    with db_lock:
+        c = db.cursor()
+        try:
+            if idempotency_key:
+                existing = c.execute(
+                    f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks WHERE idempotency_key=? LIMIT 1",
+                    (idempotency_key,),
+                ).fetchone()
+                if existing:
+                    return _jsonrpc_ok(req_id, _row_to_a2a_task(existing, sync_live=True))
+            try:
+                c.execute(
+                    """
+                    INSERT INTO a2a_protocol_tasks (
+                        id, context_id, idempotency_key, source_repo, target_repo, topic, summary,
+                        message_json, payload_json, status, status_message, hop_count, max_hops,
+                        source_event_seq, source_flow_run_id, target_scene_id, target_flow_run_id,
+                        triggered_seqs_json, artifacts_json, created_at, updated_at
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        task_id,
+                        context_id,
+                        idempotency_key,
+                        source_repo,
+                        target_repo,
+                        topic,
+                        summary,
+                        json.dumps(message, ensure_ascii=False),
+                        json.dumps(structured_payload, ensure_ascii=False),
+                        "submitted",
+                        "正在匹配目标仓库 A2A 监听流程",
+                        hop_count,
+                        max_hops,
+                        source_event_seq,
+                        source_flow_run_id,
+                        "",
+                        "",
+                        "[]",
+                        "[]",
+                        now,
+                        now,
+                    ),
+                )
+                db.commit()
+            except Exception as ins_exc:
+                err_s = str(ins_exc).lower()
+                if idempotency_key and ("unique" in err_s or "duplicate" in err_s or "1062" in err_s):
+                    existing = c.execute(
+                        f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks WHERE idempotency_key=? LIMIT 1",
+                        (idempotency_key,),
+                    ).fetchone()
+                    if existing:
+                        return _jsonrpc_ok(req_id, _row_to_a2a_task(existing, sync_live=True))
+                raise
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
 
     # 查找目标仓库匹配的 a2a_message Flow 场景与触发器节点
     from src.domains.runtime.pipeline.flow_orchestrator import (
@@ -777,7 +828,6 @@ def _handle_message_send(req_id: Any, params: dict, *, user: dict, path_target_r
                     seen_steps.add(sid)
                     matched_targets.append(item)
 
-    now = _now_iso()
     if not matched_targets:
         status = "rejected"
         status_msg = f"目标仓库 {target_repo} 未配置匹配 topic={topic} / source={source_repo or '*'} 的跨仓 A2A 监听流程"
@@ -804,41 +854,28 @@ def _handle_message_send(req_id: Any, params: dict, *, user: dict, path_target_r
         status_msg = f"已触发目标仓库 {target_repo} 场景 {scene_id}（{len(triggered_seqs)} 个入口节点）"
 
     with db_lock:
-        db.execute(
-            """
-            INSERT INTO a2a_protocol_tasks (
-                id, context_id, idempotency_key, source_repo, target_repo, topic, summary,
-                message_json, payload_json, status, status_message, hop_count, max_hops,
-                source_event_seq, source_flow_run_id, target_scene_id, target_flow_run_id,
-                triggered_seqs_json, artifacts_json, created_at, updated_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                task_id,
-                context_id,
-                idempotency_key,
-                source_repo,
-                target_repo,
-                topic,
-                summary,
-                json.dumps(message, ensure_ascii=False),
-                json.dumps(structured_payload, ensure_ascii=False),
-                status,
-                status_msg,
-                hop_count,
-                max_hops,
-                source_event_seq,
-                source_flow_run_id,
-                scene_id or "",
-                flow_run_id,
-                json.dumps(triggered_seqs, ensure_ascii=False),
-                "[]",
-                now,
-                now,
-            ),
-        )
-        db.commit()
-        row = db.execute(f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks WHERE id=?", (task_id,)).fetchone()
+        c = db.cursor()
+        try:
+            c.execute(
+                "UPDATE a2a_protocol_tasks SET status=?, status_message=?, target_scene_id=?, "
+                "target_flow_run_id=?, triggered_seqs_json=?, updated_at=? WHERE id=?",
+                (
+                    status,
+                    status_msg,
+                    scene_id or "",
+                    flow_run_id,
+                    json.dumps(triggered_seqs, ensure_ascii=False),
+                    _now_iso(),
+                    task_id,
+                ),
+            )
+            db.commit()
+            row = c.execute(f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks WHERE id=?", (task_id,)).fetchone()
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
 
     return _jsonrpc_ok(req_id, _row_to_a2a_task(row, sync_live=False))
 
@@ -850,7 +887,14 @@ def _handle_tasks_get(req_id: Any, params: dict, *, user: dict) -> dict:
     db, db_lock = _get_db()
     _ensure_table(db, db_lock)
     with db_lock:
-        row = db.execute(f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks WHERE id=?", (task_id,)).fetchone()
+        c = db.cursor()
+        try:
+            row = c.execute(f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks WHERE id=?", (task_id,)).fetchone()
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
     if not row:
         return _jsonrpc_error(req_id, -32004, f"Task not found: {task_id}")
     src_repo = str(row[3] or "")
@@ -872,7 +916,14 @@ def _handle_tasks_cancel(req_id: Any, params: dict, *, user: dict) -> dict:
     db, db_lock = _get_db()
     _ensure_table(db, db_lock)
     with db_lock:
-        row = db.execute(f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks WHERE id=?", (task_id,)).fetchone()
+        c = db.cursor()
+        try:
+            row = c.execute(f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks WHERE id=?", (task_id,)).fetchone()
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
     if not row:
         return _jsonrpc_error(req_id, -32004, f"Task not found: {task_id}")
 
@@ -894,12 +945,19 @@ def _handle_tasks_cancel(req_id: Any, params: dict, *, user: dict) -> dict:
             log.warning(f"A2A tasks/cancel stop_flow_run failed task_id={task_id}: {exc}")
 
     with db_lock:
-        db.execute(
-            "UPDATE a2a_protocol_tasks SET status=?, status_message=?, updated_at=? WHERE id=?",
-            ("canceled", "已通过 A2A tasks/cancel 取消", _now_iso(), task_id),
-        )
-        db.commit()
-        row2 = db.execute(f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks WHERE id=?", (task_id,)).fetchone()
+        c = db.cursor()
+        try:
+            c.execute(
+                "UPDATE a2a_protocol_tasks SET status=?, status_message=?, updated_at=? WHERE id=?",
+                ("canceled", "已通过 A2A tasks/cancel 取消", _now_iso(), task_id),
+            )
+            db.commit()
+            row2 = c.execute(f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks WHERE id=?", (task_id,)).fetchone()
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
     return _jsonrpc_ok(req_id, _row_to_a2a_task(row2, sync_live=False))
 
 
@@ -1002,26 +1060,51 @@ def list_a2a_messages(
         )
     db, db_lock = _get_db()
     _ensure_table(db, db_lock)
-    where, args = [], []
+    where: list[str] = []
+    args: list[Any] = []
     if t_repo:
-        where.append("target_repo=?")
-        args.append(t_repo)
+        cands = sorted(_repo_candidates_cf(t_repo))
+        where.append(f"LOWER(target_repo) IN ({','.join('?' * len(cands))})")
+        args.extend(cands)
     if s_repo:
-        where.append("source_repo=?")
-        args.append(s_repo)
+        cands = sorted(_repo_candidates_cf(s_repo))
+        where.append(f"LOWER(source_repo) IN ({','.join('?' * len(cands))})")
+        args.extend(cands)
+    if not t_repo and not s_repo:
+        # 下推用户归属仓库集合到 SQL，避免全库取前 N 条导致跨租户空页与 N+1 鉴权查询
+        owned_cands: set[str] = set()
+        uid = _norm_uid(user.get("id"))
+        if uid:
+            try:
+                from src.domains.mgmt import public as mgmt_public
+                for rk in mgmt_public.get_user_owned_repo_keys(uid):
+                    owned_cands.update(_repo_candidates_cf(rk))
+            except Exception:
+                pass
+        elif str(user.get("auth_type") or "").strip().lower() == "session_token":
+            token_repo = str(user.get("repo_key") or "").strip()
+            if token_repo:
+                owned_cands.update(_repo_candidates_cf(token_repo))
+        if not owned_cands:
+            return {"ok": True, "tasks": []}
+        owned_list = sorted(owned_cands)
+        ph = ",".join("?" * len(owned_list))
+        where.append(f"LOWER(target_repo) IN ({ph}) AND (source_repo = '' OR LOWER(source_repo) IN ({ph}))")
+        args.extend(owned_list)
+        args.extend(owned_list)
     sql = f"SELECT {_SELECT_TASK_COLS} FROM a2a_protocol_tasks"
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY created_at DESC LIMIT ?"
-    args.append(max(limit * 3, 100))
+    args.append(limit)
     with db_lock:
-        rows = db.execute(sql, tuple(args)).fetchall()
-    visible = []
-    for r in rows:
-        r_src = str(r[3] or "")
-        r_tgt = str(r[4] or "")
-        if _user_owns_repo(user, r_tgt) and (not r_src or _user_owns_repo(user, r_src)):
-            visible.append(_row_to_a2a_task(r, sync_live=False))
-            if len(visible) >= limit:
-                break
+        c = db.cursor()
+        try:
+            rows = c.execute(sql, tuple(args)).fetchall()
+        finally:
+            try:
+                c.close()
+            except Exception:
+                pass
+    visible = [_row_to_a2a_task(r, sync_live=False) for r in (rows or [])]
     return {"ok": True, "tasks": visible}
