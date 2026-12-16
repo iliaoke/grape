@@ -540,13 +540,7 @@ def _engine_facts_uncached(c, eid, pool_tag: str = "", repo_key: str = "", task_
         _facts["cred"] and _facts["probe"] not in ("ok", "pending", ""))
     _facts["physical"] = _facts["health_ok"] and _facts["probe_ok"]
     if _facts["physical"]:
-        try:
-            c.execute(
-                "SELECT 1 FROM engine_capabilities WHERE runtime_id=? AND enabled=1 "
-                "AND (tag=? OR tag='all') LIMIT 1", (_facts["id"], pool_tag))
-            _facts["tag_ok"] = bool(c.fetchone())
-        except Exception:
-            return None
+        _facts["tag_ok"] = True
         _facts["scope_ok"] = _engine_scope_ok(
             c, _facts["id"], repo_key=repo_key, task_user_id=task_user_id)
     else:
@@ -2173,10 +2167,6 @@ def _check_pool_selector_reachable(selector: dict, tag: str, repo_key: str = "",
                 pass
             if not _selector_match(selector, load_engine_tags(c, rid)):
                 continue
-            c.execute("SELECT 1 FROM engine_capabilities WHERE runtime_id=? AND enabled=1 "
-                      "AND (tag=? OR tag='all') LIMIT 1", (rid, tag))
-            if not c.fetchone():
-                continue
             if not _engine_scope_ok(c, rid, repo_key=repo_key, task_user_id=task_user_id):
                 continue
             return True
@@ -3424,6 +3414,74 @@ def enqueue_task(*, agent_session_id, runtime_id, prompt, cwd="",
                 skill_files = {skill: {"__obs_key__": _okey}}
         except Exception as e:
             log.warning(f"enqueue: skill pack failed for {skill}: {e}")
+    # 全 Skill 化：如果当前 Flow 步骤挂载了多个内置能力技能（payload.flow_skills），一并打包进 skill_files 随任务下发
+    if event_seq:
+        try:
+            with db_lock:
+                _fs_row = db.execute("SELECT payload FROM events WHERE seq=?", (int(event_seq),)).fetchone()
+            if _fs_row and _fs_row[0]:
+                _fs_pl = json.loads(_fs_row[0]) if isinstance(_fs_row[0], str) else (_fs_row[0] or {})
+                _flow_skills = _fs_pl.get("flow_skills") if isinstance(_fs_pl, dict) else None
+                if isinstance(_flow_skills, list) and _flow_skills:
+                    from src.domains.runtime.pipeline.flow_modules import pack_builtin_skill_files
+                    _extra_packed = pack_builtin_skill_files(_flow_skills)
+                    for _esn, _efiles in _extra_packed.items():
+                        if _esn not in skill_files and _efiles:
+                            skill_files[_esn] = _efiles
+                    # 同步打包节点多选的非内置（自定义/市场/官方，含本地目录与 OBS zip）技能
+                    for _raw_sn in _flow_skills:
+                        _csn = str(_raw_sn or "").strip()
+                        if not _csn or _csn in skill_files:
+                            continue
+                        try:
+                            from src.domains.mgmt.public import (
+                                get_skill_object_key as _get_sk_okey,
+                                get_skill_path as _get_sk_path,
+                                resolve_skill_id,
+                            )
+                            from src.kernel.config import resolve_official_skill_path as _res_off
+                            _sid = resolve_skill_id(_csn, repo_key=repo_key)
+                            _sk_md = (_get_sk_path(_sid) if _sid else "") or _res_off(_csn) or ""
+                            _packed_custom: dict[str, str] = {}
+                            if _sk_md and os.path.isfile(_sk_md):
+                                _sk_root = os.path.dirname(_sk_md)
+                                for _dp, _, _fns in os.walk(_sk_root):
+                                    for _fn in _fns:
+                                        _fp = os.path.join(_dp, _fn)
+                                        _rel = os.path.relpath(_fp, _sk_root).replace("\\", "/")
+                                        try:
+                                            with open(_fp, "r", encoding="utf-8") as _f:
+                                                _packed_custom[_rel] = _f.read()
+                                        except Exception:
+                                            pass
+                            if not _packed_custom and _sid:
+                                _extra_okey = _get_sk_okey(_sid) or ""
+                                if _extra_okey:
+                                    import io as _io, zipfile as _zf
+                                    from src.domains.runtime.storage import get_skill_zip_bytes
+                                    _zbytes = get_skill_zip_bytes(_extra_okey, skill_name=_csn)
+                                    if _zbytes:
+                                        with _zf.ZipFile(_io.BytesIO(_zbytes)) as _z:
+                                            for _zi in _z.infolist():
+                                                if _zi.is_dir() or _zi.file_size > 512 * 1024:
+                                                    continue
+                                                _zn = _zi.filename.replace("\\", "/").lstrip("/")
+                                                if not _zn or "__MACOSX/" in _zn or ".." in _zn.split("/"):
+                                                    continue
+                                                if _zn.startswith(f"{_csn}/"):
+                                                    _zn = _zn[len(_csn) + 1:]
+                                                if not _zn:
+                                                    continue
+                                                try:
+                                                    _packed_custom[_zn] = _z.read(_zi).decode("utf-8")
+                                                except Exception:
+                                                    pass
+                            if _packed_custom:
+                                skill_files[_csn] = _packed_custom
+                        except Exception as _cfe:
+                            log.warning(f"enqueue: custom flow_skill pack failed skill={_csn}: {_cfe}")
+        except Exception as _fse:
+            log.warning(f"enqueue: flow_skills pack failed seq={event_seq}: {_fse}")
     # Issue #95：统一调 collect_knowledge_files 过滤知识文件（三源不交叉，过滤只做一次）
     _collected = None
     if project_info_files is None or knowledge_files is None:
@@ -5356,21 +5414,8 @@ def claim_by_tag(tag: str, runtime_id: int, expected_task_id=None, expected_even
                  f"(low score/consecutive failures), skip claiming")
         return None
 
-    # Issue #658/#3396：认领侧角色守卫——角色集统一读 engine_capabilities
-    # （单一事实源，UI 勾选即生效；空标签 fail-closed）。任务 pool_tag 为已知节点角色时
-    # 必须 ∈ 引擎标签集（或引擎勾了 all）才可认领；非已知角色（自定义路由 tag）不受约束。
-    try:
-        from src.domains.runtime.engine.engine_select import (
-            engine_capability_tags as _ect, is_agent_role as _is_role)
-    except Exception as _gie:
-        # 守卫依赖导入失败时显式 fail-closed（不认领），不让 ImportError 静默中断认领路径。
-        log.warning(f"claim_by_tag: role guard import failed, fail-closed: {_gie}")
-        return None
-    try:
-        _engine_roles: list = _ect(runtime_id) or []
-    except Exception as _ere:
-        log.warning(f"claim_by_tag: capability tags lookup failed for engine {runtime_id}: {_ere}")
-        _engine_roles = []  # 查询异常按空标签处理（fail-closed）
+    # Flow 架构适配：已移除老版固定流水线角色硬守卫（VOD/Issue/Coding/QA/SRE），
+    # 引擎认领按显式绑定 / selector(engine:/scope:) / scope 隔离 / 健康闸门判定。
 
     with lock_owner("claim_by_tag"), db_lock:
         c = _rt_db.cursor()
@@ -5522,18 +5567,7 @@ def claim_by_tag(tag: str, runtime_id: int, expected_task_id=None, expected_even
             for task_id in _candidate_ids[:_CLAIM_CANDIDATE_LIMIT]:
                 _skip = False
                 if _is_bound:
-                    # Issue #520 bound claim：目标已原子校验（含 pool_engine_ids 守卫），
-                    # 此处补角色硬校验（engine_capabilities 口径）：不匹配 → fail-closed
-                    # （不尝试其他任务）
-                    _bt_row = c.execute("SELECT pool_tag FROM agent_tasks WHERE id=?", (task_id,)).fetchone()
-                    _bt_tag = (_bt_row[0] or "").strip().lower() if _bt_row else ""
-                    if (_is_role(_bt_tag) and _bt_tag not in _engine_roles
-                            and "all" not in _engine_roles):
-                        log.warning(f"claim_by_tag: engine {runtime_id} caps={_engine_roles} "
-                                    f"mismatch task {task_id} pool_tag={_bt_tag} (Issue #658/#3396), reject bound claim")
-                        return None
-                    # Issue #1208 ③：selector 守卫（bound fail-closed，不尝试其他任务；
-                    # 层级在角色②之后、名单④之前——顺序即语义）
+                    # Issue #1208 ③：selector 守卫（bound fail-closed，不尝试其他任务）
                     if _selector_guard_blocks(c, task_id, runtime_id):
                         return None
                     # Issue #4360：bound claim 同样受 placeholder stage/窗口/单通道校验。
@@ -5549,19 +5583,7 @@ def claim_by_tag(tag: str, runtime_id: int, expected_task_id=None, expected_even
                 if not _is_bound:
                     c.execute("SELECT pool_engine_ids, pool_tag FROM agent_tasks WHERE id=?", (task_id,))
                     _pe_row = c.fetchone()
-                    _task_pool_tag = ""
-                    if _pe_row:
-                        _task_pool_tag = (_pe_row[1] or "").strip().lower()
-                    if (_is_role(_task_pool_tag) and _task_pool_tag not in _engine_roles
-                            and "all" not in _engine_roles):
-                        # Issue #658/#3396：角色不匹配（engine_capabilities 口径）→ 跳过该任务
-                        # 继续尝试下一个（与 pool 名单守卫同款跳过语义，不阻塞队列，
-                        # 也绝不认领不匹配角色任务）
-                        log.info(f"claim_by_tag: engine {runtime_id} caps={_engine_roles} mismatch "
-                                 f"task {task_id} pool_tag={_task_pool_tag} (Issue #658/#3396), skip")
-                        _skip = True
-                    # Issue #1208 ③：selector 守卫（层级在角色②之后、名单④之前——顺序即语义）——
-                    # 不匹配跳过该任务继续尝试下一个（与 #658 同款跳过语义，不阻塞队列）
+                    # Issue #1208 ③：selector 守卫（不匹配跳过该任务继续尝试下一个，不阻塞队列）
                     if not _skip and _selector_guard_blocks(c, task_id, runtime_id):
                         _skip = True
                     # Issue #4374 ⑦：磁盘容量守卫（层级在 selector③ 之后、名单④ 之前；
@@ -6321,11 +6343,6 @@ def _cascade_clear_failure(event_seq) -> None:
         pass
 
 
-def _reset_cascade_failure_backoff() -> None:
-    """清空全部退避状态（测试用）。"""
-    with _CASCADE_FAIL_LOCK:
-        _CASCADE_FAIL_STATE.clear()
-        _DIALECT_GUARD_WARNED.clear()
 
 
 def _event_needs_convergence(cursor, event_seq) -> bool:
@@ -7779,7 +7796,7 @@ def peek_next_seq(task_id) -> int:
 
 
 def report_messages(task_id, messages, seq_start: int | None = None, task: dict | None = None) -> dict | None:
-    """批量执行消息 → append_event_archive_log（M1 落档，脱敏）+ task_messages 结构化落库 + 实时 fanout
+    """批量执行消息 → task_messages 结构化落库（唯一事实源）+ 实时 SSE fanout
 
     seq_start（Issue #975）：路由层同步预定的批次 seq 起点（peek_next_seq 预留）。
     不传则沿用 MAX+1。批次回执（日志 + 返回值）带 seq 范围，供 worker/master 对账。
@@ -7813,34 +7830,7 @@ def report_messages(task_id, messages, seq_start: int | None = None, task: dict 
         if _t in ("step_start", "step_finish", "text", "reasoning", "tool_use", "error", "task:retry"):
             _d = m.get("data")
             log.info(f"[task {task_id}] [{_esq}] {_t}: {str(_d)[:120]}")
-    if task.get("event_seq"):
-        try:
-            from src.api.event_archive import append_event_archive_log
-            tokens = [_get_task_token(task)]
-            hint = task.get("issue_id") or ""
-            for m in messages or []:
-                if isinstance(m, dict):
-                    append_event_archive_log(task["repo_key"], task["event_seq"],
-                                             m.get("type", "log"), m, tokens=tokens,
-                                             issue_num_hint=hint)
-        except Exception as e:
-            log.warning(f"report_messages archive failed: {e}")
-    # Issue #4366：执行消息落 events.agent_logs 改 append-only 子表（不再全局锁内整列重写）。
-    # 旧实现「SELECT 全量 → 拼接 → UPDATE 整列」在生产单行 833KB 时把 db_lock 拖成 78–121s；
-    # 现在只 INSERT 到 grape_t_event_agent_logs，上限（500 条/256KB/单条 8KB 截断）由该
-    # 函数内部窗口维持。读侧 get_agent_logs 与旧列合并（direct executor 路径兼容）。
-    if task.get("event_seq"):
-        try:
-            _logs = [{"type": m.get("type", "log"),
-                      "data": m.get("data"),
-                      "ts": datetime.now(timezone.utc).isoformat()}
-                     for m in (messages or []) if isinstance(m, dict)]
-            if _logs:
-                from src.domains.runtime.event_store import append_event_agent_logs
-                append_event_agent_logs(task["event_seq"], _logs)
-        except Exception as e:
-            # 追加失败不影响 messages 主流程（与旧实现一致的「告警不阻断」语义）
-            log.warning(f"report_messages event_agent_logs append failed: {e}")
+    # 统一日志单一事实源：task_messages + 实时 fanout（不再重复双写 grape_t_event_agent_logs 与磁盘 archive）
     # 结构化落库（task_messages，双后端一致；seq 服务端生成 MAX+1，UNIQUE 防重放）
     # 收集落库后的 (原始消息, seq) 对，供 fanout 透传 seq（前端按 seq 去重，跨主 DB 尾随双通道不重复渲染）
     # QA 复审（Spec #1/#4）：只对 dict 消息消耗 seq；INSERT 命中 UNIQUE（预留 seq 与
@@ -7939,11 +7929,13 @@ def _normalize_message(_t: str, _d) -> tuple[str, str, str, str, str]:
     """worker 消息 → (tool, content, input_json, output, tool_call_id) 规范化。
 
     - tool_use: data 为 dict {tool, input, tool_call_id}（input 可能已是 JSON 字符串或 dict）
+    - tool_result: data 为 dict {tool, output/text/content, is_error, exit_code, tool_call_id} 或 str，
+      输出写入 output 列（上限 8192 字符），错误元信息写入 input_json 供回源还原
     - tool_finish: data 为 dict {text, tool, tool_call_id}
     - text/reasoning/step_*: data 为 str 或 {text/content}
-    - output 列保留给未来 tool_result（worker 端暂未上报 tool_result 结构化输出）
     - tool_call_id（Issue #3819）：ACP toolCallId，实时 SSE 与持久化回源统一透传。
     """
+    _OUT_LIMIT = 8192
     if isinstance(_d, dict):
         tool = str(_d.get("tool") or "")
         tool_call_id = str(_d.get("tool_call_id") or "")
@@ -7958,8 +7950,27 @@ def _normalize_message(_t: str, _d) -> tuple[str, str, str, str, str]:
             else:
                 input_json = json.dumps(inp, ensure_ascii=False)
             return tool, "", input_json, "", tool_call_id
+        if _t == "tool_result":
+            raw_out = _d.get("output")
+            if raw_out is None:
+                raw_out = _d.get("text") if _d.get("text") is not None else (_d.get("content") or "")
+            out_str = raw_out if isinstance(raw_out, str) else json.dumps(raw_out, ensure_ascii=False, default=str)
+            if len(out_str) > _OUT_LIMIT:
+                out_str = out_str[: _OUT_LIMIT - 13] + "\n…[truncated]"
+            meta: dict = {}
+            if _d.get("is_error") or _d.get("isError"):
+                meta["is_error"] = True
+            if _d.get("exit_code") is not None:
+                meta["exit_code"] = _d.get("exit_code")
+            input_json = json.dumps(meta, ensure_ascii=False) if meta else ""
+            return tool, "", input_json, out_str, tool_call_id
         content = str(_d.get("text") or _d.get("content") or "")
         return tool, content, "", "", tool_call_id
+    if _t == "tool_result":
+        out_str = str(_d or "")
+        if len(out_str) > _OUT_LIMIT:
+            out_str = out_str[: _OUT_LIMIT - 13] + "\n…[truncated]"
+        return "", "", "", out_str, ""
     return "", str(_d or ""), "", "", ""
 
 
@@ -8224,710 +8235,18 @@ _AGG_RECHECK_MAX_ROUNDS = 120
 _AGG_NEXT_STEP_RE = re.compile(r"^a2a[-_:]?\s*([A-Za-z0-9_-]+)", re.IGNORECASE)
 
 
-def _agg_recheck_delay() -> int:
-    try:
-        return max(0, int(os.environ.get("GRAPE_ORG_AGGREGATE_RECHECK_DELAY",
-                                         str(_AGG_RECHECK_DEFAULT_DELAY))))
-    except Exception:
-        return _AGG_RECHECK_DEFAULT_DELAY
 
 
-def _agg_recheck_max_rounds() -> int:
-    try:
-        return max(1, int(os.environ.get("GRAPE_ORG_AGGREGATE_MAX_ROUNDS",
-                                         str(_AGG_RECHECK_MAX_ROUNDS))))
-    except Exception:
-        return _AGG_RECHECK_MAX_ROUNDS
 
 
-def _start_timer(delay: int, fn, args: tuple):
-    """可注入的定时器入口（测试替换，避免真实等待）。"""
-    t = threading.Timer(delay, fn, args=args)
-    t.daemon = True
-    t.start()
-    return t
 
 
-def _aggregate_recheck_signal(transition: dict, output: dict | None,
-                              result_text: str = "") -> bool:
-    """组织聚合节点是否仍在等待目标终态（需要下一轮聚合而不是 pending_review）。
-
-    仅对末节点 org_aggregate（skill=org-aggregate-cli）生效，避免影响普通场景。
-    识别顺序：结构化 remaining → next_step 自指 → 结论中的等待语义。
-    """
-    node = (transition or {}).get("node") or {}
-    node_id = str(node.get("id") or "").strip().lower()
-    skill = str(node.get("skill") or "").strip().lower()
-    if node_id != "org_aggregate" and skill != "org-aggregate-cli":
-        return False
-    role = str(node.get("tag") or node.get("id") or "").strip().lower()
-    data = output if isinstance(output, dict) else {}
-    rem = data.get("remaining")
-    if isinstance(rem, (list, tuple, dict)) and len(rem) > 0:
-        return True
-    if isinstance(rem, str) and rem.strip():
-        return True
-    nxt = str(data.get("next_step") or "").strip()
-    m = _AGG_NEXT_STEP_RE.match(nxt)
-    if m and m.group(1).strip().lower() in {role, node_id, "qa", "org_aggregate"}:
-        return True
-    blob = " ".join(str(data.get(k) or "") for k in ("conclusion", "issue_summary"))
-    if not blob and result_text:
-        blob = result_text
-    if any(k in blob for k in ("仍有未终态", "未全部终态", "等待下一轮聚合",
-                               "下一轮聚合", "remaining targets")):
-        return True
-    return False
 
 
-def _aggregate_round(task: dict) -> int:
-    """读取当前聚合任务事件 payload 中的轮次（无则 0）。"""
-    seq = (task or {}).get("event_seq") or 0
-    if not seq:
-        return 0
-    try:
-        with db_lock:
-            row = _rt_db.cursor().execute(
-                "SELECT payload FROM events WHERE seq=?", (int(seq),)).fetchone()
-        if not row:
-            return 0
-        payload = json.loads(row[0] or "{}")
-        return int(payload.get("aggregate_round") or 0)
-    except Exception:
-        return 0
 
 
-def _aggregate_dispatch_ref(task: dict) -> str:
-    """读取聚合任务事件 payload 中的 dispatch_id（UUID 字符串；无则空串）。
-
-    D105/A12 后 grape_t_org_dispatch.id 是 TEXT uuid，历史 ``int()`` 强转会
-    ValueError → 兜底收口永远拿到 0，聚合节点完成后无法定位批次。
-    """
-    seq = (task or {}).get("event_seq") or 0
-    if not seq:
-        return ""
-    try:
-        with db_lock:
-            row = _rt_db.cursor().execute(
-                "SELECT payload FROM events WHERE seq=?", (int(seq),)).fetchone()
-        if not row:
-            return ""
-        payload = json.loads(row[0] or "{}")
-        return str(payload.get("dispatch_id") or "")
-    except Exception:
-        return ""
 
 
-def _aggregate_event_payload(task: dict) -> dict:
-    """读取聚合任务事件 payload（无则空 dict）。"""
-    seq = (task or {}).get("event_seq") or 0
-    if not seq:
-        return {}
-    try:
-        with db_lock:
-            row = _rt_db.cursor().execute(
-                "SELECT payload FROM events WHERE seq=?", (int(seq),)).fetchone()
-        if not row:
-            return {}
-        return json.loads(row[0] or "{}")
-    except Exception:
-        return {}
-
-
-def _is_org_aggregate_attribution(transition: dict | None,
-                                  payload: dict | None) -> bool:
-    """节点/事件是否归属组织聚合收口语义。
-
-    节点 id/tag/skill 命中 ``org_aggregate`` / ``org-aggregate-cli``，或事件 payload
-    携带聚合重排标记（``aggregate_recheck`` / ``aggregate_round``）。仅用于把组织聚合
-    收口与普通单本末节点收口分开，避免普通单恒打聚合 skipped WARNING。
-    """
-    node = (transition or {}).get("node") or {}
-    node_id = str(node.get("id") or "").strip().lower()
-    tag = str(node.get("tag") or "").strip().lower()
-    skill = str(node.get("skill") or "").strip().lower()
-    if (node_id in {"org_aggregate", "org-aggregate"}
-            or tag in {"org_aggregate", "org-aggregate"}
-            or skill == "org-aggregate-cli"):
-        return True
-    data = payload if isinstance(payload, dict) else {}
-    try:
-        round_no = int(data.get("aggregate_round") or 0)
-    except Exception:
-        round_no = 0
-    return bool(data.get("aggregate_recheck")) or round_no > 0
-
-
-def _is_org_aggregate_recheck(payload: dict | None) -> bool:
-    """事件是否为确需 dispatch_id 的聚合重排（payload 标记为准）。"""
-    data = payload if isinstance(payload, dict) else {}
-    if data.get("aggregate_recheck"):
-        return True
-    try:
-        return int(data.get("aggregate_round") or 0) > 0
-    except Exception:
-        return False
-
-
-def _finalize_org_aggregate_on_complete(task: dict,
-                                        transition: dict | None = None) -> dict:
-    """Issue #2251：org_aggregate 末节点完成时兜底做组织 Issue 收口。
-
-    仅在批次已进入终态（completed/needs_review/partial_failed/failed/cancelled）
-    时执行；未终态由 ``remaining / next_step=a2a-qa`` 重排路径处理，绝不提前
-    pending_review。收口本身幂等（评论 flag + 状态条件更新），sweeper 已收口时
-    不会重复评论。
-
-    Issue #6129：收口入口先做组织聚合归属判定。非聚合（普通单本末节点）直接返回
-    ``not_org_aggregate``，不再恒打 skipped WARNING；确属聚合重排却取不到
-    dispatch_id 时返回独立 reason 并打 ERROR，与普通单本收口可区分。
-    """
-    payload = _aggregate_event_payload(task)
-    if not _is_org_aggregate_attribution(transition, payload):
-        log.debug(f"auto-advance: skip org aggregate finalize "
-                  f"(non-aggregate task) issue={task.get('issue_id')}")
-        return {"action": "not_org_aggregate"}
-    if not _is_org_aggregate_recheck(payload):
-        # 组织聚合节点但无任何聚合重排批次：等价普通单本末节点收口，静默处理。
-        log.debug(f"auto-advance: skip org aggregate finalize "
-                  f"(no aggregate batch) issue={task.get('issue_id')}")
-        return {"action": "not_org_aggregate"}
-    dispatch_id = _aggregate_dispatch_ref(task)
-    if not dispatch_id:
-        log.error(f"auto-advance: org aggregate finalize missing dispatch ref "
-                  f"issue={task.get('issue_id')} event_seq={task.get('event_seq')}")
-        return {"action": "skipped", "reason": "aggregate_dispatch_ref_missing"}
-    from src.domains.mgmt import public as _mgmt_dispatch
-
-    snap = _mgmt_dispatch.get_org_dispatch_snapshot(dispatch_id)
-    if not snap:
-        return {"action": "skipped", "reason": "dispatch_snapshot_missing"}
-    status = str(snap.get("status") or "")
-    if status not in _mgmt_dispatch.org_dispatch_terminal_statuses():
-        log.info(f"auto-advance: org aggregate dispatch={dispatch_id} status={status} "
-                 f"not terminal, skip finalize")
-        return {"action": "skipped", "reason": "dispatch_not_terminal"}
-    from src.api.issues_center import finalize_org_issue_aggregation
-
-    return finalize_org_issue_aggregation(snap, snap.get("targets") or [], status) or {}
-
-
-def _schedule_aggregate_recheck(task: dict, transition: dict, scene_id: str,
-                                round_no: int) -> bool:
-    """持久化下一轮聚合：写 queued 重排事件作为重试真源，并挂定时器做低延迟快派。
-
-    Issue #2118 复审：原实现只挂进程内 threading.Timer，重启即丢失、失败不降级。
-    现在以持久化 queued 事件为真源——巡检 reconcile 到点补派；定时器仅加速，丢了
-    也不影响。返回是否已成功持久化重排事件。
-    """
-    delay = _agg_recheck_delay()
-    node = transition.get("node") or {}
-    role = str(node.get("tag") or node.get("id") or task.get("agent_type") or "")
-    recheck_transition = {
-        "node": node,
-        "next_node": node,
-        "next_id": node.get("id"),
-        "next_role": role,
-        "terminal": True,
-        "handoff": "complete",
-    }
-    try:
-        seq = _create_auto_advance_a2a(
-            task, role, scene_id, recheck_transition,
-            idem_suffix=f"recheck:{round_no}",
-            payload_extra={"aggregate_round": int(round_no),
-                           "aggregate_recheck": True,
-                           # Issue #2251 复审：重排事件透传 dispatch_id，引擎末节点
-                           # 兜底收口才能定位批次；缺失时 _aggregate_dispatch_ref=0。
-                           "dispatch_id": _aggregate_dispatch_ref(task),
-                           "dispatch_revision": int(
-                               (task or {}).get("dispatch_revision") or 1)},
-            defer=delay)
-    except Exception as e:
-        log.warning(f"auto-advance: persist aggregate recheck failed "
-                    f"issue={task.get('issue_id')}: {e}")
-        return False
-    if seq < 0:
-        # 幂等命中：复用已存在的 queued 重排事件（append_event 撞键返回负 seq）
-        seq = -seq
-    if not seq:
-        log.warning(f"auto-advance: persist aggregate recheck returned 0 "
-                    f"issue={task.get('issue_id')} round={round_no}")
-        return False
-    # 低延迟快派（best-effort）：定时器只加速，真源是上面的持久化 queued 事件。
-    try:
-        _start_timer(delay, _run_aggregate_recheck,
-                     (dict(task), dict(transition), scene_id, int(round_no), int(seq)))
-    except Exception as e:
-        log.warning(f"auto-advance: aggregate recheck timer failed "
-                    f"(persisted event will recover) issue={task.get('issue_id')}: {e}")
-    log.info(f"auto-advance: org aggregate recheck persisted, "
-             f"issue={task.get('issue_id')} round={round_no} seq={seq} delay={delay}s")
-    return True
-
-
-def _run_aggregate_recheck(task: dict, transition: dict, scene_id: str,
-                           round_no: int, seq: int = 0) -> None:
-    """定时器快派：把已持久化的 queued 重排事件立即推送（先复核 stage/终态）。"""
-    from src.api.session_store import get_issue_stage
-
-    repo_key = task.get("repo_key") or ""
-    issue_id = task.get("issue_id") or ""
-    agent_type = task.get("agent_type") or ""
-    try:
-        st = get_issue_stage(repo_key, issue_id) or {}
-        if (st.get("stage") or "") != agent_type:
-            log.info(f"auto-advance(recheck): skip issue={issue_id} "
-                     f"(stage='{st.get('stage')}', task_agent='{agent_type}')")
-            return
-        # 人工已收敛（待审核/完成/取消）时不再自动轮询
-        try:
-            from src.api.patrol import issue_terminal
-            status = (issue_terminal(repo_key, issue_id) or "").lower()
-            if status:
-                log.info(f"auto-advance(recheck): skip issue={issue_id} status={status}")
-                return
-        except Exception:
-            pass
-        from src.domains.runtime.pipeline.event_pipeline import dispatch_delayed_recheck
-        dispatched = dispatch_delayed_recheck(int(seq)) if seq else False
-        log.info(f"auto-advance(recheck): issue={issue_id} round={round_no} "
-                 f"seq={seq} dispatched={dispatched}")
-    except Exception as e:
-        log.warning(f"auto-advance(recheck) failed issue={issue_id} "
-                    f"round={round_no}: {e}")
-
-
-def _node_declares_auto_advance(node: dict) -> bool:
-    """场景节点是否显式开启「完成即自动推进下一棒」（Issue #3688）。
-
-    仅为 ``auto_advance`` 为真值的节点启用 #2118 的兜底派发；缺省即关闭，
-    回到「技能自行 grape a2a handoff」的旧语义。接受布尔与字符串写法，
-    便于场景编辑页/接口以 ``true`` / ``"true"`` / ``1`` 任一形态配置。
-    """
-    if not isinstance(node, dict):
-        return False
-    raw = node.get("auto_advance")
-    if isinstance(raw, bool):
-        return raw
-    if isinstance(raw, (int, float)):
-        return bool(raw)
-    return str(raw or "").strip().lower() in ("1", "true", "yes", "on")
-
-
-def _auto_advance_after_complete(task: dict, output: dict | None = None,
-                                 result_text: str = "", idem_suffix: str = "",
-                                 retry_attempt: int = 0) -> dict:
-    """Issue #2118：按场景 next/handoff 自动推进已完成节点。
-
-    背景：团队/组织技能若因外部依赖（如 #2112 契约未就绪）未显式调用
-    `grape a2a handoff`，流水线会停在当前节点。这里在 complete_task 终态收敛
-    处按场景配置兜底：
-
-    - 节点 next=done：当前 stage 仍是本 agent → 置 pending_review（人工审核）。
-      org_aggregate 例外：结构化产出仍标记 remaining/next_step 自指时，不提前
-      pending_review，而是延迟安排下一轮聚合（目标终态后自然收口）。
-    - 节点 handoff=a2a：当前 stage 仍是本 agent（说明调用方未显式交办）→
-      自动创建并派发下一节点的 A2A 事件；stage 已推进则由交办路径负责，绝不重复。
-      派发失败不改 stage（避免 stage 指向未实际运行的下游）。
-
-    仅处理 stage 仍归属本 agent 的场景，保证与既有「skill 自行 A2A」路径互斥。
-    """
-    repo_key = (task or {}).get("repo_key") or ""
-    issue_id = (task or {}).get("issue_id") or ""
-    agent_type = (task or {}).get("agent_type") or ""
-    # Issue #5304 复审：异常分支不得对任意 coding 节点硬编码 next_role="qa"，
-    # 需按已解析出的场景 next 回填；解析前就异常时兜底 qa（coding→qa 默认边）。
-    _next_role = ""
-    if not repo_key or not issue_id or not agent_type:
-        return {"action": "none", "reason": "missing_task_context"}
-    try:
-        from src.domains.mgmt.public import get_pipeline_transition, node_waits_for_dispatch
-        from src.api.session_store import get_issue_scene, get_issue_stage, set_issue_stage
-
-        _st = get_issue_stage(repo_key, issue_id) or {}
-        _current_stage = (_st or {}).get("stage", "")
-        if _current_stage != agent_type:
-            log.info(f"auto-advance: skip issue={issue_id} agent={agent_type} "
-                     f"(stage already '{_current_stage}')")
-            return {"action": "none", "reason": "stage_already_advanced",
-                    "stage": _current_stage}
-        _scene_tuple = get_issue_scene(repo_key, issue_id)
-        _scene_id = ((_scene_tuple[0] if _scene_tuple else "") or "default")
-        _transition = get_pipeline_transition(_scene_id, agent_type, repo_key=repo_key)
-        if not _transition:
-            log.info(f"auto-advance: node '{agent_type}' not found in scene '{_scene_id}'")
-            return {"action": "none", "reason": "node_not_found", "scene_id": _scene_id}
-        if _transition.get("terminal"):
-            _round = _aggregate_round(task) + 1
-            _max_rounds = _agg_recheck_max_rounds()
-            if _aggregate_recheck_signal(_transition, output, result_text):
-                if _round <= _max_rounds and _schedule_aggregate_recheck(
-                        task, _transition, _scene_id, _round):
-                    return {"action": "recheck", "round": _round,
-                            "scene_id": _scene_id}
-                log.warning(f"auto-advance: aggregate recheck exhausted/failed "
-                            f"issue={issue_id} round={_round} max={_max_rounds}")
-            # 服务端 finalize 是收口唯一判据：pending 表示仍未全终态，绝不能
-            # 在这里无条件 set stage pending_review（旧实现会制造
-            # 「stage=待审核、status=active、无聚合评论」的中间态）。
-            _final = {}
-            try:
-                _final = _finalize_org_aggregate_on_complete(task, _transition) or {}
-            except Exception as e:
-                log.warning(f"auto-advance: finalize org aggregate failed "
-                            f"issue={issue_id}: {e}")
-            _action = str(_final.get("action") or "")
-            if _action == "not_org_aggregate":
-                # 普通单本末节点收口：沿用既有 pending_review 语义，不打聚合 WARNING。
-                set_issue_stage(repo_key, issue_id, "pending_review", agent_type)
-                return {"action": "pending_review", "scene_id": _scene_id}
-            if _action == "pending":
-                # 服务端确认仍未全终态：继续 recheck，而不是提前 pending_review。
-                _next_round = _aggregate_round(task) + 1
-                if _next_round <= _max_rounds and _schedule_aggregate_recheck(
-                        task, _transition, _scene_id, _next_round):
-                    return {"action": "recheck", "round": _next_round,
-                            "scene_id": _scene_id}
-                log.warning(f"auto-advance: aggregate finalize pending and recheck "
-                            f"exhausted issue={issue_id} round={_next_round} "
-                            f"max={_max_rounds}")
-            elif _action == "finalized":
-                if str(_final.get("issue_status") or "") == "pending_review":
-                    set_issue_stage(repo_key, issue_id, "pending_review", agent_type)
-                log.info(f"Last node {agent_type} finalized issue={issue_id} "
-                         f"status={_final.get('issue_status') or ''}")
-                return {"action": "finalized", "scene_id": _scene_id,
-                        "issue_status": str(_final.get("issue_status") or "")}
-            elif _action == "skipped":
-                _reason = str(_final.get("reason") or "")
-                if _reason == "aggregate_dispatch_ref_missing":
-                    # 确属聚合重排却丢了 dispatch_id：ERROR 已在 finalize 打过，
-                    # 不降级为普通 pending_review，保留 stage 由 sweeper/重排兜底。
-                    return {"action": "pending_finalize", "scene_id": _scene_id,
-                            "reason": _reason}
-                log.warning(f"auto-advance: org aggregate finalize skipped "
-                            f"issue={issue_id} reason={_reason}")
-                if _reason == "dispatch_not_terminal":
-                    # 已知批次仍未终态：保持等待/recheck，不提前 pending_review。
-                    if _round <= _max_rounds and _schedule_aggregate_recheck(
-                            task, _transition, _scene_id, _round):
-                        return {"action": "recheck", "round": _round,
-                                "scene_id": _scene_id}
-                    return {"action": "pending_finalize", "scene_id": _scene_id,
-                            "reason": _reason}
-                # 普通末节点（无组织批次引用）：沿用既有 pending_review 语义。
-                set_issue_stage(repo_key, issue_id, "pending_review", agent_type)
-                return {"action": "pending_review", "scene_id": _scene_id}
-            # finalize 异常/未知：保留当前 stage，不再无条件推 pending_review；
-            # 下一轮聚合由持久化事件/sweeper 兜底。
-            return {"action": "pending_finalize", "scene_id": _scene_id}
-        # Issue #2270：组织下派节点必须停在这里。批次创建成功 ≠ 节点完成：
-        # 子任务还在关联仓库里跑，聚合节点必须等 dispatch 进入终态后由
-        # _maybe_trigger_terminal_aggregate 触发，不能任务一完成就自动 A2A，
-        # 否则 org_aggregate 会在子任务未完成时提前跑完，流水线看似走完。
-        # 节点身份按语义判定（id / skill / 下一节点 skill），不假设自定义组织场景
-        # 的下派节点 id 一定叫 org_dispatch：只要「当前节点是组织下派」或
-        # 「下一节点是组织聚合」，就必须等批次终态，不能任务一完成就提前聚合。
-        _cur_node = _transition.get("node") or {}
-        _next_node = _transition.get("next_node") or {}
-        _cur_id = str(_cur_node.get("id") or "")
-        if node_waits_for_dispatch(_cur_node, _next_node):
-            return {"action": "wait_for_dispatch", "node": _cur_id or "org_dispatch",
-                    "scene_id": _scene_id}
-        # Issue #3688：自动推进兜底必须由场景节点显式声明 auto_advance=true 才启用。
-        # #2118 引入的兜底原本用于组织链条（技能未显式 handoff 时防卡死），但它对所有
-        # 场景节点无差别生效：交付类节点（如 sre）会在 PR 尚未合入时被提前派发，
-        # 表现为「qa 一完成 sre 就开跑」，且派发侧拿不到 PR 号无法自行判断合并状态。
-        # 未声明的节点回到旧语义——仍由技能自行 `grape a2a handoff` 推进。
-        if not _node_declares_auto_advance(_transition.get("node") or {}):
-            log.info(f"auto-advance: skip issue={issue_id} agent={agent_type} "
-                     f"(node does not declare auto_advance)")
-            return {"action": "none", "reason": "auto_advance_not_declared",
-                    "scene_id": _scene_id,
-                    "node": str((_transition.get("node") or {}).get("id") or "")}
-        if _transition.get("handoff") != "a2a":
-            return {"action": "none", "reason": "handoff_not_a2a",
-                    "handoff": _transition.get("handoff") or ""}
-        _next_role = _transition.get("next_role") or ""
-        if not _next_role or _next_role == "done":
-            return {"action": "none", "reason": "terminal_next"}
-        _seq = _create_auto_advance_a2a(task, _next_role, _scene_id, _transition,
-                                        idem_suffix=idem_suffix)
-        if not _seq:
-            # Issue #5304：coding→QA 自动派发失败必须显式 failed + 重试 + 告警，
-            # 不得让需求静默停在 stage=coding/processing（93 条同签名堆积根因）。
-            if str(_next_role or "").strip() == "qa" and int(retry_attempt or 0) <= 0:
-                try:
-                    from src.domains.runtime.engine.qa_dispatch_recovery import (
-                        handle_qa_dispatch_failure,
-                    )
-                    handle_qa_dispatch_failure(
-                        task, "dispatch_failed", next_role=_next_role,
-                        result_text=result_text or "")
-                except Exception as _qde:
-                    log.warning(f"auto-advance: qa dispatch recovery failed "
-                                f"issue={issue_id}: {_qde}")
-            return {"action": "none", "reason": "dispatch_failed",
-                    "next_role": _next_role, "scene_id": _scene_id}
-        return {"action": "a2a", "next_role": _next_role, "seq": _seq,
-                "scene_id": _scene_id}
-    except Exception as e:
-        log.warning(f"auto-advance failed issue={issue_id} agent={agent_type}: {e}")
-        # Issue #5304：异常同属派发静默失败面（coding 完成但下游未派发）；
-        # 仅 coding→qa 边收尾触发恢复，避免其它节点/非 qa 目标节点的偶发异常
-        # 被误升级为「QA 派发失败」。next_role 以已解析场景为准，解析前异常兜底 qa。
-        _exc_next = str(_next_role or "").strip() or "qa"
-        if (str(agent_type or "").strip() == "coding"
-                and _exc_next == "qa"
-                and int(retry_attempt or 0) <= 0):
-            try:
-                from src.domains.runtime.engine.qa_dispatch_recovery import (
-                    handle_qa_dispatch_failure,
-                )
-                handle_qa_dispatch_failure(
-                    task, f"error: {e}", next_role=_exc_next,
-                    result_text=result_text or "")
-            except Exception as _qde:
-                log.warning(f"auto-advance: qa dispatch recovery failed "
-                            f"issue={issue_id}: {_qde}")
-        return {"action": "none", "reason": f"error: {e}"}
-
-
-def run_auto_advance_hook(task_id: str, repo_key: str, issue_id: str,
-                          agent_type: str, event_seq: int,
-                          result_text: str = "", idem_suffix: str = "",
-                          retry_attempt: int = 0) -> dict:
-    """本地 direct 收尾的统一 auto-advance 入口（与远程 complete_task 同一判定）。
-
-    Issue #2118/#2270：此前只有远程 worker 的 complete_task() 调用
-    ``_auto_advance_after_complete``，本地执行路径（event_pipeline /
-    direct_executor）在技能未显式 ``grape a2a handoff`` 时会停在中间节点。
-    这里只做参数装配，判定/派发仍由 ``_auto_advance_after_complete`` 负责。
-    """
-    from src.api.event_store import parse_agent_output_json
-
-    task = {"id": task_id or "", "repo_key": repo_key, "issue_id": issue_id,
-            "agent_type": agent_type, "event_seq": event_seq or 0}
-    return _auto_advance_after_complete(
-        task, output=parse_agent_output_json(result_text or ""),
-        result_text=result_text or "", idem_suffix=idem_suffix,
-        retry_attempt=retry_attempt)
-
-
-def _create_auto_advance_a2a(task: dict, next_role: str, scene_id: str,
-                             transition: dict, idem_suffix: str = "",
-                             payload_extra: dict | None = None,
-                             defer: int = 0) -> int:
-    """创建并派发自动推进的 A2A 事件；返回事件 seq（失败 0）。
-
-    Issue #2118 复审修复：
-    - 同步确认路径：先派发、成功后才推进 stage，派发 failed/异常时 stage 保持当前节点；
-    - 异步（plugin 事件驱动）路径：派发只代表「已发 handoff」，不提前写 stage，
-      交由 listener 确认 dispatch_node 后按 stage_guard 推进（失败由 _fail_event 处理）；
-    - defer>0：只持久化一条 queued 重排事件（不即时派发），真源交巡检 reconcile 补派。
-    """
-    from src.api.event_store import append_event
-    from src.api.session_store import set_issue_stage
-    from src.kernel.repo_key import from_repo_key
-
-    repo_key = task.get("repo_key") or ""
-    issue_id = task.get("issue_id") or ""
-    issue_number = str(issue_id).lstrip("#")
-    if not issue_number.isdigit():
-        return 0
-    repository = from_repo_key(repo_key) or (task.get("account") or "")
-    account = task.get("account") or repository
-    _title = ""
-    try:
-        from src.api.issues_center import _get_issue_title
-        _title = _get_issue_title(repo_key, int(issue_number)) or ""
-    except Exception:
-        _title = ""
-    _title = _title or f"A2A: {next_role}"
-    _node = transition.get("node") or {}
-    _next_node = transition.get("next_node") or {}
-    _context = (
-        f"流水线自动推进：{_node.get('id') or task.get('agent_type')} 已完成，"
-        f"按场景 next/handoff 交由 {_next_node.get('id') or next_role}"
-    )
-    _payload = {
-        "repository": repository,
-        "account": account,
-        "issue_number": issue_number,
-        "pr_number": task.get("pr_number") or "",
-        "context": _context[:500],
-        "auto_advance": True,
-        "ref_seq": int(task.get("event_seq") or 0),
-        # Issue #2118 复审：记录自动推进的 stage 守卫，供「下游确认」或「失败回滚」
-        # 使用。from=当前节点角色，to=目标节点角色；from==to（如聚合重排）不触发。
-        "stage_guard": {"from": str(task.get("agent_type") or "").strip(),
-                        "to": str(next_role or "").strip()},
-    }
-    if payload_extra:
-        _payload.update(payload_extra)
-    # Issue #5034 R2：自动推进派发的 qa 事件此前只带 pr_number、不落被审 head，
-    # 守卫侧会 verdict_head_missing_fail_open 放行。此处补 _review_head_sha（已有
-    # 值不覆盖；解析失败只告警，不阻断自动推进）。
-    if str(next_role or "").strip() == "qa" and str(_payload.get("pr_number") or "").strip():
-        try:
-            from src.domains.runtime.engine.qa_verdict_dispatch_guard import (
-                persist_review_head,
-            )
-            _payload = persist_review_head(repo_key, _payload.get("pr_number"), _payload)
-        except Exception as _rh_ex:
-            log.warning(f"auto-advance: persist qa review head failed "
-                        f"issue={issue_id}: {_rh_ex}")
-    _evt = {
-        "type": "a2a_event", "repository": repository, "account": account,
-        "issue_id": issue_id, "issue_number": issue_number,
-        "payload": _payload, "_a2a_context": _context,
-    }
-    if defer and defer > 0:
-        # Issue #2118 复审：把「下一轮聚合」落成持久化的 queued 事件（而非仅进程内
-        # threading.Timer）。进程重启后由 reconcile_queued_a2a 巡检按 _not_before 补派，
-        # 过期/失败按退避重排或降级——不再依赖内存定时器。
-        _not_before = (datetime.now(timezone.utc)
-                       + timedelta(seconds=int(defer))).isoformat()
-        _payload["_not_before"] = _not_before
-        # 嵌套 evt 携带派发所需上下文，但不含 `_a2a_queue`（否则 json 循环引用）。
-        _dispatch_evt = {
-            "type": "a2a_event", "repository": repository, "account": account,
-            "issue_id": issue_id, "issue_number": issue_number,
-            "payload": {k: v for k, v in _payload.items() if k != "_a2a_queue"},
-            "_a2a_context": _context,
-        }
-        _payload["_a2a_queue"] = {
-            "existing_seq": 0,
-            "dispatch": {
-                "skill_name": str(_next_node.get("skill") or ""),
-                "skill_id": int(_next_node.get("skill_id") or 0),
-                "skill_path": str(_next_node.get("skill_path") or ""),
-                "runtime_id": 0,
-                "backend": "",
-                "evt": _dispatch_evt,
-            },
-        }
-    _task_key = task.get("id") or task.get("task_id") or task.get("event_seq") or ""
-    _idem = f"auto:{_task_key}:{next_role}"
-    if idem_suffix:
-        _idem += f":{idem_suffix}"
-    _idem = _idem[:128]
-    _seq = append_event(
-        repo_key=repo_key, event_type="a2a_event", title=_title,
-        issue_id=issue_id, source="a2a", agent_type=next_role, actor="",
-        summary=f"A2A: → {next_role} (auto)", payload=_payload,
-        status="queued" if defer and defer > 0 else "running",
-        idempotency_key=_idem,
-    )
-    if _seq <= 0:
-        log.info(f"auto-advance: append_event skipped/failed issue={issue_id} "
-                 f"next={next_role} seq={_seq}")
-        return _seq
-    if defer and defer > 0:
-        log.info(f"auto-advance: deferred recheck event persisted issue={issue_id} "
-                 f"next={next_role} seq={_seq} delay={defer}s")
-        return _seq
-    try:
-        from src.api.a2a_dispatch import run_a2a_dispatch
-        _res = run_a2a_dispatch(
-            repo_key, _seq, next_role, _evt,
-            skill_name=str(_next_node.get("skill") or ""),
-            skill_id=int(_next_node.get("skill_id") or 0),
-            skill_path=str(_next_node.get("skill_path") or ""),
-            issue_number=issue_number, repository=repository,
-            ref_seq=int(task.get("event_seq") or 0),
-            # Issue #4360：自动推进内部派发不启用 hold 窗口（仅显式 A2A 请求开启）。
-            allow_queue=False,
-        )
-    except Exception as e:
-        log.warning(f"auto-advance dispatch failed issue={issue_id} seq={_seq}: {e}")
-        try:
-            from src.domains.runtime.pipeline.event_pipeline import _fail_event
-            _fail_event(_seq, f"自动推进派发异常（target={next_role}）：{str(e)[:150]}")
-        except Exception as _fe:
-            log.warning(f"auto-advance fail_event failed seq={_seq}: {_fe}")
-        return 0
-    # 派发失败必须识别（不能只看异常）：failed/无引擎等路径返回 status!=ok 或 seq=0
-    # Issue #6407：限流命中时事件已原地转持久 queued（非失败），保留排队、不写
-    # failed、不推进 stage；到期由 reconcile 续投，与 webhook 跨流水线派发同口径。
-    if (isinstance(_res, dict) and _res.get("status") == "queued"
-            and int(_res.get("seq") or 0) == int(_seq)):
-        log.info(f"auto-advance: dispatch queued issue={issue_id} "
-                 f"next={next_role} seq={_seq} (rate limited; defer stage advance)")
-        return _seq
-    # Issue #6671：派发被闸门跳过（如同源重复 duplicate_same_source）不是派发异常。
-    # run_a2a_dispatch 已把本事件置 skipped 终态并落 event_skipped(deduped) 痕迹；
-    # skipped 不在 update_event_complete 的终态保护集合内，再走 _fail_event 会把
-    # 它覆盖成 failed，污染失败统计。这里只保留 skipped 记账、不写 failed、不推进 stage。
-    if isinstance(_res, dict) and _res.get("status") == "skipped":
-        log.info(f"auto-advance: dispatch skipped issue={issue_id} "
-                 f"next={next_role} seq={_seq} reason={_res.get('skipped') or ''}")
-        return _seq
-    _ok = (isinstance(_res, dict) and _res.get("status") == "ok"
-           and int(_res.get("seq") or 0) == int(_seq))
-    if not _ok:
-        log.warning(f"auto-advance: dispatch not ok issue={issue_id} "
-                    f"next={next_role} seq={_seq} result={_res}")
-        try:
-            from src.domains.runtime.pipeline.event_pipeline import _fail_event
-            _err = (_res or {}).get("error") if isinstance(_res, dict) else ""
-            _fail_event(_seq, f"自动推进派发失败（target={next_role}）：{str(_err or _res)[:150]}")
-        except Exception as _fe:
-            log.warning(f"auto-advance fail_event failed seq={_seq}: {_fe}")
-        return 0
-    # Issue #2118 复审：plugin/queue_remote 事件驱动路径下 `run_a2a_dispatch`
-    # 派发成功后才推进 stage：失败时 stage 保持当前节点，避免指向未运行的下游
-    if isinstance(_res, dict) and _res.get("async"):
-        # '已入队/已发 handoff' 非「下游已运行」——不提前写 stage，交由 listener 在
-        # dispatch_node 确认后按 stage_guard 推进；失败则由 _fail_event 保持原 stage。
-        log.info(f"auto-advance: async dispatch accepted, defer stage advance "
-                 f"issue={issue_id} {task.get('agent_type')}→{next_role} seq={_seq}")
-        return _seq
-    set_issue_stage(repo_key, issue_id, next_role, next_role, a2a_seq=_seq)
-    log.info(f"auto-advance: dispatched issue={issue_id} {task.get('agent_type')}"
-             f"→{next_role} seq={_seq} result={_res}")
-    return _seq
-
-
-def _auto_advance_async_enabled() -> bool:
-    """Issue #3927：complete 的 A2A 自动推进是否卸载到后台线程（M3 灰度开关）。
-
-    默认关闭以保持既有同步语义（技能/测试按 stage 同步回写断言）；生产灰度阶段
-    设 `COMPLETE_A2A_ASYNC=1` 后，A2A 派发不再占用 complete 请求线程。
-    """
-    return os.environ.get("COMPLETE_A2A_ASYNC", "").strip().lower() in (
-        "1", "true", "yes", "on")
-
-
-def _run_auto_advance_after_complete(task: dict, output: dict | None,
-                                     result_text: str) -> dict:
-    try:
-        _adv = _auto_advance_after_complete(task, output=output,
-                                            result_text=result_text or "")
-        if _adv.get("action") in ("a2a", "recheck"):
-            log.info(f"complete_task: auto-advanced issue={task.get('issue_id')} "
-                     f"agent={task.get('agent_type')} action={_adv.get('action')} "
-                     f"next={_adv.get('next_role')} round={_adv.get('round')} "
-                     f"seq={_adv.get('seq')}")
-        return _adv
-    except Exception as _e:  # noqa: BLE001 - 自动推进失败不阻断终态
-        log.warning(f"complete_task: auto-advance failed: {_e}")
-        return {"action": "none", "reason": f"error: {_e}"}
-
-
-def _schedule_auto_advance_after_complete(task: dict, output: dict | None,
-                                          result_text: str):
-    """Issue #3927：锁外/请求线程外执行 auto-advance（A2A 外呼不占 complete 线程）。"""
-    if _auto_advance_async_enabled():
-        threading.Thread(
-            target=_run_auto_advance_after_complete,
-            args=(task, output, result_text or ""),
-            name=f"auto-advance:{task.get('id') or task.get('event_seq') or '?'}",
-            daemon=True,
-        ).start()
-        return None
-    return _run_auto_advance_after_complete(task, output, result_text or "")
 
 
 def _worker_failure_phrasing(task, result_text, result_show, exit_code):
@@ -9022,19 +8341,6 @@ def complete_task(task_id, result_text, exit_code=0, usage=None,
     except Exception:
         pass
     task = get_task(task_id)
-    # Issue #5425：续跑等待态（已发起 HANDOFF_RESUME 且 status 非 running）不接受
-    # 迟到收尾——旧流/旧客户端 complete 会杀掉还在排队的续跑轮。续跑轮自身（running）
-    # 及未发起续跑的任务完全不受影响。
-    if task and task.get("status") != "running":
-        try:
-            from src.domains.runtime.handoff_guard import resume_pending
-
-            if resume_pending(task):
-                log.info(f"Task {task_id} awaits handoff resume (status={task.get('status')}), "
-                         f"skip stale complete_task (result={(result_text or '')[:60]})")
-                return
-        except Exception as _rp:  # noqa: BLE001 - 保护判定失败保持既有行为
-            log.debug(f"complete_task resume guard skipped task={task_id}: {_rp}")
     # 可见性（P1）：引擎「疑似提前结束」（模型输出后静默、无收尾记录）时任务仍算
     # completed（exit 0），但把标记显式落到 agent_tasks.errors + 事件 result 前缀，
     # 让「跑绿了但可能没干完」在任务详情/事件列表里一眼可见。
@@ -9140,23 +8446,7 @@ def complete_task(task_id, result_text, exit_code=0, usage=None,
     except Exception as _asbe:  # noqa: BLE001 - 分类失败保持既有收尾语义
         _asb_reason = None
         log.debug(f"complete_task: account security detect skipped task={task_id}: {_asbe}")
-    if (task and (task.get("agent_type") or "") == "coding"
-            and (exit_code == 0 or (_revive_to_success and not _asb_reason))):
-        from src.domains.runtime.engine.delivery_verify import (
-            is_a2a_entered, verify_coding_delivery_safe)
-        # safe 入口：未命中清单直接放行；命中清单异常才 fail-closed（不误杀其他工作流）
-        # Issue #6390：A2A 进入的 coding 任务同样走核实（不受 skill 清单限制），
-        # 无关联 PR 即零交付。
-        _dv_result = verify_coding_delivery_safe(
-            task.get("repo_key") or "", task.get("issue_id") or "",
-            "coding", task.get("skill") or "",
-            is_a2a_entered(task.get("event_type")))
-    from src.domains.runtime.engine.delivery_verify import is_delivery_unverified
-    _dv_failed = is_delivery_unverified(_dv_result)
-    if _dv_failed:
-        exit_code = 1
-        log.warning(f"Task {task_id}: coding delivery unverified "
-                    f"(code={_dv_result['code']}), overriding exit_code to 1")
+    _dv_failed = False
     # Issue #5370：codearts 拒绝写 + 零产出（worker 侧已核实「输出含拒绝写证据 ∧ 工作区
     # 无 git 改动/commit」，随 complete 上报 write_denied）→ 不得记为纯成功。复用 #4440
     # 的 fail-closed 结构：exit_code=1 + 结构化错误码 CODEARTS_WRITE_DENIED + 原因码
@@ -9299,7 +8589,6 @@ def complete_task(task_id, result_text, exit_code=0, usage=None,
     if task and task.get("event_seq"):
         try:
             from src.api.event_store import parse_agent_output_json, update_event_complete
-            from src.api.event_archive import finalize_event_archive
             output = parse_agent_output_json(result_text or "")
             _output_structured = output
             # 结构化产出修复：exit_code 非 0 但有完整结构化输出（actions+conclusion）
@@ -9330,10 +8619,6 @@ def complete_task(task_id, result_text, exit_code=0, usage=None,
                     duration = round((datetime.now(timezone.utc) - s).total_seconds(), 1)
             except Exception:
                 pass
-            finalize_event_archive(task["repo_key"], task["event_seq"], status,
-                                   exit_code, duration, output,
-                                   tokens=[_get_task_token(task)],
-                                   issue_num_hint=task.get("issue_id") or "")
             _conclusion = ""
             if output and output.get("conclusion"):
                 _conclusion = output["conclusion"]
@@ -9418,15 +8703,6 @@ def complete_task(task_id, result_text, exit_code=0, usage=None,
                                   task_id=task_id,
                                   repo_key=task.get("repo_key") or "",
                                   issue_id=task.get("issue_id") or "")
-            # Issue #656: 末节点完成后 → issue 级自动结单（全部节点 completed + 无阻断
-            # → stage=done / status=completed / completed_at 落库 + 联动关闭 VCS Issue；
-            # failed 阻断回退 pending_review 保留人工 confirm done 路径）
-            # Issue #2118：按 next/handoff 统一推进（组织节点 id != tag 时也能命中），
-            # 未显式 A2A 交办时自动派发下一节点，避免流水线停在当前节点。
-            if status == "completed" and task.get("issue_id"):
-                # Issue #3927：A2A 派发已移出 db_lock；灰度开关下发到后台线程，
-                # 避免网络外呼长尾继续占用 complete 请求线程。
-                _schedule_auto_advance_after_complete(task, output, result_text or "")
         except Exception as e:
             log.warning(f"complete_task finalize failed: {e}")
     # 疑似提前结束：标记落到 agent_tasks.errors（任务详情可见）；状态仍是 completed。
@@ -9544,8 +8820,6 @@ def complete_task(task_id, result_text, exit_code=0, usage=None,
         try:
             from src.domains.runtime.pipeline.event_pipeline import (
                 _post_result_to_issue, _issue_num_from,
-                _sync_issue_comments_to_conversation,
-                _post_subtask_completion_to_parent, _post_all_subtasks_done,
             )
             from src.kernel.repo_key import from_repo_key
             _issue_id = task["issue_id"]
@@ -9566,60 +8840,54 @@ def complete_task(task_id, result_text, exit_code=0, usage=None,
                     _concl = ""
                 from src.kernel.account_security import block_post_text
                 _post_text = block_post_text(_asb_reason, _concl or _result_text)
-            # 0. 多任务模式：父 Issue Agent 完成 → stage=done
-            if _agent_type == "issue" and not _asb_reason:
+            # 回帖、部署登记与下游推进全部由画布节点与能力模块承担
+            from src.domains.runtime.pipeline.flow_orchestrator import (
+                resolve_task_flow_info, run_flow_post_completion)
+            _evt_pl_obj = {}
+            _ev_seq_int = int(task.get("event_seq") or 0)
+            if _ev_seq_int > 0:
                 try:
-                    from src.api.session_store import is_subtask_mode_enabled, set_issue_stage
-                    if is_subtask_mode_enabled(_repo_key, _issue_id):
-                        set_issue_stage(_repo_key, _issue_id, "pending_review", "issue")
-                        log.info(f"Multi-task mode: parent issue {_issue_id} stage=done (subtasks will trigger independently)")
-                except Exception as _se:
-                    log.warning(f"complete_task multi-task stage=done failed: {_se}")
-            # 1. 系统回帖（R18.6.10: 走 handler.post_issue_comment()）
-            if _issue_num and _repo_key:
+                    import json as _json_fp
+                    with db_lock:
+                        _ec_fp = _rt_db.cursor()
+                        _er_fp = _ec_fp.execute("SELECT payload FROM events WHERE seq=?", (_ev_seq_int,)).fetchone()
+                    if _er_fp and _er_fp[0]:
+                        _p_fp = _json_fp.loads(_er_fp[0])
+                        if isinstance(_p_fp, dict):
+                            _evt_pl_obj = _p_fp
+                except Exception:
+                    _evt_pl_obj = {}
+            _flow_driven, _flow_graph_obj, _flow_scene_id, _flow_step_id = resolve_task_flow_info(
+                _repo_key or "",
+                issue_id=_issue_id or "",
+                scene_id=task.get("scene_id") or "",
+                flow_step_id=task.get("flow_step_id") or "",
+                agent_type=_agent_type or "",
+                event_payload=_evt_pl_obj,
+            )
+            if _flow_graph_obj and not _asb_reason:
                 try:
-                    from src.kernel.token_resolver import TokenResolver, create_action_handler
-                    from src.domains.mgmt.public import create_provider_from_repo_key
-                    _p = create_provider_from_repo_key(_repo_key)
-                    # R25.3: 回帖链用 resolve_config_level（不走过期短路），保留 best-effort 行为
-                    _r = TokenResolver(_p).resolve_config_level(_repo_key)
-                    _r.issue_id = _issue_id
-                    _h = create_action_handler(_r)
-                    if _h:
-                        _h.post_issue_comment(_repo_key, _issue_num, _post_text or "任务已完成。", _r, _agent_type)
-                    elif _token:
-                        # 无 handler（无 token 配置）→ fallback 直接调 _post_result_to_issue
-                        from src.domains.runtime.pipeline.event_pipeline import _post_result_to_issue
-                        _post_result_to_issue(_repo, _issue_num, _post_text, _token, _agent_type,
-                                              agent_result=True, task_id=task_id,
-                                              seq=task.get("event_seq"))
-
-                except Exception as _pe:
-                    log.warning(f"complete_task: handler.post_issue_comment failed: {_pe}")
-                    # fallback 到直接调用
-                    if _token:
-                        from src.domains.runtime.pipeline.event_pipeline import _post_result_to_issue
-                        _post_result_to_issue(_repo, _issue_num, _post_text, _token, _agent_type,
-                                              agent_result=True, task_id=task_id,
-                                              seq=task.get("event_seq"))
-
-            # 2. 子任务 SRE 完成 → 登记到父 Issue
-            if _agent_type == "sre" and _issue_num and _token and not _asb_reason:
-                try:
-                    from src.api.session_store import get_parent_issue, get_subtask_issues
-                    _parent = get_parent_issue(_repo_key, _issue_id)
-                    if _parent:
-                        _parent_num = _issue_num_from(_parent)
-                        _sub_num = _issue_num
-                        if _parent_num and _sub_num and _repo:
-                            _post_subtask_completion_to_parent(_repo, _sub_num, _parent_num, _result_text, _token)
-                            _subs = get_subtask_issues(_repo_key, _parent)
-                            _all_done = all(s.get("stage") == "done" or s.get("issue_id") == _issue_id for s in _subs)
-                            if _all_done and len(_subs) > 0:
-                                _post_all_subtasks_done(_repo, _parent_num, _subs, _token)
-                except Exception as _se:
-                    log.warning(f"complete_task subtask post failed: {_se}")
-            # 3. 同步结果到任务会话
+                    run_flow_post_completion(
+                        _flow_graph_obj,
+                        _flow_scene_id,
+                        _flow_step_id,
+                        repo_key=_repo_key or "",
+                        repository=_repo or _repo_key or "",
+                        issue_id=_issue_id or "",
+                        issue_num=_issue_num or "",
+                        pr_num=task.get("pr_number") or "",
+                        title=str(task.get("title") or ""),
+                        account=task.get("account") or "",
+                        agent_type=_agent_type or "",
+                        task_id=task_id or "",
+                        event_seq=int(task.get("event_seq") or 0),
+                        result_text=_result_text or _post_text or "",
+                        summary_text=_post_text or _result_text or "",
+                        token=_token or "",
+                        source_tag="complete_task",
+                    )
+                except Exception as _fa_err:
+                    log.warning(f"complete_task flow downstream actions failed: {_fa_err}")
             if _issue_num and _result_text:
                 try:
                     from src.kernel.session_manager import db as _db, db_lock as _dl, add_message as _am
@@ -9632,33 +8900,6 @@ def complete_task(task_id, result_text, exit_code=0, usage=None,
                         _am(_row[0], "agent", f"[{_agent_type.upper()} Agent] {_result_text[:3000]}")
                 except Exception as _se:
                     log.warning(f"complete_task sync to conversation failed: {_se}")
-            # 4. 拉取 Issue 评论同步到会话（账号安全拦截时跳过，避免无意义上游调用）
-            if _issue_num and _repo and _token and not _asb_reason:
-                try:
-                    _sync_issue_comments_to_conversation(_repo_key, _issue_num, _token, _agent_type, _repo)
-                except Exception as _se:
-                    log.warning(f"complete_task sync issue comments failed: {_se}")
-            # 5. VOD 智能推荐完成 → redispatch（remote worker 模式下 _execute_agent 不执行，此处补触发）
-            if _agent_type == "vod" and _result_text and _issue_id and not _asb_reason:
-                try:
-                    _handle_vod_recommend_complete(_repo_key, _issue_id, _result_text, task_id, task, _token)
-                except Exception as _se:
-                    log.warning(f"complete_task vod recommend handler failed: {_se}")
-            # 6. Issue #468: SRE 完成 → 从 result_text 提取部署 URL 登记到 managed_repos.deploy_url
-            #    （remote worker 模式下 _execute_agent 不执行，此处与直连路径统一调用共享函数）
-            if _agent_type == "sre" and _result_text and not _asb_reason:
-                try:
-                    from src.domains.runtime.pipeline.event_pipeline import register_sre_deploy_url
-                    register_sre_deploy_url(_repo_key, _result_text)
-                except Exception as _se:
-                    log.warning(f"complete_task sre deploy_url register failed: {_se}")
-                # Issue #482: 场景级登记——按 issue 绑定 scene_id 更新
-                # devops_pipeline_scene.deploy_url（无绑定/失败不影响收尾主流程）
-                try:
-                    from src.domains.runtime.pipeline.event_pipeline import register_scene_deploy_url
-                    register_scene_deploy_url(_repo_key, _issue_id, _result_text)
-                except Exception as _se:
-                    log.warning(f"complete_task scene deploy_url register failed: {_se}")
         except Exception as _pe:
             log.warning(f"complete_task post-completion hooks failed: {_pe}")
     # 可观察性埋点：任务到达终态
@@ -9903,17 +9144,6 @@ def _finalize_stream_end_locked(task_id: str, fallback_text: str = "", exit_code
         return revive_timeout_task(task_id, fallback_text or "", exit_code, usage=usage or {})
     if _st in TASK_TERMINAL_STATUSES:
         return False
-    # 架构守护 #2979 F6：续跑回队后（status=queued + HANDOFF_RESUME 标记），
-    # 无 run_token 的老 worker 迟到流收尾不应把 attempt 推到 2 / 提前发升级卡片。
-    # complete_task 侧已有 resume_pending 守卫；此处补齐入口侧同款守卫。
-    try:
-        from src.domains.runtime.handoff_guard import resume_pending
-        if resume_pending(task):
-            log.info(f"finalize_by_stream_end: task {task_id} awaits handoff resume, "
-                     f"skip stale stream-end (status={_st})")
-            return False
-    except Exception as _rp:  # noqa: BLE001 - 守卫失败不阻断正常收尾
-        log.debug(f"finalize resume_pending guard skipped task={task_id}: {_rp}")
     # 单闸门（QA #2979 CS2-05 修正注释）：交接判定/续跑/升级仅此入口——流收尾。
     # 缺交接 → 立即告警（alert_at=1），然后**照常收尾**，不把任务挂在 running。
     # Issue #5425 R1：首次缺交接先尝试「原会话续跑一次」；续跑轮尚未收尾时
@@ -9941,52 +9171,6 @@ def _finalize_stream_end_locked(task_id: str, fallback_text: str = "", exit_code
             _failed_run = True
             log.info(f"finalize_by_stream_end: task {task_id} ended exit_code={exit_code} "
                      f"without structured output, skip handoff gate (failed run)")
-    try:
-        from src.domains.runtime import handoff_guard as _hg
-        if _failed_run:
-            _rep = {"status": _hg.STATUS_NOT_REQUIRED, "reason": "run_failed"}
-        else:
-            _rep = _hg.check_task_handoff(task)
-        if _rep.get("status") == _hg.STATUS_MISSING:
-            # 缺交接不代交办：续跑一次，把交棒出口（a2a / pending_review /
-            # awaiting_input）回灌给 agent 补；不可续跑才升级告警。
-            _miss = _hg.register_missing_handoff(task, alert_at=1) or {}
-            _sent = False
-            # 流结束路径 alert_at=1 会让首次缺交接立即 should_alert；续跑优先于告警：
-            # 先尝试续跑一次，成功则不收尾、不告警；不可续跑才升级。
-            if (_miss.get("attempt") or 0) == 1:
-                _resume = _hg.resume_missing_handoff(
-                    task, dict(_rep, attempt=1), source="stream_end") or {}
-                try:
-                    from src.kernel.handoff_metrics import observe_resume
-
-                    observe_resume("started" if _resume.get("started")
-                                   else (_resume.get("reason") or "skipped"))
-                except Exception:  # noqa: BLE001 - 指标失败不影响收尾
-                    pass
-                if _resume.get("started"):
-                    log.info(f"finalize_by_stream_end: task {task_id} requeued for "
-                             f"handoff resume (node={_rep.get('node')})")
-                    return False
-                _miss["should_alert"] = True   # 续跑不可用 → 升级告警
-            if _miss.get("should_alert"):
-                _sent = bool(_hg.notify_missing_handoff(
-                    task, dict(_rep, attempt=_miss.get("attempt") or 0)))
-                if _sent:
-                    _hg.mark_alerted(task, _miss.get("attempt") or 0)
-            try:  # 指标与端点路径同口径（A13）
-                from src.kernel.handoff_metrics import observe_alert, observe_check
-
-                observe_check(_hg.STATUS_MISSING)
-                observe_alert("sent" if _sent else "deferred")
-            except Exception:  # noqa: BLE001 - 指标失败不影响收尾
-                pass
-            log.info(f"finalize_by_stream_end: task {task_id} completes with missing handoff "
-                     f"(attempt={_miss.get('attempt')}, "
-                     f"should_alert={_miss.get('should_alert')}, "
-                     f"notified={_sent}, node={_rep.get('node')})")
-    except Exception as e:  # noqa: BLE001 - 闸门异常不得阻断正常收尾
-        log.warning(f"finalize_by_stream_end: handoff gate skipped task={task_id}: {e}")
     result_text = fallback_text or ""
     if task.get("self_reported") == 1 and task.get("result_text"):
         _stored = task.get("result_text") or ""
@@ -10123,25 +9307,6 @@ def enrich_task_on_late_report(task_id: str, result_text: str = "") -> str:
     # failed：仅占位失败可提升
     if task.get("exit_code") not in (0, None):
         return "already"
-    # Issue #4440：提升为 completed 前必须核实交付（无 PR / 查询失败不得记成功）。
-    from src.domains.runtime.engine.delivery_verify import (
-        delivery_unverified_error_entry, is_a2a_entered, is_delivery_unverified,
-        verify_coding_delivery_safe)
-    _dv = verify_coding_delivery_safe(
-        task.get("repo_key") or "", task.get("issue_id") or "",
-        task.get("agent_type") or "", task.get("skill") or "",
-        is_a2a_entered(task.get("event_type")))
-    if is_delivery_unverified(_dv):
-        try:
-            from src.domains.runtime.engine.transient_retry import _append_task_error
-            _append_task_error(
-                task_id, delivery_unverified_error_entry(_dv, task.get("skill") or ""))
-        except Exception as e:
-            log.warning(f"enrich late report: record delivery unverified failed for "
-                        f"{task_id}: {e}")
-        log.warning(f"enrich late report: task {task_id} promotion blocked by delivery "
-                    f"verify (code={_dv.get('code')}), keep failed")
-        return "blocked"
     _set_task_late_result(task_id, task, structured, status="completed")
     return "promoted"
 
@@ -10233,103 +9398,6 @@ def overwrite_task_result(task_id: str, result_text: str, expected_result_text: 
     else:
         log.info(f"task {task_id} self-report overwrite conflict (status or expected_result_text mismatch)")
     return "overwritten" if _ok else "conflict"
-
-
-def _handle_vod_recommend_complete(repo_key: str, issue_id: str, result_text: str,
-                                   task_id: str, task: dict, repo_gitcode_token: str = ""):
-    """VOD 智能推荐完成处理：解析 scene_id → 持久化 → 重派 VOD。
-
-    remote worker 模式下 _execute_agent 不执行，此函数在 complete_task 中补触发，
-    与 _execute_agent_inner 中的逻辑等价（event_pipeline.py L2261-2310）。
-    """
-    import re as _re
-    # 查 task prompt 判断是否为智能推荐任务
-    _task_prompt = ""
-    try:
-        from src.kernel.session_manager import db as _rdb, db_lock as _rdb_lock
-        with _rdb_lock:
-            c = _rt_db.cursor()
-            c.execute("SELECT prompt FROM agent_tasks WHERE id=?", (task_id,))
-            _trow = c.fetchone()
-            _task_prompt = _trow[0] if _trow else ""
-    except Exception:
-        pass
-    if not (_task_prompt and "智能推荐器" in _task_prompt and "{{SKILL_DIR}}" not in _task_prompt):
-        return  # 不是智能推荐任务，跳过
-
-    _rec_scene = ""
-    try:
-        from src.api.event_store import parse_agent_output_json
-        _scene_out = parse_agent_output_json(result_text) or {}
-        _rec_scene = _scene_out.get("scene_id", "") or ""
-    except Exception:
-        pass
-    if not _rec_scene:
-        _m_rec = _re.search(r'"scene_id"\s*:\s*"([^"]*)"', result_text)
-        _rec_scene = _m_rec.group(1) if _m_rec else ""
-
-    if not _rec_scene:
-        log.info(f"VOD recommend: no scene_id for {issue_id}, pipeline terminated")
-        return
-
-    from src.api.session_store import set_issue_scene
-    from src.domains.runtime.engine.engine_select import _repo_user_id
-    from src.domains.runtime.scene_owner_uid import resolve_scene_owner_uid
-    _vod_issue_creator = ""
-    try:
-        from src.kernel.session_manager import db as _evdb, db_lock as _evdb_lock
-        with _evdb_lock:
-            _ec = _rt_db.cursor()
-            _ec.execute(
-                "SELECT actor FROM events WHERE repo_key=? AND issue_id=? AND actor!='' "
-                "ORDER BY seq ASC LIMIT 1",
-                (repo_key, issue_id))
-            _erow = _ec.fetchone()
-            if _erow:
-                _vod_issue_creator = _erow[0] or ""
-    except Exception:
-        pass
-    # Issue #4486: resolve through the shared resolver and never write 0;
-    # None keeps the previously stored owner (empty when the issue is new).
-    _vod_uid = resolve_scene_owner_uid(
-        repo_key, _rec_scene, candidates=(_vod_issue_creator,),
-        preferred_uid=_repo_user_id(repo_key, issue_creator=_vod_issue_creator)) or None
-    set_issue_scene(repo_key, issue_id, _rec_scene, scene_user_id=_vod_uid)
-    log.info(f"VOD recommend: scene_id={_rec_scene} set for {issue_id} uid={_vod_uid or 'preserve'}")
-
-    from src.api.pipeline_config import get_first_node, get_pipeline_config
-    _vod_node = get_first_node(_rec_scene, repo_key=repo_key)
-    if not _vod_node:
-        _pcfg = get_pipeline_config(_rec_scene, repo_key=repo_key)
-        _nodes = (_pcfg or {}).get("nodes", [])
-        if _nodes:
-            _vod_node = _nodes[0]
-    if not _vod_node:
-        log.warning(f"VOD recommend: no vod node for scene={_rec_scene}, skip redispatch")
-        return
-
-    _vod_skill = _vod_node.get("skill", "vod")
-    log.info(f"VOD recommend: redispatch VOD with skill={_vod_skill} for {issue_id}")
-
-    # 构建 evt 给 _redispatch_vod_after_recommend（prompt_builder 需要 payload 字段）
-    _issue_num = str(issue_id).lstrip("#")
-    _evt = {
-        "repository": task.get("account") or "",
-        "issue_id": issue_id,
-        "payload": {"issue_number": _issue_num,
-                    "issue": {"number": native_issue_number(_issue_num) if is_native_issue_ident(_issue_num) else _issue_num}},
-    }
-    _runtime_id = task.get("runtime_id") or 0
-    # Issue #565: bot 建单只做场景判定不进执行棒——worker 侧 evt 是重建的、无原始标记，
-    # 按该 issue 首个事件 actor（建单人）是否 bot 还原 _bot_opened，
-    # _redispatch_vod_after_recommend 内据此短路重派（查询失败降级为不标记，人建单行为不变）。
-    try:
-        from src.domains.mgmt.public import get_all_bot_usernames  # 跨域走 owner public
-        _evt["_bot_opened"] = _vod_issue_creator in (get_all_bot_usernames() or [])
-    except Exception:
-        pass
-    from src.domains.runtime.pipeline.event_pipeline import _redispatch_vod_after_recommend
-    _redispatch_vod_after_recommend(repo_key, issue_id, _vod_skill, _evt, _runtime_id)
 
 
 def _fetch_issue_comments(repo_key: str, repo: str, issue_num: str, token: str) -> list:
@@ -11147,7 +10215,7 @@ def _notify_terminal_failure(task_id: str, task: dict, error, exit_code,
     retries = _terminal_failure_retry_count(task_id)
     url = ""
     try:
-        from src.domains.runtime.handoff_guard import event_detail_url
+        from src.kernel.config import event_detail_url
         url = event_detail_url(task)
     except Exception:
         url = ""
@@ -11522,7 +10590,6 @@ def fail_task(task_id, error, exit_code=-1, error_code: str = "", task_errors=No
     if task and task.get("event_seq"):
         try:
             from src.api.event_store import update_event_complete
-            from src.api.event_archive import finalize_event_archive
             # issue #403：耗尽后判死 → 分类失败摘要写 result（区分上游抖动 vs 配置错误）
             try:
                 from src.domains.runtime.engine.transient_retry import (
@@ -11556,10 +10623,6 @@ def fail_task(task_id, error, exit_code=-1, error_code: str = "", task_errors=No
                         model=str(task.get("engine_name_snapshot") or task.get("runtime_name") or ""))
             except Exception as _fe:
                 log.warning(f"fail_task: failure summary build failed for {task_id}: {_fe}")
-            finalize_event_archive(task["repo_key"], task["event_seq"], "failed",
-                                   exit_code, None, None,
-                                   tokens=[_get_task_token(task)],
-                                   issue_num_hint=task.get("issue_id") or "")
             from src.domains.runtime.agents.failure_info import failure_info_for_exit
             # Issue #5380：只对展示用 result 截断到 200 字；阶段归因必须看完整
             # error/errors（基线 reason= 常在 200 字之外），否则工作区阶段异常

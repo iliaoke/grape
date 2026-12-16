@@ -138,13 +138,21 @@ def strict_check_nodes(nodes) -> None:
 def resolve_current_node(task: dict, scene_cfg: dict | None):
     from src.domains.runtime.engine.engine_select import node_matches_agent_role
     role = str((task or {}).get("agent_type") or "").strip()
-    nodes = ((scene_cfg or {}).get("nodes")) or []
+    fg = (scene_cfg or {}).get("flow_graph") if isinstance((scene_cfg or {}).get("flow_graph"), dict) else None
+    nodes = [
+        {
+            **(n.get("config") or {}),
+            "id": str(n["id"]),
+            "tag": str((n.get("config") or {}).get("role") or n["id"]),
+            "enabled": n.get("enabled", True),
+        }
+        for n in ((fg or {}).get("nodes") or [])
+        if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("id")
+    ]
     if not role:
         return None, "任务无 agent_type，无法解析节点（跳过 artifacts 校验）"
     for n in nodes:
-        if not isinstance(n, dict):
-            continue
-        if node_matches_agent_role(n, role):
+        if n.get("id") == role or node_matches_agent_role(n, role):
             return n, ""
     return None, f"节点未匹配到角色 '{role}'（跳过 artifacts 校验，fail-open）"
 

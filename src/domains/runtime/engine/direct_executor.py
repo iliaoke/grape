@@ -280,7 +280,7 @@ def _materialize_workdir_and_skill_gate(*, ws: str, repo_key: str, agent_type: s
             from src.kernel.session_manager import db as _wdb, db_lock as _wdl
             with _wdl:
                 c = _wdb.cursor()
-                c.execute("UPDATE agent_tasks SET prompt=? WHERE id=? AND prompt=''", (prompt, task_id))
+                c.execute("UPDATE agent_tasks SET prompt=? WHERE id=?", (prompt, task_id))
                 _wdb.commit()
             log.info(f"Exec agent: prompt writeback OK for task={task_id}, rows={c.rowcount}")
         except Exception as _pe:
@@ -441,13 +441,9 @@ def _execute_agent_inner(repo_key: str, seq: int, agent_type: str,
     # pipeline 侧 helper 在此函数级延迟 import（模块级会成环）。
     from src.domains.runtime.pipeline.event_pipeline import (
         _fail_event, _inject_bot_agent_env, _inject_issue_pr_env, _inject_linked_repo_tokens,
-        _inject_scene_env, _inject_task_python_env, _issue_num_from, _post_all_subtasks_done,
-        _post_result_to_issue, _post_result_to_pr, _post_subtask_completion_to_parent,
-        _read_scene_linked_repos, _redispatch_vod_after_recommend, _submit_direct_linked_prs,
-        _sync_issue_comments_to_conversation, _update_direct_task, get_agent_display_name,
-        resolve_actor_account,
-        get_agent_workdir, register_scene_deploy_url, register_sre_deploy_url,
-        _pr_num_for_evt,
+        _inject_scene_env, _inject_task_python_env, _issue_num_from,
+        _read_scene_linked_repos, _update_direct_task, get_agent_display_name,
+        resolve_actor_account, get_agent_workdir, _pr_num_for_evt,
     )
     from src.domains.runtime.engine.executor import stream_devops_agent
     from src.kernel.prompt_builder import build_devops_agent_prompt
@@ -549,7 +545,6 @@ def _execute_agent_inner(repo_key: str, seq: int, agent_type: str,
     agent_name = get_agent_display_name(agent_type)
 
     try:
-        from src.kernel.prompt_builder import build_devops_agent_prompt
         evt["repo_key"] = repo_key
         evt["issue_id"] = issue_id
         # 智能推荐等入队时已构建 prompt 的任务（local_claimer 认领的广播任务）：
@@ -576,8 +571,7 @@ def _execute_agent_inner(repo_key: str, seq: int, agent_type: str,
             # Issue #5999：soul-only 任务不把 agent_type 当技能名，也不产出 Skill 段。
             _soul_text = str(evt.get("_soul") or "").strip()
             _soul_name = str(evt.get("_soul_name") or "").strip()
-            _skills_arg = ([skill_name] if skill_name
-                           else ([] if _soul_text else [agent_type]))
+            _skills_arg = [skill_name] if skill_name else []
             prompt = build_devops_agent_prompt(
                 evt, [], "", _skills_arg,
                 skill_path=evt.get("_skill_path", ""), runtime_id=runtime_id,
@@ -703,19 +697,45 @@ def _execute_agent_inner(repo_key: str, seq: int, agent_type: str,
     # Issue #2514：direct 入口与 worker 同语义——复用闸门依赖 task_id 存档证据，
     # 基线分叉/不可达必须显式上抛（顶层兜底把 event/task 标 failed），不静默复用错基线。
     from src.domains.runtime.engine.repogit import WorkspaceBaselineError as _WsBaselineError
+    def _emit_stage_log(text: str):
+        """将引擎启动前的阶段进度实时推送到 task_messages（SSE 立即展示，不再空白等待 20~30s）。"""
+        if not task_id or not text:
+            return
+        try:
+            from src.domains.runtime.engine.service import report_messages
+            report_messages(task_id, [{"type": "log", "data": {"text": text}}])
+        except Exception:
+            pass
+
     try:
         from src.domains.runtime.engine import repogit
         _gnum = repogit.issue_num_from(issue_id)
         # Issue #3752：建树门禁只按「git agent + Issue 号」，去掉 `issue_session_id` 依赖。
         # 旧门禁在会话 id 缺失的派发上直接跳过建树 → 目标仓永远没有 feat/issue-<N>
         # worktree；与 worker 侧同源（两入口口径必须一致）。
-        _wt_wanted = bool(repogit.is_git_agent(agent_type) and _gnum)
+        _wt_wanted = bool(repogit.is_git_agent(agent_type, env=env_extra) and _gnum)
+        _ws_mode = "create"
         if _wt_wanted:
+            _base_exists = os.path.isdir(repogit.repo_base_dir(repo_key))
+            _target_wt_dir = repogit.issue_dir_for(repo_key, agent_type, _gnum, pr_number=_pr_num)
+            _wt_existed = bool(
+                os.path.isdir(_target_wt_dir)
+                and os.path.exists(os.path.join(_target_wt_dir, ".git"))
+            )
+            if _base_exists and _wt_existed:
+                _ws_mode = "reuse"
+                _emit_stage_log(f"⏳ 正在增量同步远程提交并校验已有工作区（{repo_key}）...")
+            elif _base_exists:
+                _ws_mode = "checkout"
+                _emit_stage_log(f"⏳ 正在增量同步本地镜像并检出隔离工作区（{repo_key}）...")
+            else:
+                _ws_mode = "clone"
+                _emit_stage_log(f"⏳ 正在首次克隆远程仓库并创建隔离工作区（{repo_key}）...")
             _wb = env_extra.get("GRAPE_WORK_BRANCH", "")
             _is_inspector = repogit.is_inspector_agent(agent_type)
             # Issue #6038：PR 触发的 coding 优化任务同样注入被审 PR head，物化侧据此
             # 把 worktree 同步到 head.sha（不再停留在仅含基线的 PR 维度分支）。
-            _delivery_ctx = bool(_is_inspector or agent_type == "coding")
+            _delivery_ctx = bool(_is_inspector or _wt_wanted)
             _wt = repogit.ensure_issue_worktree(
                 repo_key, agent_type, _gnum,
                 token=repo_gitcode_token, work_branch=_wb,
@@ -728,7 +748,7 @@ def _execute_agent_inner(repo_key: str, seq: int, agent_type: str,
 if (_delivery_ctx or _pr_num) else "",
                 delivery_ref=(env_extra.get("GRAPE_REVIEW_HEAD_REF") or "").strip()
                 if (_delivery_ctx or _pr_num) else "",
-                author_pr_head=bool(agent_type == "coding" and _pr_num),
+                author_pr_head=bool(_wt_wanted and not _is_inspector and _pr_num),
                 no_progress_task={"repo_key": repo_key, "skill": skill_name or "",
                                   "env_extra": env_extra},
                 event_seq=seq)
@@ -965,17 +985,109 @@ if (_delivery_ctx or _pr_num) else "",
     # `.knowledge` 与 `_skill_consistency` 校验一并搬（不能只移一半），否则目标目录
     # 先被物化占住 → worktree add 报 already exists。
     # agent_logs 随调用传入：#564/#887 标注在物化之后写入（读侧随写侧，复审 Required）。
+    _ws_ready_msg = (
+        "✅ 已复用隔离工作区，正在物化项目知识与能力技能..."
+        if locals().get("_ws_mode") == "reuse"
+        else (
+            "✅ 隔离工作区检出就绪，正在物化项目知识与能力技能..."
+            if locals().get("_ws_mode") == "checkout"
+            else "✅ 工作区就绪，正在物化项目知识与能力技能..."
+        )
+    )
+    _emit_stage_log(_ws_ready_msg)
     try:
         prompt, _mat_ok = _materialize_workdir_and_skill_gate(
             ws=ws, repo_key=repo_key, agent_type=agent_type, skill_name=skill_name,
             evt=evt, issue_id=issue_id, prompt=prompt,
-            engine_name=inst_name or backend or "", seq=seq, task_id=task_id,
+            engine_name=backend or inst_name or "", seq=seq, task_id=task_id,
             agent_logs=agent_logs)
     except Exception as _mate:
         log.warning(f"Exec agent: direct workdir materialize failed: {_mate}")
         _mat_ok = True  # 物化异常降级放行（Issue #564：不静默空注入，已由 _materialize 记日志）
     if not _mat_ok:
         return
+    _emit_stage_log("✅ 技能与上下文物化完成，正在校验运行环境...")
+
+    # 全 Skill 化：direct 本地直连执行端与 worker 端同口径注入 .skills/*/scripts/run.py 所需环境变量
+    # （GRAPE_REPO_KEY / GRAPE_ISSUE_NUMBER / GRAPE_PR_NUMBER / GRAPE_TARGET_TYPE / GRAPE_VCS_TOKEN /
+    #  GRAPE_SERVER_URL / GRAPE_TASK_ID / GRAPE_EVENT_SEQ / GRAPE_FLOW_* / DEVOPS_SKILLS_DIR + 仓库 Secrets）
+    try:
+        from src.domains.runtime.engine.skill_materialize import (
+            _normalize_engine_key,
+            resolve_external_opencode_config_dir,
+            resolve_workspace_skill_dir,
+        )
+        _skill_dir_d = resolve_workspace_skill_dir(ws, engine_name)
+        if not os.path.isdir(_skill_dir_d):
+            _fallback_sd = os.path.join(ws, ".skills")
+            if os.path.isdir(_fallback_sd):
+                _skill_dir_d = _fallback_sd
+        if os.path.isdir(_skill_dir_d):
+            env_extra.setdefault("DEVOPS_SKILLS_DIR", _skill_dir_d)
+        if _normalize_engine_key(engine_name) == "opencode":
+            _ext_oc_dir = resolve_external_opencode_config_dir(ws)
+            if _ext_oc_dir and os.path.isdir(_ext_oc_dir):
+                env_extra["OPENCODE_CONFIG_DIR"] = _ext_oc_dir
+        _rk_d = str(repo_key or "").strip()
+        if _rk_d:
+            env_extra.setdefault("GRAPE_REPO_KEY", _rk_d)
+        _inum_d = str(issue_id or "").lstrip("#").strip()
+        if _inum_d.isdigit() and _inum_d != "0":
+            env_extra.setdefault("GRAPE_ISSUE_NUMBER", _inum_d)
+        _pnum_d = str(_pr_num or "").lstrip("#").strip()
+        if _pnum_d.isdigit() and _pnum_d != "0":
+            env_extra.setdefault("GRAPE_PR_NUMBER", _pnum_d)
+        _ev_type_d = str((evt or {}).get("type") or env_extra.get("DEVOPS_EVENT_TYPE") or "").strip().lower()
+        if (
+            "pull_request" in _ev_type_d
+            or "merge_request" in _ev_type_d
+            or _ev_type_d.startswith("pr")
+            or "_pr_" in _ev_type_d
+            or (_pnum_d.isdigit() and _pnum_d != "0" and not (_inum_d.isdigit() and _inum_d != "0"))
+        ):
+            env_extra.setdefault("GRAPE_TARGET_TYPE", "pr")
+        elif _inum_d.isdigit() and _inum_d != "0":
+            env_extra.setdefault("GRAPE_TARGET_TYPE", "issue")
+        _tok_d = str(repo_gitcode_token or "").strip()
+        if _tok_d:
+            env_extra.setdefault("GRAPE_VCS_TOKEN", _tok_d)
+        _srv_d = str(os.environ.get("GRAPE_SERVER_URL") or os.environ.get("RUNTIME_SERVER_URL") or "http://127.0.0.1:3000").strip()
+        if _srv_d:
+            env_extra.setdefault("GRAPE_SERVER_URL", _srv_d)
+        if task_id:
+            env_extra.setdefault("GRAPE_TASK_ID", str(task_id))
+        if seq:
+            env_extra.setdefault("GRAPE_EVENT_SEQ", str(seq))
+        _pl_d = (evt or {}).get("payload")
+        if isinstance(_pl_d, str) and _pl_d.strip().startswith("{"):
+            try:
+                _pl_d = json.loads(_pl_d)
+            except Exception:
+                _pl_d = {}
+        if not isinstance(_pl_d, dict):
+            _pl_d = {}
+        for _fk, _ek in (
+            ("flow_run_id", "GRAPE_FLOW_RUN_ID"),
+            ("flow_step_id", "GRAPE_FLOW_STEP_ID"),
+            ("scene_id", "GRAPE_SCENE_ID"),
+            ("a2a_correlation_id", "GRAPE_A2A_CORRELATION_ID"),
+            ("a2a_hop_count", "GRAPE_A2A_HOP_COUNT"),
+            ("a2a_task_id", "GRAPE_A2A_TASK_ID"),
+            ("a2a_source_repo", "GRAPE_A2A_SOURCE_REPO"),
+        ):
+            _fv_d = str((evt or {}).get(_fk) or _pl_d.get(_fk) or "").strip()
+            if _fv_d:
+                env_extra.setdefault(_ek, _fv_d)
+        if _rk_d:
+            try:
+                from src.domains.mgmt.routes.settings import load_repo_secrets as _load_secrets_d
+                for _sk_d, _sv_d in (_load_secrets_d(_rk_d) or {}).items():
+                    if _sk_d and _sv_d:
+                        env_extra.setdefault(_sk_d, _sv_d)
+            except Exception:
+                pass
+    except Exception as _gse_d:
+        log.warning(f"Exec agent: builtin skill env inject failed: {_gse_d}")
 
     # Issue #1954：direct QA 前置 sha 门禁独立执行，建树/上下文注入异常不得跳过阻断。
     if _is_inspector and _wt:
@@ -1124,7 +1236,7 @@ if (_delivery_ctx or _pr_num) else "",
     try:
         from src.domains.runtime.engine import repogit
         _linked_repos_env_dr = env_extra.get("GRAPE_LINKED_REPOS", "")
-        if _linked_repos_env_dr and agent_type in ("coding", "sre", "qa"):
+        if _linked_repos_env_dr and repogit.is_git_agent(agent_type, env=env_extra):
             import json as _json_lr_dr
             _linked_repos_list_dr = _json_lr_dr.loads(_linked_repos_env_dr) if _linked_repos_env_dr else []
             if _linked_repos_list_dr:
@@ -1217,6 +1329,7 @@ if (_delivery_ctx or _pr_num) else "",
             log.debug(f"direct exec status probe failed (seq={seq}): {_pe}")
         return ""
 
+    _emit_stage_log(f"🚀 正在启动引擎（{inst_name or backend or 'opencode'}），等待模型首帧输出...")
     try:
         for evt_type, data in stream_devops_agent(
             prompt, ws, session_id=oc_session_id,
@@ -1289,62 +1402,6 @@ if (_delivery_ctx or _pr_num) else "",
                         _exec_done_error_frames = [_attr_entry] + list(_exec_done_error_frames)
                 _exec_done_stderr = d.get("stderr") or ""
                 log.info(f"Agent done: [Agent:{agent_type}|repo:{repo_name}] exit={exit_code}, text_len={len(final_text)}, new_oc_session={new_oc_session_id[:20] if new_oc_session_id else 'none'}")
-                # 智能推荐完成处理：解析 scene_id → 持久化 → 重派 VOD
-                if agent_type == "vod" and final_text and issue_id:
-                    _task_prompt = ""
-                    try:
-                        from src.kernel.session_manager import db as _rdb, db_lock as _rdb_lock
-                        with _rdb_lock:
-                            c = _rdb.cursor()
-                            c.execute("SELECT prompt FROM agent_tasks WHERE id=?", (task_id,))
-                            _trow = c.fetchone()
-                            _task_prompt = _trow[0] if _trow else ""
-                    except Exception:
-                        pass
-                    # 判断是否为智能推荐任务：prompt 含"智能推荐器"且无 {{SKILL_DIR}}
-                    if _task_prompt and "智能推荐器" in _task_prompt and "{{SKILL_DIR}}" not in _task_prompt:
-                        try:
-                            import re as _re
-                            _rec_scene = ""
-                            # 优先解析 JSON
-                            try:
-                                from src.api.event_store import parse_agent_output_json
-                                _scene_out = parse_agent_output_json(final_text) or {}
-                                _rec_scene = _scene_out.get("scene_id", "") or ""
-                            except Exception:
-                                pass
-                            # 正则兜底
-                            if not _rec_scene:
-                                _m_rec = _re.search(r'"scene_id"\s*:\s*"([^"]*)"', final_text)
-                                _rec_scene = _m_rec.group(1) if _m_rec else ""
-                            if _rec_scene:
-                                from src.api.session_store import set_issue_scene
-                                from src.domains.runtime.engine.engine_select import _repo_user_id
-                                from src.domains.runtime.scene_owner_uid import resolve_scene_owner_uid
-                                # Issue #4486: never write 0 as the owner; None preserves it.
-                                _vod_uid = resolve_scene_owner_uid(
-                                    repo_key, _rec_scene, candidates=(evt.get("actor", ""),),
-                                    preferred_uid=_repo_user_id(repo_key, issue_creator=evt.get("actor", ""))) or None
-                                set_issue_scene(repo_key, issue_id, _rec_scene, scene_user_id=_vod_uid)
-                                log.info(f"智能推荐完成: scene_id={_rec_scene} set for {issue_id} uid={_vod_uid or 'preserve'}")
-                                # 重派 VOD（用匹配场景的 vod 技能）
-                                from src.api.pipeline_config import get_first_node, get_pipeline_config
-                                _vod_node = get_first_node(_rec_scene, repo_key=repo_key)
-                                if not _vod_node:
-                                    _pcfg = get_pipeline_config(_rec_scene, repo_key=repo_key)
-                                    _nodes = (_pcfg or {}).get("nodes", [])
-                                    if _nodes:
-                                        _vod_node = _nodes[0]
-                                if _vod_node:
-                                    _vod_skill = _vod_node.get("skill", "vod")
-                                    log.info(f"智能推荐完成: redispatch VOD with skill={_vod_skill} for {issue_id}")
-                                    _redispatch_vod_after_recommend(repo_key, issue_id, _vod_skill, evt, runtime_id)
-                                else:
-                                    log.warning(f"智能推荐完成: no vod node for scene={_rec_scene}, skip redispatch")
-                            else:
-                                log.info(f"智能推荐完成: no scene_id for {issue_id}, pipeline terminated")
-                        except Exception as _se:
-                            log.warning(f"智能推荐完成处理失败: {_se}")
             elif evt_type == "error":
                 log.warning(f"Agent error: [Agent:{agent_type}|repo:{repo_name}] {data}")
             elif evt_type == "step_start":
@@ -1428,6 +1485,35 @@ if (_delivery_ctx or _pr_num) else "",
     except Exception:
         pass
 
+    # 检查是否由 Flow 画布驱动，供假完成守卫、交付核实与收尾扇出共用
+    from src.domains.runtime.pipeline.flow_orchestrator import resolve_task_flow_info
+    _flow_driven, _flow_graph_obj, _flow_scene_id, _flow_step_id = resolve_task_flow_info(
+        repo_key or "",
+        issue_id=issue_id or "",
+        scene_id=str(evt.get("scene_id") or ""),
+        flow_step_id=str(evt.get("flow_step_id") or ""),
+        agent_type=agent_type or "",
+        event_payload=evt.get("payload") if isinstance(evt.get("payload"), dict) else None,
+    )
+    if _flow_driven and (final_text or "").strip():
+        has_output = True
+        import re as _re_flow_res
+        _clean_final = _re_flow_res.sub(
+            r"```(?:flow_route|flow_artifacts|flow_result)\s*\{[\s\S]*?\}\s*```",
+            "",
+            (final_text or "").strip(),
+            flags=_re_flow_res.IGNORECASE,
+        ).strip()
+        _is_generic_stub = bool(
+            not (result_text or "").strip()
+            or _re_flow_res.fullmatch(
+                r"(?:涉及/创建了 Issue #\S+|创建/涉及了 PR #\S+|提交了代码变更（PR）|对 Issue 执行了写操作（评论/标签）|发布了审查评论)",
+                (result_text or "").strip(),
+            )
+        )
+        if _is_generic_stub and _clean_final:
+            result_text = _clean_final[:3000]
+
     # 有产出 → 更新该 event（写入配置 + 结果 + 结论 + 执行日志）
     # exit_code < 0 表示进程被信号终止（如 -15=SIGTERM, -9=SIGKILL），
     # 但 has_output=True 说明 Agent 已完成业务产出（PR/测试/评论/结构化 conclusion），
@@ -1445,7 +1531,7 @@ if (_delivery_ctx or _pr_num) else "",
         #         POST .../comments（评论）/ POST .../pulls（PR）/ POST /api/a2a（A2A交棒）。
         # 注意只看执行证据，不看 agent 文字自述（思考里"打算交棒"不算做过）。
         # vod 等非 devops agent（智能推荐路径）不加门槛，避免误伤。
-        if exit_code == 0 and agent_type in ("issue", "coding", "qa", "sre") and not has_output:
+        if exit_code == 0 and not has_output:
             _self_ok = False
             if task_id:
                 try:
@@ -1460,10 +1546,10 @@ if (_delivery_ctx or _pr_num) else "",
                     _cmd = _tu.get("cmd", "") if isinstance(_tu, dict) else str(_tu)
                     _cmd = _extract_tool_command(_tu) if (not isinstance(_cmd, str) or "POST" not in _cmd.upper()) else _cmd
                     _up = _cmd.upper()
-                    # A2A 有两种形态：直接 curl POST /api/a2a，或 grape CLI 的 `grape a2a handoff`
-                    # （CLI 内部才发 POST，命令字符串里没有 POST 关键字，须单独匹配）
+                    # 兼容传统 HTTP/CLI 写操作与全新 Flow 内置技能脚本（vcs-comment / vcs-create-pr 等）
                     if (("POST" in _up and any(k in _up for k in ("/COMMENTS", "/PULLS", "MERGE_REQUESTS")))
-                            or ("A2A HANDOFF" in _up) or ("POST" in _up and "/API/A2A" in _up)):
+                            or ("A2A HANDOFF" in _up) or ("POST" in _up and "/API/A2A" in _up)
+                            or any(k in _up for k in ("VCS-COMMENT", "VCS-CREATE-PR", "VCS-MERGE-PR", "VCS-CLOSE-ISSUE"))):
                         _write_action = True
                         break
             if not (_self_ok or _write_action):
@@ -1493,39 +1579,7 @@ if (_delivery_ctx or _pr_num) else "",
                         log.warning(f"Exec agent: token expired during direct exec (error_code={_pipeline_error_code}), repo={repo_key}")
                 except Exception as _pe:
                     log.warning(f"Exec agent: post-exec 401 detect failed: {_pe}")
-    # Issue #4440：Coding 交付核实（direct 收尾路径）——成功终态写入前按原需求
-    # 核实托管平台关联 PR，与远程 Worker 收尾（service.complete_task）共用同一
-    # 入口 verify_coding_delivery（禁止两套逻辑分叉）。无 PR / 查询失败 →
-    # new_status 改判 failed、result_text 前缀「Coding 未交付」+ 原因，成功路径
-    # 钩子（auto-advance/回帖/pending_review）因 status!=completed 全部不触发。
-    # skill 未命中核实清单的工作流 applies=False 直接放行，行为零改动。
-    # 无 issue_id 不再作为跳过条件（复审高：#4440 模块契约「无需求编号 → 未交付」）。
     _dv_failed = False
-    if (new_status == "completed" and agent_type == "coding"
-            and not evt.get("_pr_sub_pr_number")):
-        from src.domains.runtime.engine.delivery_verify import (
-            delivery_unverified_error_entry, is_a2a_entered, is_delivery_unverified,
-            not_delivered_message, verify_coding_delivery_safe)
-        # safe 入口：未命中清单直接放行；命中清单异常才 fail-closed（不误杀其他工作流）
-        # Issue #6390：A2A 进入的 coding 任务同样走核实，无关联 PR 即零交付。
-        _dv = verify_coding_delivery_safe(
-            repo_key, issue_id, "coding", skill_name,
-            is_a2a_entered(evt.get("type")))
-        if is_delivery_unverified(_dv):
-            _dv_failed = True
-            new_status = "failed"
-            exit_code = 1
-            _dv_msg = not_delivered_message(_dv)
-            result_text = (f"{_dv_msg}\n{result_text}" if (result_text or "").strip()
-                           else _dv_msg)
-            log.warning(f"Exec agent: seq={seq} coding delivery unverified "
-                        f"(code={_dv['code']}), demoting to failed")
-            try:
-                from src.domains.runtime.engine.transient_retry import _append_task_error
-                if task_id:
-                    _append_task_error(task_id, delivery_unverified_error_entry(_dv, skill_name))
-            except Exception as _dve:
-                log.warning(f"Exec agent: delivery error record failed for seq={seq}: {_dve}")
     # Issue #5370：codearts 拒绝写 + 零产出（direct 收尾路径）——与 worker 端
     # service.complete_task 共用 delivery_verify 的 fail-closed 结构：判定「输出含拒绝写
     # 证据 ∧ 工作区无 git 改动/commit」同时成立时，成功终态改判 failed + 原因码
@@ -1533,8 +1587,8 @@ if (_delivery_ctx or _pr_num) else "",
     _wd_failed = False
     # PR #2879 QA CS5-16：PR 订阅任务（无 Issue / 只回帖交付）与 #4440 门禁同口径
     # 豁免——其工作区天然不产生 commit，按「零产出」判会把正常回帖任务误判 failed。
-    if (new_status == "completed" and agent_type == "coding"
-            and not evt.get("_pr_sub_pr_number")):
+    if (new_status == "completed" and not evt.get("_pr_sub_pr_number")
+            and ws and os.path.isdir(ws)):
         from src.domains.runtime.engine.delivery_verify import (
             codearts_write_denied_error_entry, codearts_write_denied_message,
             detect_codearts_write_denied)
@@ -1659,7 +1713,7 @@ if (_delivery_ctx or _pr_num) else "",
             # 落既有 awaiting_input 单源；用户回复后 event_pipeline 的
             # awaiting_input → processing 恢复会按所选分支继续，无需新建单据。
             _declare_num = _issue_num_from(issue_id)
-            if (_declare_num and agent_type in ("issue", "coding", "qa", "sre")
+            if (_declare_num
                     and not evt.get("_pr_sub_pr_number")
                     and _needs_decision):
                 try:
@@ -1765,172 +1819,34 @@ if (_delivery_ctx or _pr_num) else "",
                           task_id=task_id or "", failure_info=_failure_info_arg)
     log.info(f"Exec agent: seq={seq} -> {new_status}, duration={duration}s, logs={len(agent_logs)}, result={result_text[:80]}\n")
 
-    # Issue #242: coding agent 成功完成后，向关联仓库提交 PR（direct 模式）
-    # 遍历 GRAPE_LINKED_WORKTREES，对每个有改动的关联仓库 worktree 执行 push + create_pr_for_repo
-    if new_status == "completed" and agent_type == "coding" and env_extra.get("GRAPE_LINKED_WORKTREES"):
+    # 所有回帖、部署登记与下游推进均由画布能力模块与连线承担
+    if new_status == "completed" and not _asb_reason:
         try:
-            _submit_direct_linked_prs(env_extra, repo_key, issue_id, repo_gitcode_token)
-        except Exception as _le:
-            log.warning(f"Exec agent: direct linked PR submit failed: {_le}")
-
-    # 多任务模式：父任务 Issue Agent 完成后 → stage=done（不 A2A coding，子任务由 webhook 自动触发）
-    if new_status == "completed" and agent_type == "issue" and issue_id:
-        try:
-            from src.api.session_store import is_subtask_mode_enabled, set_issue_stage
-            if is_subtask_mode_enabled(repo_key, issue_id):
-                set_issue_stage(repo_key, issue_id, "pending_review", "issue")
-                log.info(f"Multi-task mode: parent issue {issue_id} stage=done (subtasks will trigger independently)")
-        except Exception as _e:
-            log.warning(f"Multi-task mode stage=done check failed: {_e}")
-
-    # 执行完成 → 自动回帖到 Issue（仅 sre 等有实质产出的 Agent，且有关联 Issue）
-    # PR 订阅的伪 issue_id（#pr_123_scene_id）不是真实 Issue，跳过 Issue 回帖
-    if (new_status == "completed" or _asb_reason) and result_text and issue_id and not evt.get("_pr_sub_pr_number"):
-        # Issue #6026：降级发布文案用「原因 + 结论正文」，不把原始 JSON 泄漏给用户。
-        _post_result_text = result_text
-        if _asb_reason:
-            _concl = ""
-            try:
-                from src.api.event_store import parse_agent_output_json as _parse_asb_out
-                _concl = ((_parse_asb_out(_asb_original_result or "") or {}).get("conclusion")
-                          or "")
-            except Exception:
-                _concl = ""
-            from src.kernel.account_security import block_post_text
-            _post_result_text = block_post_text(
-                _asb_reason, _concl or _asb_original_result or "")
-        _issue_num = _issue_num_from(issue_id)
-        if _issue_num and repo_gitcode_token:
-            try:
-                _post_result_to_issue(repository, _issue_num, _post_result_text, repo_gitcode_token, agent_type, repo_key,
-                                      agent_result=True, task_id=task_id, seq=seq)
-            except Exception as _pe:
-                # R20.3.2: _post_result_to_issue 失败时 append RESULT_POST_FAILED
-                log.warning(f"Exec agent: post result to issue failed: {_pe}")
-                if task_id:
-                    try:
-                        from src.kernel.session_manager import db, db_lock
-                        with db_lock:
-                            c = db.cursor()
-                            c.execute("SELECT errors FROM agent_tasks WHERE id=?", (task_id,))
-                            _row = c.fetchone()
-                            _errs = []
-                            if _row and _row[0]:
-                                try:
-                                    _errs = json.loads(_row[0])
-                                    if not isinstance(_errs, list):
-                                        _errs = [str(_errs)]
-                                except (json.JSONDecodeError, TypeError):
-                                    _errs = [str(_row[0])]
-                            _has_rpf = any(isinstance(e, dict) and e.get("error_code") == "RESULT_POST_FAILED" for e in _errs)
-                            if not _has_rpf:
-                                _errs.append({"error_code": "RESULT_POST_FAILED", "message": "result posted but issue comment failed"})
-                                # 首条保护式（同 UC7-3 家族）：头部诊断不被挤掉
-                                _errs = _errs[:1] + _errs[1:][-4:] if len(_errs) > 5 else _errs
-                                c.execute("UPDATE agent_tasks SET errors=? WHERE id=?", (json.dumps(_errs), task_id))
-                                db.commit()
-                    except Exception:
-                        pass
-                # R20.3.3: 回帖失败不影响 task 状态（task 仍标记 completed）
-    # PR 订阅场景 → 回帖到 PR 评论
-    if new_status == "completed" and result_text and evt.get("_pr_sub_pr_number"):
-        _pr_num = str(evt["_pr_sub_pr_number"])
-        if _pr_num and repo_gitcode_token:
-            _post_result_to_pr(repository, _pr_num, result_text, repo_gitcode_token, agent_type, repo_key,
-                               agent_result=True, task_id=task_id, seq=seq)
-
-    # SRE 完成后 → 从 result_text 提取部署 URL 并写入 managed_repos.deploy_url
-    # Issue #468: 登记逻辑抽为共享函数 register_sre_deploy_url，与远程 worker
-    # complete_task() 收尾路径统一调用（根治双路径钩子清单不同步缺陷）
-    if new_status == "completed" and agent_type == "sre" and result_text:
-        try:
-            register_sre_deploy_url(repo_key, result_text)
-        except Exception as _e:
-            log.warning(f"SRE deploy_url extraction failed: {_e}")
-        # Issue #482: 场景级登记——按 issue 绑定 scene_id 更新
-        # devops_pipeline_scene.deploy_url（无绑定/失败不影响收尾主流程）
-        try:
-            register_scene_deploy_url(repo_key, issue_id, result_text)
-        except Exception as _e:
-            log.warning(f"scene deploy_url register failed: {_e}")
-
-    # Issue #51: SRE（最后节点）完成后 → 设 stage=pending_review 等待开发者审核
-    if new_status == "completed" and agent_type == "sre" and issue_id:
-        try:
-            from src.api.session_store import get_issue_stage, set_issue_stage
-            _st = get_issue_stage(repo_key, issue_id)
-            _cur_stage = (_st or {}).get("stage", "") if _st else ""
-            if _cur_stage == "sre":
-                set_issue_stage(repo_key, issue_id, "pending_review", "sre")
-                log.info(f"SRE completed → pending_review (awaiting user review) issue={issue_id}")
-        except Exception as _e:
-            log.warning(f"SRE → pending_review failed: {_e}")
-
-    # 末节点完成后 → 推进到「待人工确认」（人工闸 2026-11-17：不再自动结单）。
-    # 全部节点 completed + 无阻断 → status=stage=pending_review，等人工 confirm-done；
-    # failed/QA 阻断同样回退 pending_review 并保留原因标注。
-    # 函数自带 stage/末节点守卫，非末节点 noop。
-    # （Issue #3482 第四轮 Required：本钩子原在 event_pipeline 旧副本收尾清单内，随
-    #   #699 唯一实现迁移搬回此处——与 worker 端 complete_task() 的 pending_review 钩子
-    #   同口径，恢复 a2a_dispatch / events(redispatch) / webhook 三入口的人工闸。）
-    if new_status == "completed" and issue_id and agent_type:
-        try:
-            from src.api.issues_center import finalize_issue_to_pending_review
-            _fin = finalize_issue_to_pending_review(repo_key, issue_id, agent_type, source="exec")
-            if _fin not in ("noop:not_last_node", "noop:not_issue", "noop:terminal"):
-                log.info(f"Exec agent: last-node finalize result={_fin} issue={issue_id}")
-        except Exception as _e:
-            log.warning(f"Exec agent: last-node finalize to pending_review failed: {_e}")
-
-    # Issue #2118/#2270：本地 direct 收尾也按场景 next/handoff 自动推进，与远程
-    # worker 的 complete_task() 保持同一钩子清单（避免 coding 完成后停在中间节点）。
-    if new_status == "completed" and issue_id and agent_type:
-        try:
-            from src.domains.runtime.engine.service import run_auto_advance_hook
-            _adv = run_auto_advance_hook(task_id or "", repo_key, issue_id,
-                                         agent_type, seq, result_text or "")
-            if _adv.get("action") in ("a2a", "recheck", "pending_review"):
-                log.info(f"Exec agent: auto-advance issue={issue_id} agent={agent_type} "
-                         f"action={_adv.get('action')} next={_adv.get('next_role')} "
-                         f"round={_adv.get('round')} seq={_adv.get('seq')}")
-                # 与 pipeline_reconcile 同口径：只有真正新建了事件（seq>0）才算推进；
-                # append_event 撞幂等键返回负 seq、recheck 无 seq 都不落审计。
-                _adv_seq = int(_adv.get("seq") or 0)
-                if _adv.get("action") in ("a2a", "recheck") and _adv_seq > 0:
-                    try:
-                        from src.domains.mgmt import public as mgmt_public
-                        mgmt_public.log_audit(
-                            "issue_pipeline_advanced",
-                            user_id="0", operator_id="0",
-                            detail={"source": "exec", "task_id": task_id or "",
-                                    "repo_key": repo_key, "issue_id": issue_id,
-                                    "from": agent_type,
-                                    "to": _adv.get("next_role") or "",
-                                    "action": _adv.get("action") or "",
-                                    "seq": _adv_seq},
-                        )
-                    except Exception as _ae:
-                        log.warning(f"Exec agent: auto-advance audit failed issue={issue_id}: {_ae}")
-        except Exception as _e:
-            log.warning(f"Exec agent: auto-advance failed issue={issue_id}: {_e}")
-
-    # 子任务 SRE 完成后 → 登记完成情况到父 Issue
-    if new_status == "completed" and agent_type == "sre" and issue_id:
-        try:
-            from src.api.session_store import get_parent_issue, get_subtask_issues
-            _parent = get_parent_issue(repo_key, issue_id)
-            if _parent and repo_gitcode_token:
-                _parent_num = _issue_num_from(_parent)
-                _sub_num = _issue_num_from(issue_id)
-                if _parent_num and _sub_num:
-                    _post_subtask_completion_to_parent(repository, _sub_num, _parent_num, result_text, repo_gitcode_token, repo_key=repo_key)
-                    # 检查所有子任务是否全部完成
-                    _subs = get_subtask_issues(repo_key, _parent)
-                    _all_done = all(s.get("stage") == "done" or s.get("issue_id") == issue_id for s in _subs)
-                    if _all_done and len(_subs) > 0:
-                        _post_all_subtasks_done(repository, _parent_num, _subs, repo_gitcode_token, repo_key=repo_key)
-        except Exception as _e:
-            log.warning(f"Subtask completion post failed: {_e}")
+            from src.domains.runtime.pipeline.flow_orchestrator import run_flow_post_completion
+            _evt_payload = evt.get("payload") if isinstance(evt.get("payload"), dict) else {}
+            _flow_issue_num = _issue_num_from(issue_id) if issue_id else _evt_payload.get("issue_number", "")
+            _flow_pr_num = evt.get("_pr_sub_pr_number") or _evt_payload.get("pr_number") or ""
+            run_flow_post_completion(
+                _flow_graph_obj,
+                _flow_scene_id,
+                _flow_step_id,
+                repo_key=repo_key or "",
+                repository=repository or repo_key or "",
+                issue_id=issue_id or "",
+                issue_num=_flow_issue_num or "",
+                pr_num=_flow_pr_num or "",
+                title=str(evt.get("title") or _evt_payload.get("title") or ""),
+                account=str(evt.get("account") or ""),
+                agent_type=agent_type or "",
+                task_id=task_id or "",
+                event_seq=int(seq or 0),
+                result_text=final_text or result_text or "",
+                summary_text=result_text or final_text or "",
+                token=repo_gitcode_token or "",
+                source_tag="direct_executor",
+            )
+        except Exception as _fa_err:
+            log.warning(f"Exec agent: flow post-completion failed seq={seq}: {_fa_err}")
 
     # 执行完成 → 同步 agent 结果到任务会话（用户「去对话」可见 agent 澄清/报告）
     # 独立于 _post_result_to_issue：agent 可能自己用 curl 发了 Issue 评论，
@@ -1952,14 +1868,6 @@ if (_delivery_ctx or _pr_num) else "",
                     log.info(f"Exec agent: synced result to task conversation {_row[0]} (issue #{_issue_num})")
             except Exception as _e:
                 log.warning(f"Exec agent: sync to task conversation failed: {_e}")
-
-    # 执行完成 → 从 GitCode Issue 拉取 agent 发的评论，同步到任务会话
-    # （agent 通过技能 curl 直接在 Issue 上发的澄清追问等评论，上面 result_text 同步的是
-    #   结构化输出摘要，不含 Issue 上的实际评论内容；此处补拉 Issue 评论去重写入会话）
-    if new_status == "completed" and issue_id:
-        _issue_num = _issue_num_from(issue_id)
-        if _issue_num and repo_gitcode_token:
-            _sync_issue_comments_to_conversation(repo_key, _issue_num, repo_gitcode_token, agent_type, repository)
 
 import os, threading, traceback
 

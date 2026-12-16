@@ -153,9 +153,13 @@ def get_scene_engine_selector(scene_id: str, agent_type: str, repo_key: str = ""
         return None
     if not cfg or cfg.get("fallback"):
         return None
-    for n in cfg.get("nodes") or []:
-        if n.get("tag") == agent_type:
-            sel = n.get("engine_selector")
+    _fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+    for fn in ((_fg or {}).get("nodes") or []):
+        if not isinstance(fn, dict) or fn.get("kind") != "agent_step":
+            continue
+        fc = fn.get("config") or {}
+        if str(fn.get("id") or "") == agent_type or str(fc.get("role") or "") == agent_type:
+            sel = fc.get("engine_selector") or fn.get("engine_selector")
             return sel if isinstance(sel, dict) and sel.get("tags") else None
     return None
 
@@ -333,24 +337,14 @@ def selector_candidate_engines(selector: dict, agent_type: str,
             if not _selector_match(selector, tags):
                 dropped.append({"runtime_id": rid, "name": m["name"], "reason": "selector"})
                 continue
-            # #658 角色硬守卫（selector 命中后叠加：角色六词不进 selector，防双入口漂移 D8）
-            # Issue #3396：口径统一到 engine_capabilities（与派发/认领同一把尺子，UI 勾选即生效）；
-            # 空标签 fail-closed（A7），role_tags 注册声明不再参与守卫判定（A4）。
-            if is_agent_role(agent_type) and not engine_allows_role(rid, agent_type):
-                dropped.append({"runtime_id": rid, "name": m["name"], "reason": "role"})
-                continue
             if not _health_ok(m):
                 why = "offline" if (m.get("status") or "") != "online" else "stale"
                 dropped.append({"runtime_id": rid, "name": m["name"], "reason": why})
                 continue
-            # 第 ⑥ 级 scope 隔离（claim_by_tag 同尺）：别人的 user 档引擎、别的仓库的
+            # scope 隔离（claim_by_tag 同尺）：别人的 user 档引擎、别的仓库的
             # repo 档引擎永远认领不到本场景任务，不能算命中（徽章/入队门禁同源）。
             if _selector_scope_blocks(m, repo_key=repo_key, user_id=user_id):
                 dropped.append({"runtime_id": rid, "name": m["name"], "reason": "scope"})
-                continue
-            # 能力行匹配（claim 第 1 级同款：精确 tag OR 'all'；tags 已含平铺行）
-            if agent_type and agent_type not in tags and "all" not in tags:
-                dropped.append({"runtime_id": rid, "name": m["name"], "reason": "capability"})
                 continue
             matched.append(m)
     return matched, dropped
@@ -475,32 +469,17 @@ def engine_capability_tags(runtime_id: int) -> list:
 
 
 def engine_allows_role(runtime_id: int, agent_type: str) -> bool:
-    """Issue #3396 统一判定：引擎是否可服务指定角色（engine_capabilities 单一事实源）。
-
-    agent_type ∈ tags 或 'all' ∈ tags 即放行；空标签/查询异常 fail-closed。
-    agent_type 为空（未指定角色）不限制。
-    """
-    at = (agent_type or "").strip().lower()
-    if not at:
-        return True
-    tags = engine_capability_tags(runtime_id)
-    return at in tags or "all" in tags
+    """Flow 架构适配：已移除老版固定流水线角色硬过滤，任意健康且 scope 匹配的引擎均可承接任意 Flow 步骤。"""
+    return True
 
 
 def _member_role_tags(m: dict) -> list:
-    """从候选引擎成员读有效角色集（Issue #3396：engine_capabilities 单一事实源；空 = fail-closed）。"""
-    return engine_capability_tags(m.get("runtime_id") or 0)
+    """兼容保留：Flow 架构下不再按老版角色标签做硬过滤。"""
+    return ["all"]
 
 def _filter_by_role(members: list[dict], agent_type: str) -> list[dict]:
-    """Issue #658 角色硬过滤（候选筛选最前置）：agent_type ∈ engine 有效角色集。
-
-    Issue #3396：有效角色集改读 engine_capabilities（单一事实源，UI 勾选即生效，
-    与 _filter_by_tags 同口径）；空标签 fail-closed——无标签引擎不参与任何角色调度。
-    """
-    at = (agent_type or "").strip().lower()
-    if not at or not members:
-        return members
-    return [m for m in members if engine_allows_role(m.get("runtime_id") or 0, at)]
+    """Flow 架构适配：不再按老版固定流水线角色（VOD/Issue/Coding/QA/SRE）过滤引擎。"""
+    return members
 
 def _role_no_candidates_detail(members: list[dict], agent_type: str) -> str:
     """角色硬过滤后无候选的显式错误信息（含 agent_type 与各候选引擎标签）。"""

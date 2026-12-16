@@ -617,25 +617,30 @@ def _next_agent_from_scene(repo_key: str, issue_number: str,
             scene_id = ""
         from src.api.pipeline_config import get_pipeline_config
         cfg = get_pipeline_config(scene_id or "default", repo_key=repo_key) or {}
-        for n in cfg.get("nodes") or []:
-            if not node_matches_agent_role(n, current_agent):
+        _fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+        _fg_steps = [
+            n for n in ((_fg or {}).get("nodes") or [])
+            if isinstance(n, dict) and n.get("kind") == "agent_step"
+            and n.get("enabled") is not False and n.get("id")
+        ]
+        _step_ids = {str(n["id"]).strip() for n in _fg_steps}
+        _edge_next: dict[str, str] = {}
+        for _ed in ((_fg or {}).get("edges") or []):
+            if isinstance(_ed, dict):
+                _fr = str(_ed.get("from") or "").strip()
+                _to = str(_ed.get("to") or "").strip()
+                if _fr in _step_ids and _to in _step_ids and _fr not in _edge_next:
+                    _edge_next[_fr] = _to
+        for n in _fg_steps:
+            _nid = str(n["id"]).strip()
+            _role = str((n.get("config") or {}).get("role") or "").strip()
+            if _nid != current_agent and _role != current_agent:
                 continue
-            _next = (n.get("next") or "").strip()
+            _next = _edge_next.get(_nid, "")
             if not _next:
-                return "", False
-            if _next == "done":
                 _mark_issue_done(repo_key, issue_number)
                 return "done", True
-            nxt = get_next_node(scene_id or "default", n.get("id") or current_agent)
-            _target = (_next if not nxt else (nxt.get("id") or _next))
-            _valid = set(DISPATCHABLE_AGENTS) | {
-                (x.get("id") or "").strip() for x in cfg.get("nodes") or []
-            } | {(x.get("tag") or "").strip() for x in cfg.get("nodes") or []}
-            if (_target or "") not in _valid:
-                log.warning(f"takeover: scene next '{_target}' is not dispatchable, "
-                             f"treated as unresolved")
-                return "", False
-            return _target, False
+            return _next, False
     except Exception as e:
         log.warning(f"takeover: scene next-agent fallback failed: {e}")
     return "", False
@@ -1566,10 +1571,30 @@ def build_bundle(*, task: dict, session_id: str, token: str, token_expires_at: i
         log.warning(f"takeover: pipeline config failed: {e}")
         warnings.append("pipeline_config_error")
 
-    nodes = [{"id": n.get("id") or n.get("tag") or "", "tag": n.get("tag") or n.get("id") or "",
-              "skill": n.get("skill") or "", "next": n.get("next") or "",
-              "handoff": n.get("handoff") or "a2a"}
-             for n in (pipeline_cfg.get("nodes") or [])]
+    _fg_bundle = pipeline_cfg.get("flow_graph") if isinstance(pipeline_cfg.get("flow_graph"), dict) else None
+    _fg_bundle_steps = [
+        n for n in ((_fg_bundle or {}).get("nodes") or [])
+        if isinstance(n, dict) and n.get("kind") == "agent_step"
+        and n.get("enabled") is not False and n.get("id")
+    ]
+    _bundle_step_ids = {str(n["id"]).strip() for n in _fg_bundle_steps}
+    _bundle_next: dict[str, str] = {}
+    for _ed in ((_fg_bundle or {}).get("edges") or []):
+        if isinstance(_ed, dict):
+            _fr = str(_ed.get("from") or "").strip()
+            _to = str(_ed.get("to") or "").strip()
+            if _fr in _bundle_step_ids and _to in _bundle_step_ids and _fr not in _bundle_next:
+                _bundle_next[_fr] = _to
+    nodes = [
+        {
+            "id": str(n["id"]),
+            "tag": str((n.get("config") or {}).get("role") or n["id"]),
+            "skill": str((n.get("config") or {}).get("skill") or ""),
+            "next": _bundle_next.get(str(n["id"]).strip(), "done"),
+            "handoff": "flow",
+        }
+        for n in _fg_bundle_steps
+    ]
 
     expected_artifacts = {}
     try:
@@ -2136,19 +2161,32 @@ def _advance_stage(repo_key: str, issue_number: str, current_agent: str) -> tupl
         scene_id = (sc[0] if sc and sc[0] else "") or ""
     except Exception as _e:
         log.debug(f"takeover.py best-effort skipped: {_e}")
-    nodes: list[dict] = []
+    next_agent = ""
     try:
         from src.api.pipeline_config import get_pipeline_config
         cfg = get_pipeline_config(scene_id or "default", repo_key=repo_key) or {}
-        nodes = cfg.get("nodes") or []
+        _fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+        _fg_steps = [
+            n for n in ((_fg or {}).get("nodes") or [])
+            if isinstance(n, dict) and n.get("kind") == "agent_step"
+            and n.get("enabled") is not False and n.get("id")
+        ]
+        _step_ids = {str(n["id"]).strip() for n in _fg_steps}
+        _edge_next: dict[str, str] = {}
+        for _ed in ((_fg or {}).get("edges") or []):
+            if isinstance(_ed, dict):
+                _fr = str(_ed.get("from") or "").strip()
+                _to = str(_ed.get("to") or "").strip()
+                if _fr in _step_ids and _to in _step_ids and _fr not in _edge_next:
+                    _edge_next[_fr] = _to
+        for n in _fg_steps:
+            _nid = str(n["id"]).strip()
+            _role = str((n.get("config") or {}).get("role") or "").strip()
+            if _nid == current_agent or _role == current_agent:
+                next_agent = _edge_next.get(_nid, "done")
+                break
     except Exception as e:
         log.warning(f"takeover: advance stage config failed: {e}")
-    next_agent, handoff = "", "a2a"
-    for n in nodes:
-        if (n.get("id") or n.get("tag")) == current_agent:
-            next_agent = n.get("next") or ""
-            handoff = n.get("handoff") or "a2a"
-            break
     if not next_agent:
         return "", False
     if next_agent == "done":

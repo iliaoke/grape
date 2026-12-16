@@ -6,8 +6,10 @@ from src.kernel.config import log
 _KNOWN_SCOPES = ("global", "user", "repo")
 
 
-def derive_agent_tags(engine_name: str, cred_scope: str, scene_tags,
+def derive_agent_tags(engine_name: str, cred_scope: str, scene_tags=None,
                         engine_type: str = "") -> list:
+    """Flow 架构派生标签：仅保留 engine:<type> 与 scope:<scope> 供 Flow selector 匹配，
+    不再派生老版固定流水线的 scene:* 标签。"""
     tags = []
     name = ((engine_type or "") or engine_name or "").strip().lower()
     if name:
@@ -16,22 +18,6 @@ def derive_agent_tags(engine_name: str, cred_scope: str, scene_tags,
     if scope not in _KNOWN_SCOPES:
         scope = "global"
     tags.append(f"scope:{scope}")
-    scene_list = []
-    if isinstance(scene_tags, str):
-        try:
-            scene_list = json.loads(scene_tags) if scene_tags else []
-        except Exception:
-            scene_list = []
-    elif isinstance(scene_tags, list):
-        scene_list = scene_tags
-    if not isinstance(scene_list, list):
-        scene_list = []
-    for t in scene_list:
-        v = str(t or "").strip().lower()
-        if v:
-            tags.append(f"scene:{v}")
-    if not any(t.startswith("scene:") for t in tags):
-        tags.append("scene:default")
     return tags
 
 
