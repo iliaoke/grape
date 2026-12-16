@@ -120,6 +120,29 @@ def _backfill_window_titles(repo_key: str, repo_keys: list, title_map: dict,
 
 
 @router.get(
+    "/flow-metadata",
+    operation_id="pipeline_flow_metadata",
+    summary="Authoritative Flow canvas metadata (SSOT)",
+    description="Single source of truth for builtin capability skills, agent capabilities, trigger types, and builtin scene id.",
+)
+def get_flow_metadata(user: dict = Depends(require_no_session_token)):
+    from src.domains.runtime.pipeline.flow_modules import (
+        list_agent_capabilities,
+        list_builtin_capability_skills,
+    )
+    from src.domains.runtime.pipeline.flow_orchestrator import (
+        BUILTIN_FLOW_SCENE_ID,
+        FLOW_TRIGGER_TYPES,
+    )
+    return {
+        "builtin_scene_id": BUILTIN_FLOW_SCENE_ID,
+        "trigger_types": sorted(FLOW_TRIGGER_TYPES),
+        "builtin_skills": list_builtin_capability_skills(),
+        "agent_capabilities": list_agent_capabilities(),
+    }
+
+
+@router.get(
     "/flow-runs",
     operation_id="pipeline_flow_runs_unified",
     summary="Unified real-time Flow Runs & node status API",
@@ -149,10 +172,17 @@ def get_unified_flow_runs(
     _task_stage = ""
     if task_id and int(task_id) > 0:
         with db_lock:
-            row = _rt_db.execute(
-                "SELECT repo_key, issue_number, status, stage FROM issue WHERE id=?",
-                (int(task_id),),
-            ).fetchone()
+            c = _rt_db.cursor()
+            try:
+                row = c.execute(
+                    "SELECT repo_key, issue_number, status, stage FROM issue WHERE id=?",
+                    (int(task_id),),
+                ).fetchone()
+            finally:
+                try:
+                    c.close()
+                except Exception:
+                    pass
         if not row:
             raise HTTPException(status_code=404, detail={"code": 404, "message": "需求不存在"})
         rk = str(row[0] or "").strip()
@@ -184,20 +214,11 @@ def get_unified_flow_runs(
             limit=max(50, int(limit or 200)),
         )
 
-    # 实时状态回写校准：若主表 status 漂移，立刻与最新 Flow Run 对齐
+    # 只读派生实时状态：GET 接口保持幂等无写库副作用
     if task_id and flow_runs and _task_status != "cancelled":
         _latest_st = flow_status_to_issue_status(str(flow_runs[0].get("status") or ""))
         if _latest_st and _latest_st != _task_status and not (_task_status == "pending_review" and _latest_st == "completed"):
-            try:
-                with db_lock:
-                    _rt_db.execute(
-                        "UPDATE issue SET status=? WHERE id=? AND status != 'cancelled'",
-                        (_latest_st, int(task_id)),
-                    )
-                    _rt_db.commit()
-                _task_status = _latest_st
-            except Exception:
-                pass
+            _task_status = _latest_st
 
     review_status = "pending_review" if _task_status == "pending_review" or _task_stage == "pending_review" else ""
     return {
