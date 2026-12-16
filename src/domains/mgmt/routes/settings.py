@@ -1688,71 +1688,30 @@ def get_agent_runtimes(user: dict = Depends(require_org_member_or_platform_admin
         for rt in visible_runtimes
     ))
 
-    # Issue #472 全局口径：筛选标签（类型/场景/标签）从全量可见集派生（分页/筛选后不消失）
     _avail_types = list(set(_engine_type_of(rt) for rt in visible_runtimes if _engine_type_of(rt)))
-    _avail_scenes = sorted({s for rt in visible_runtimes for s in (rt.get("scene_tags") or []) if s})
-    # 角色停用 vs 未配置（2026-11-24 用户裁定「把已停用展示出来」）：
-    # 两种状态在派发上都是不可选，但「配过又全关掉」必须区别于「从没配过」。
-    _rc_inv: dict = {}
-    try:
-        # 独立别名：本函数内 `_rt` 已被 `for _rt in cached:` 的循环变量遮蔽成 dict
-        from src.domains.runtime import public as _rt_role_counts
-        # 只统计当前可见引擎（避免无 WHERE 全表聚合，架构守护 M2）
-        _rc_inv = _rt_role_counts.role_caps_inventory(
-            [int(rt.get("id") or 0) for rt in visible_runtimes]) or {}
-    except Exception as _rc_e:  # noqa: BLE001
-        log.warning(f"settings: role_caps_inventory failed: {_rc_e.__class__.__name__}: {_rc_e}")
     for rt in visible_runtimes:
-        _st = _rc_inv.get(int(rt.get("id") or 0)) or {}
-        rt["roles_disabled"] = bool(_st.get("total")) and not bool(_st.get("enabled"))
+        rt["roles_disabled"] = False
 
-    _avail_tags = sorted({t for rt in visible_runtimes for t in (rt.get("agent_tags") or []) if t})
-
-    # Issue #472 全局口径：q/type/scene/tag 在分页切片前对全量可见集过滤
-    # （谓词与原前端 _filterEngines 一致，搜索作用于整体结果而非当前页）
+    # q/type 在分页切片前对全量可见集过滤
     _q = (q or "").strip().lower()
     if _q:
         visible_runtimes = [rt for rt in visible_runtimes if _q in " ".join([
             str(rt.get("alias") or ""), str(rt.get("instance_name") or ""),
             str(rt.get("name") or ""), str(rt.get("worker_name") or ""),
             str(rt.get("owner") or ""), str(rt.get("host_name") or ""),
-            " ".join(rt.get("agent_tags") or []),
             " ".join(rt.get("local_skills") or []),
         ]).lower()]
 
-    # Issue #4952：facets = q/scope/range 之后、type/scene/tag 过滤与分页切片之前的
-    # 全量可见集去重结果（类型/场景/标签）。与 health_stats 同响应 piggyback，
-    # 前端据此渲染筛选档位；不受已选 type/scene/tag 影响，避免选中后档位自消失。
     facets = {
         "types": sorted({_engine_type_of(rt) for rt in visible_runtimes if _engine_type_of(rt)}),
-        "scenes": sorted({s for rt in visible_runtimes for s in (rt.get("scene_tags") or []) if s}),
-        "tags": sorted({t for rt in visible_runtimes for t in (rt.get("agent_tags") or []) if t}),
     }
     if type:
-        # 类型过滤用 _engine_type_of 规范化后精确匹配（原 `_tlow in name` 子串
-        # 匹配会让 "aishell" 筛选带出 aishell-dsh——与派发侧 includes 误命中
-        # 同族问题，2026-11-06 页面验收发现）。type 值本身即 _engine_type_of 派生。
         _tlow = type.lower()
         visible_runtimes = [rt for rt in visible_runtimes
                             if _engine_type_of(rt).lower() == _tlow]
-    if scene:
-        _scenes = [s.strip().lower() for s in scene.split(",") if s.strip()]
-        visible_runtimes = [rt for rt in visible_runtimes
-                            if any((s in [str(x).lower() for x in (rt.get("scene_tags") or [])])
-                                   for s in _scenes)]
-    if tag:
-        _tags = [t.strip().lower() for t in tag.split(",") if t.strip()]
-        visible_runtimes = [rt for rt in visible_runtimes
-                            if any((t in [str(x).lower() for x in (rt.get("agent_tags") or [])]
-                                    or "all" in [str(x).lower() for x in (rt.get("agent_tags") or [])])
-                                   for t in _tags)]
 
-    # Issue #472 全局口径：统计栏数据源 = 筛选后整体搜索结果的健康分布（与分页解耦）
     health_stats = _health_stats(visible_runtimes)
 
-    # Issue #185: 分页（page_size>0 时对 visible_runtimes 切片，total 为过滤后总数）
-    # [B6 尾/C08-A2] 每行 annotate page_type（单源派生）——前端三页类型归并/水印图
-    # 读此字段，不再 includes 名字归并（dashboard/autopilot/runtimes 零引擎名判定）。
     for rt in visible_runtimes:
         rt["page_type"] = _engine_type_of(rt)
     total_runtimes = len(visible_runtimes)
@@ -1764,12 +1723,10 @@ def get_agent_runtimes(user: dict = Depends(require_org_member_or_platform_admin
         return {"runtimes": paged_runtimes, "devices": devices,
                 "total": total_runtimes, "page": _page, "page_size": page_size,
                 "avail_scopes": _avail_scopes, "avail_types": _avail_types,
-                "avail_scenes": _avail_scenes, "avail_tags": _avail_tags,
                 "facets": facets, "health_stats": health_stats}
     _attach_engine_models(visible_runtimes)  # Issue #865：附加配置模型/最近使用模型
     return {"runtimes": visible_runtimes, "devices": devices, "total": total_runtimes,
             "avail_scopes": _avail_scopes, "avail_types": _avail_types,
-            "avail_scenes": _avail_scenes, "avail_tags": _avail_tags,
             "facets": facets, "health_stats": health_stats}
 
 def _engine_type_of(rt: dict) -> str:
@@ -2334,51 +2291,18 @@ def user_db_get_backend_agents_alias():
     return user_db.get_backend_agents()
 
 def _runtime_seed_desired_plugins(rt: dict) -> list[str]:
-    """角色标签 → Agent 类型种子期望（Issue #5490：种子与控制台声明分源下发）。
-
-    种子来自 agent-defaults，不受控制台写入影响；前端据此把种子 pill 标为
-    不可移除，避免「移除后详情 GET 又并回」的复活假象。
-    """
-    from src.domains.mgmt.plugins.resolver import desired_plugins_for_tags
-    try:
-        return desired_plugins_for_tags(rt.get("agent_tags") or [])
-    except Exception:
-        return []
+    """Plugin subsystem retired (consolidated into Skills)."""
+    return []
 
 
 def _runtime_console_desired_plugins(rt: dict) -> list[str]:
-    """控制台声明的期望插件（agent_runtimes.desired_plugins，挂点④）。
-
-    PUT desired-plugins 的整体覆盖口径；仅为控制台列，不含角色标签种子。
-    """
-    from src.domains.mgmt.plugins.resolver import normalize_plugin_names
-    try:
-        from src.kernel.session_manager import db, db_lock
-        with db_lock:
-            row = db.cursor().execute(
-                "SELECT desired_plugins FROM agent_runtimes WHERE id=?",
-                (rt.get("id"),)).fetchone()
-        if row and row[0]:
-            data = json.loads(row[0])
-            return normalize_plugin_names(
-                [(p.get("name") if isinstance(p, dict) else p) for p in data])
-    except Exception:
-        pass
+    """Plugin subsystem retired (consolidated into Skills)."""
     return []
 
 
 def _runtime_desired_plugins(rt: dict) -> list[str]:
-    """引擎详情下发 desired_plugins（Issue #3169 P2，Spec 四.4）。
-
-    口径与后端 derive_plugin_health 同源：角色标签种子默认
-    （resolver.desired_plugins_for_tags）∪ 控制台远程安装期望
-    （agent_runtimes.desired_plugins，挂点④）。前端直接消费本字段，
-    不再自行按 agent-defaults 重算，避免漏掉控制台来源而多报 missing。
-    Issue #5490：详情同时下发种子/控制台两个来源，前端可区分不可移除的种子。
-    """
-    out = set(_runtime_seed_desired_plugins(rt))
-    out.update(_runtime_console_desired_plugins(rt))
-    return sorted(out)
+    """Plugin subsystem retired (consolidated into Skills)."""
+    return []
 
 
 @router.get("/agent-runtimes/{rid}", operation_id="settings_agent_runtime_detail", summary="Get agent runtime detail", description="Returns a single agent runtime by id with full engine-modal fields (health/health_score/tags/local_skills/alias/worker_name/worker_ip/scope/owner/desired_plugins). Visibility check reuses the agent-runtimes list logic (credential scope + org isolation + repo filter); invisible or missing ids return 404. Issue #364: frontend fallback for engines visible in the Workers device view but not in the Engines list page.")
@@ -2422,8 +2346,8 @@ class AgentRuntimeDesiredPluginsBody(BaseModel):
 
 def _normalize_desired_plugin_names(names) -> list[str]:
     """整体覆盖前的名称白名单校验（规范化去重 + 形态校验 + 数量上限）。"""
-    from src.domains.mgmt.plugins.resolver import normalize_plugin_names
-    norm = normalize_plugin_names(names)
+    norm = list(dict.fromkeys(
+        str(n).strip().lower() for n in (names or []) if str(n).strip()))
     bad = [n for n in norm if not _DESIRED_PLUGIN_NAME_RE.match(n)]
     if bad:
         raise HTTPException(status_code=400, detail={
@@ -5758,5 +5682,148 @@ def delete_llm_credential(cred_id: str, user: dict = Depends(require_no_session_
         if c.rowcount == 0:
             raise HTTPException(status_code=404, detail={"code": 404, "message": "LLM 凭据不存在"})
     return {"status": "deleted"}
+
+
+# ── 仓库级密钥管理（Secrets：供所有 Skill 脚本通过环境变量安全读取）──
+_SECRET_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,63}$")
+_RESERVED_SECRET_KEYS = {
+    "PATH", "HOME", "USER", "SHELL", "PWD", "PYTHONPATH",
+    "GRAPE_REPO_KEY", "GRAPE_ISSUE_NUMBER", "GRAPE_PR_NUMBER",
+    "GRAPE_TARGET_TYPE", "GRAPE_VCS_TOKEN", "GRAPE_SERVER_URL",
+}
+
+
+def _ensure_repo_secrets_table(conn) -> None:
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS repo_secrets (
+            repo_key TEXT NOT NULL,
+            key_name TEXT NOT NULL,
+            value_enc TEXT NOT NULL,
+            description TEXT DEFAULT '',
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (repo_key, key_name)
+        )"""
+    )
+
+
+def _mask_secret_value(val: str) -> str:
+    s = str(val or "")
+    if len(s) >= 8:
+        return "••••••" + s[-4:]
+    return "••••••"
+
+
+def load_repo_secrets(repo_key: str) -> dict[str, str]:
+    """解密并返回指定仓库配置的所有 Secrets，供 Agent Worker 注入 Skill 运行环境。"""
+    rk = str(repo_key or "").strip()
+    if not rk:
+        return {}
+    try:
+        from src.kernel.session_manager import db, db_lock
+        from src.kernel.crypto import decrypt as _decrypt
+        with db_lock:
+            _ensure_repo_secrets_table(db)
+            rows = db.execute(
+                "SELECT key_name, value_enc FROM repo_secrets WHERE repo_key=?",
+                (rk,),
+            ).fetchall()
+        out: dict[str, str] = {}
+        for r in rows:
+            k = str(r[0] or "").strip()
+            enc = str(r[1] or "").strip()
+            if not k or not enc or k in _RESERVED_SECRET_KEYS:
+                continue
+            try:
+                out[k] = _decrypt(enc)
+            except Exception:
+                pass
+        return out
+    except Exception:
+        return {}
+
+
+@router.get("/secrets", operation_id="settings_repo_secrets_list", summary="List repo secrets")
+def list_repo_secrets(repo_key: str = Query(..., min_length=1), user: dict = Depends(require_no_session_token)):
+    """列出指定仓库的密钥列表（仅返回脱敏值）。"""
+    from src.kernel.session_manager import db, db_lock
+    from src.kernel.crypto import decrypt as _decrypt
+    rk = _resolve_repo_key(repo_key)
+    with db_lock:
+        _ensure_repo_secrets_table(db)
+        rows = db.execute(
+            "SELECT key_name, value_enc, description, updated_at FROM repo_secrets WHERE repo_key=? ORDER BY key_name ASC",
+            (rk,),
+        ).fetchall()
+    items = []
+    for r in rows:
+        masked = "••••••"
+        try:
+            masked = _mask_secret_value(_decrypt(str(r[1] or "")))
+        except Exception:
+            pass
+        items.append({
+            "key_name": r[0],
+            "masked_value": masked,
+            "description": r[2] or "",
+            "updated_at": r[3] or "",
+        })
+    return {"repo_key": rk, "secrets": items}
+
+
+@router.post("/secrets", operation_id="settings_repo_secrets_upsert", summary="Upsert repo secret")
+def upsert_repo_secret(body: dict, user: dict = Depends(require_no_session_token)):
+    """新增或更新指定仓库的密钥（AES-256-GCM 加密存储）。"""
+    from datetime import timezone
+    from src.kernel.session_manager import db, db_lock
+    from src.kernel.crypto import encrypt as _encrypt
+
+    raw_rk = str(body.get("repo_key") or "").strip()
+    key_name = str(body.get("key_name") or "").strip().upper()
+    value = str(body.get("value") or "").strip()
+    description = str(body.get("description") or "").strip()[:200]
+    if not raw_rk:
+        raise HTTPException(status_code=400, detail={"code": 400, "message": "缺少 repo_key"})
+    if not _SECRET_KEY_RE.match(key_name):
+        raise HTTPException(status_code=400, detail={"code": 400, "message": "变量名须为大写字母开头，仅含大写字母、数字和下划线（2-64 位）"})
+    if key_name in _RESERVED_SECRET_KEYS:
+        raise HTTPException(status_code=400, detail={"code": 400, "message": f"变量名 {key_name} 为系统保留键，请更换名称"})
+    if not value:
+        raise HTTPException(status_code=400, detail={"code": 400, "message": "密钥值不能为空"})
+
+    rk = _resolve_repo_key(raw_rk)
+    enc = _encrypt(value)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db_lock:
+        _ensure_repo_secrets_table(db)
+        db.execute(
+            """INSERT INTO repo_secrets (repo_key, key_name, value_enc, description, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(repo_key, key_name) DO UPDATE SET
+                 value_enc=excluded.value_enc,
+                 description=excluded.description,
+                 updated_at=excluded.updated_at""",
+            (rk, key_name, enc, description, now_iso),
+        )
+        db.commit()
+    return {"status": "ok", "repo_key": rk, "key_name": key_name, "masked_value": _mask_secret_value(value)}
+
+
+@router.delete("/secrets", operation_id="settings_repo_secrets_delete", summary="Delete repo secret")
+def delete_repo_secret(
+    repo_key: str = Query(..., min_length=1),
+    key_name: str = Query(..., min_length=1),
+    user: dict = Depends(require_no_session_token),
+):
+    """删除指定仓库的密钥。"""
+    from src.kernel.session_manager import db, db_lock
+    rk = _resolve_repo_key(repo_key)
+    kn = key_name.strip().upper()
+    with db_lock:
+        _ensure_repo_secrets_table(db)
+        cur = db.execute("DELETE FROM repo_secrets WHERE repo_key=? AND key_name=?", (rk, kn))
+        db.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail={"code": 404, "message": "密钥不存在"})
+    return {"status": "deleted", "key_name": kn}
 
 
