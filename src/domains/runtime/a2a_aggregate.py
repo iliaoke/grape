@@ -34,13 +34,22 @@ def trigger_org_aggregate(dispatch: dict, targets: list[dict] | None,
     node = transition.get("node") or {}
     if not node:
         # 自定义组织场景可能给聚合节点换了 id/tag，但技能语义仍是 org-aggregate-cli。
-        # 按技能兜底解析，避免聚合事件没有目标技能而永远派发不出去。
+        # 优先检查 Flow 画布，再回落旧 nodes，避免聚合事件没有目标技能而永远派发不出去。
         cfg = get_pipeline_config(scene_id, repo_key=repo_key) or {}
-        node = next(
-            (n for n in (cfg.get("nodes") or [])
-             if str(n.get("skill") or "") == "org-aggregate-cli"),
-            None,
-        ) or {}
+        _fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+        for _fn in ((_fg or {}).get("nodes") or []):
+            if not isinstance(_fn, dict) or _fn.get("kind") != "agent_step":
+                continue
+            _fc = _fn.get("config") or {}
+            if str(_fc.get("skill") or "") == "org-aggregate-cli":
+                node = {
+                    "id": str(_fn.get("id") or ""),
+                    "tag": str(_fc.get("role") or _fn.get("id") or ""),
+                    "skill": str(_fc.get("skill") or ""),
+                    "skill_id": _fc.get("skill_id") or 0,
+                    "skill_path": str(_fc.get("skill_path") or ""),
+                }
+                break
     role = node_role(node) or "qa"
     repository = from_repo_key(repo_key) or repo_key
     context = (

@@ -51,7 +51,21 @@ def scene_nodes(scene_id: str, repo_key: str = "") -> list[dict]:
         from src.domains.mgmt.public import get_pipeline_config
 
         cfg = get_pipeline_config(scene_id, repo_key=repo_key) or {}
-        return [n for n in (cfg.get("nodes") or []) if isinstance(n, dict)]
+        fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+        fg_steps = [
+            n for n in ((fg or {}).get("nodes") or [])
+            if isinstance(n, dict) and n.get("kind") == "agent_step"
+            and n.get("enabled") is not False and n.get("id")
+        ]
+        return [
+            {
+                "id": str(n["id"]),
+                "tag": str((n.get("config") or {}).get("role") or n["id"]),
+                "skill": str((n.get("config") or {}).get("skill") or ""),
+                "enabled": True,
+            }
+            for n in fg_steps
+        ]
     except Exception as e:  # noqa: BLE001 - 只读判定失败不阻断建单
         log.warning(f"[task-type-routing] load scene nodes failed "
                     f"scene={scene_id} repo={repo_key}: {e}")
@@ -104,7 +118,7 @@ def matching_scenes_for_task(title: str, repo_key: str,
         sid = str(s.get("id") or "").strip()
         if not sid:
             continue
-        nodes = [n for n in (s.get("nodes") or []) if isinstance(n, dict)]
+        nodes = scene_nodes(sid, repo_key)
         if _missing_nodes(nodes, required):
             continue
         item = {

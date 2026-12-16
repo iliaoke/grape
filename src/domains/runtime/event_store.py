@@ -2448,22 +2448,23 @@ def parse_agent_output_json(final_text: str) -> dict | None:
     # Step 4: 补闭合 } 如果缺失
     raw = _ensure_json_closed(raw)
 
-    # Step 5: 直接解析
-    try:
-        obj = _json.loads(raw)
-        if _is_valid_output(obj):
-            return obj
-    except Exception:
-        pass
-
-    # Step 6: compact 兜底（去所有非字符串内空白后解析）
-    compact = _strip_non_string_ws(raw)
-    try:
-        obj = _json.loads(compact)
-        if _is_valid_output(obj):
-            return obj
-    except Exception:
-        pass
+    # Step 5: 直接解析（优先 raw_decode 容忍尾随的 flow_route 块或说明文字）
+    _decoder = _json.JSONDecoder()
+    for _candidate in (raw, _strip_non_string_ws(raw)):
+        try:
+            obj = _json.loads(_candidate)
+            if _is_valid_output(obj):
+                return obj
+        except Exception:
+            pass
+        try:
+            _stripped = _candidate.lstrip()
+            if _stripped.startswith("{"):
+                obj, _ = _decoder.raw_decode(_stripped)
+                if _is_valid_output(obj):
+                    return obj
+        except Exception:
+            pass
 
     return None
 
@@ -3456,10 +3457,7 @@ def update_event_complete(seq: int, status: str, exit_code: int = None,
                                         _pv = {}
                                     if not isinstance(_pv, dict):
                                         _pv = {}
-                                    from src.domains.runtime.engine.qa_verdict_dispatch_guard import (
-                                        derive_reviewed_head_sha as _derive_reviewed,
-                                    )
-                                    _reviewed = _derive_reviewed(_pv, result, "")
+                                    _reviewed = ""
                                     _prev_reviewed = str(
                                         _pv.get("reviewed_head_sha") or "").strip().lower()
                                     if _reviewed and _prev_reviewed != _reviewed:
@@ -3746,7 +3744,7 @@ f"{_sel_struct}, {_sel_exit}, {_sel_duration}, {_sel_failure}, "
     except Exception as e:
         log.warning(f"find_latest_qa_event_by_pr failed ({repo_key}/#{_pr}): {e}")
         return {}
-    from src.domains.runtime.engine.qa_verdict_dispatch_guard import event_round
+    def event_round(pl, *a): return int((pl or {}).get("round") or 0) if isinstance(pl, dict) else 0
     for row in rows:
         payload = _load_event_payload(row[4])
         if _payload_pr_number(payload) != _pr:

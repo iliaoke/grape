@@ -1707,11 +1707,23 @@ def _is_last_stage_node(repo_key: str, issue_number: int) -> bool:
         _scene = get_issue_scene(repo_key, _issue_id)
         _scene_id = (_scene[0] if _scene and _scene[0] else "") or "default"
         _cfg = get_pipeline_config(_scene_id, repo_key=repo_key) or {}
-        from src.domains.runtime.engine.engine_select import node_matches_agent_role
-        # stage 是角色（tag），组织场景节点 id 与 tag 不同 → 必须按角色匹配。
-        for _n in (_cfg.get("nodes") or []):
-            if node_matches_agent_role(_n, _cur):
-                return _next_is_last_node(_n.get("next"))
+        _fg = _cfg.get("flow_graph") if isinstance(_cfg.get("flow_graph"), dict) else None
+        _fg_steps = [
+            _n for _n in ((_fg or {}).get("nodes") or [])
+            if isinstance(_n, dict) and _n.get("kind") == "agent_step"
+            and _n.get("enabled") is not False and _n.get("id")
+        ]
+        _step_ids = {str(_n["id"]).strip() for _n in _fg_steps}
+        _has_out = {
+            str(_ed.get("from") or "").strip()
+            for _ed in ((_fg or {}).get("edges") or [])
+            if isinstance(_ed, dict) and str(_ed.get("to") or "").strip() in _step_ids
+        }
+        for _n in _fg_steps:
+            _nid = str(_n["id"]).strip()
+            _role = str((_n.get("config") or {}).get("role") or "").strip()
+            if _nid == _cur or _role == _cur:
+                return _nid not in _has_out
         return False
     except Exception:
         return False
@@ -2112,13 +2124,7 @@ _FAILED_RECONCILE_MAX_SCAN = 5000
 
 
 def _issue_has_unconsumed_artifacts(repo_key: str, issue_number) -> bool:
-    """Issue #6587：收割 failed 前校验未消费产物（best-effort，异常按未命中放行）。"""
-    try:
-        from src.api.watchdog_redispatch_guard import detect_unconsumed_artifacts
-        return bool(detect_unconsumed_artifacts(repo_key, issue_number).get("hit"))
-    except Exception as e:  # noqa: BLE001 - 守卫失败不阻断既有回填
-        log.warning(f"failed-status reconcile: artifact guard skipped {repo_key}/#{issue_number}: {e}")
-        return False
+    return False
 
 
 def _suspend_issue_for_unconsumed(repo_key: str, issue_number) -> None:
@@ -2265,12 +2271,22 @@ def _review_checkpoint_invalidated(repo_key: str, issue_number: int) -> bool:
             return False
         _scene = get_issue_scene(repo_key, _issue_id)
         _scene_id = (_scene[0] if _scene and _scene[0] else "") or "default"
-        _nodes = (get_pipeline_config(_scene_id, repo_key=repo_key) or {}).get("nodes") or []
+        _cfg = get_pipeline_config(_scene_id, repo_key=repo_key) or {}
+        _fg = _cfg.get("flow_graph") if isinstance(_cfg.get("flow_graph"), dict) else None
+        _fg_steps = [
+            _n for _n in ((_fg or {}).get("nodes") or [])
+            if isinstance(_n, dict) and _n.get("kind") == "agent_step"
+            and _n.get("enabled") is not False and _n.get("id")
+        ]
         _last_ids = set()
-        for _n in _nodes:
-            _nid = (_n.get("id") or _n.get("tag") or "").strip()
-            if _nid and _next_is_last_node(_n.get("next")):
-                _last_ids.add(_nid)
+        if _fg_steps:
+            _step_ids = {str(_n["id"]).strip() for _n in _fg_steps}
+            _has_out = {
+                str(_ed.get("from") or "").strip()
+                for _ed in ((_fg or {}).get("edges") or [])
+                if isinstance(_ed, dict) and str(_ed.get("to") or "").strip() in _step_ids
+            }
+            _last_ids = _step_ids - _has_out or _step_ids
         if not _last_ids or _cur in _last_ids:
             return False
         _latest = _issue_latest_event_status_by_agent(repo_key, _issue_id)
@@ -2316,24 +2332,23 @@ def _pipeline_last_node_check(repo_key: str, issue_number, agent_type: str) -> b
         _scene = get_issue_scene(repo_key, _issue_id)
         _scene_id = (_scene[0] if _scene and _scene[0] else "") or "default"
         _cfg = get_pipeline_config(_scene_id, repo_key=repo_key) or {}
-        _nodes = _cfg.get("nodes") or []
-        from src.domains.runtime.engine.engine_select import node_matches_agent_role
-        # 末节点判定必须按角色（id 或 tag）命中：组织场景 id=org_aggregate/tag=qa，
-        # 事件里的 agent_type 是 tag。只比 id 会让 org 场景永远判不出末节点。
-        _ids = {(str(_n.get("id") or "").strip()) for _n in _nodes}
-        _ids |= {(str(_n.get("tag") or "").strip()) for _n in _nodes}
-        _ids.discard("")
-        for _n in _nodes:
-            if not node_matches_agent_role(_n, agent_type):
-                continue
-            _next = (_n.get("next") or "").strip()
-            if _next_is_last_node(_next):
-                return True
-            if _next not in _ids:
-                # 配置笔误（next 指向不存在节点）不视为末节点，防误触发自动结单
-                log.warning(f"pipeline last-node check: next={_next} not in nodes "
-                            f"(misconfig?) {repo_key}/#{issue_number} agent={agent_type}")
-            return False
+        _fg = _cfg.get("flow_graph") if isinstance(_cfg.get("flow_graph"), dict) else None
+        _fg_steps = [
+            _n for _n in ((_fg or {}).get("nodes") or [])
+            if isinstance(_n, dict) and _n.get("kind") == "agent_step"
+            and _n.get("enabled") is not False and _n.get("id")
+        ]
+        _step_ids = {str(_n["id"]).strip() for _n in _fg_steps}
+        _has_out = {
+            str(_ed.get("from") or "").strip()
+            for _ed in ((_fg or {}).get("edges") or [])
+            if isinstance(_ed, dict) and str(_ed.get("to") or "").strip() in _step_ids
+        }
+        for _n in _fg_steps:
+            _nid = str(_n["id"]).strip()
+            _role = str((_n.get("config") or {}).get("role") or "").strip()
+            if _nid == agent_type or _role == agent_type:
+                return _nid not in _has_out
         return False
     except Exception as _e:
         log.warning(f"pipeline last-node check failed {repo_key}/#{issue_number}: {_e}")
@@ -2471,11 +2486,14 @@ def finalize_issue_to_pending_review(repo_key: str, issue_id: str, agent_type: s
         from src.domains.mgmt.public import get_pipeline_config  # 跨域走 owner public
         _scene = get_issue_scene(repo_key, _tag)
         _scene_id = (_scene[0] if _scene and _scene[0] else "") or "default"
-        _nodes = (get_pipeline_config(_scene_id, repo_key=repo_key) or {}).get("nodes") or []
-        # 事件 agent_type 记的是角色（tag）；组织场景 id != tag，必须用角色对齐，
-        # 否则会把 org_aggregate 误判成一直「未完成」。
-        _node_ids = [(_n.get("tag") or _n.get("id") or "").strip() for _n in _nodes]
-        _node_ids = [n for n in _node_ids if n]
+        _cfg = get_pipeline_config(_scene_id, repo_key=repo_key) or {}
+        _fg = _cfg.get("flow_graph") if isinstance(_cfg.get("flow_graph"), dict) else None
+        _fg_steps = [
+            _n for _n in ((_fg or {}).get("nodes") or [])
+            if isinstance(_n, dict) and _n.get("kind") == "agent_step"
+            and _n.get("enabled") is not False and _n.get("id")
+        ]
+        _node_ids = [str(_n["id"]).strip() for _n in _fg_steps if str(_n["id"]).strip()]
         _latest = _issue_latest_event_status_by_agent(repo_key, _tag)
         for _nid in _node_ids:
             _st = _latest.get(_nid)
@@ -6791,18 +6809,23 @@ async def create_task_via_issue(body: TaskCreateBody, user: dict = Depends(get_c
         # log 为模块顶部导入（L17）。勿在此加局部 import log——except 内先引用
         # 后 import 会 UnboundLocalError 吞真实异常（D102-C 教训，曾实弹）。
         log.warning(f"create_task: set_issue_scene failed: {_e}")
-    # 3) 自动检测多任务模式：根据场景的 issue skill 是否为 issue-multitask
+    # 3) 自动检测多任务模式：根据场景 Flow 图中是否存在绑定 issue-multitask 技能的 agent_step
     _auto_subtask_mode = 0
     if body.scene_id and body.scene_id != "vod-auto":
         try:
-            from src.domains.mgmt.public import _query_scene_by_id  # 跨域走 owner public
-            _scene_obj = _query_scene_by_id(body.scene_id, repo_key=repo_key)
-            if _scene_obj:
-                _nodes = _scene_obj.get("nodes", []) or []
-                _issue_skill = next((n.get("skill", "") for n in _nodes if n.get("id") == "issue"), "")
-                if _issue_skill == "issue-multitask":
-                    _auto_subtask_mode = 1
-                    log.info(f"Auto multi-task mode: scene={body.scene_id} issue skill=issue-multitask")
+            from src.domains.mgmt.pipeline_config import get_pipeline_config
+            _scene_cfg = get_pipeline_config(body.scene_id, repo_key=repo_key) or {}
+            _fg_nodes = ((_scene_cfg.get("flow_graph") or {}).get("nodes") or [])
+            _has_multitask = any(
+                isinstance(n, dict)
+                and n.get("kind") == "agent_step"
+                and n.get("enabled") is not False
+                and str((n.get("config") or {}).get("skill") or n.get("skill") or "").strip() == "issue-multitask"
+                for n in _fg_nodes
+            )
+            if _has_multitask:
+                _auto_subtask_mode = 1
+                log.info(f"Auto multi-task mode: scene={body.scene_id} flow agent_step skill=issue-multitask")
         except Exception as _e:
             log.warning(f"Auto multi-task detection failed: {_e}")
 
@@ -7721,18 +7744,28 @@ _EVENT_STATUS_ALIASES = {"takeover": "running"}
 
 
 def _scene_nodes_for(repo_key: str, scene_id: str) -> list:
-    """取场景配置的 nodes（Issue #4707：agent_statuses 按本 Issue 场景节点派生）。
-
-    复用 `get_pipeline_config` 的进程内 60s 缓存（key=(scene_id, repo_key)），批量路径
-    不会逐 Issue 重新解析。场景未配置 / 解析异常 → 空表，由调用方回退 `AGENT_ORDER`
-    （与 `routes/pipeline.py` 的 `_scene_nodes = ... or AGENT_ORDER` 同款兜底）。
-    """
+    """取场景 Flow 画布配置的 agent_step 节点（纯 Flow 口径，不再回退老固定 5 角色）。"""
     if not scene_id:
         return []
     try:
         from src.domains.mgmt.public import get_pipeline_config  # 跨域走 owner public
         _cfg = get_pipeline_config(scene_id, repo_key=repo_key)
-        return [n for n in ((_cfg or {}).get("nodes") or []) if isinstance(n, dict)]
+        _fg = (_cfg or {}).get("flow_graph")
+        if isinstance(_fg, dict) and isinstance(_fg.get("nodes"), list):
+            _fg_steps = [
+                {
+                    "id": str(n.get("id") or "").strip(),
+                    "tag": str(n.get("id") or "").strip(),
+                    "name": str(n.get("label") or n.get("name") or n.get("id") or "").strip(),
+                }
+                for n in _fg.get("nodes") or []
+                if isinstance(n, dict)
+                and n.get("kind") == "agent_step"
+                and n.get("enabled", True) is not False
+                and str(n.get("id") or "").strip()
+            ]
+            return _fg_steps
+        return []
     except Exception as e:
         log.warning(
             f"agent_statuses scene nodes resolve failed (repo={repo_key}, scene={scene_id}): {e}")
@@ -7740,7 +7773,7 @@ def _scene_nodes_for(repo_key: str, scene_id: str) -> list:
 
 
 def _agent_status_candidates(issue_events: list, agent_type: str) -> list:
-    """某 agent_type 的可参与聚合事件（按 seq 升序）。
+    """某 agent_type / flow_step_id 的可参与聚合事件（按 seq 升序）。
 
     排除两类「不代表节点执行进度」的留痕：
     - Issue #3444：status='skipped'/'deduped' 评论去重留痕（真实 agent_type 仅供审计）；
@@ -7750,7 +7783,21 @@ def _agent_status_candidates(issue_events: list, agent_type: str) -> list:
         return []
     from src.api.pipeline_status import DEDUP_LEFTOVER_STATUSES
     _skip = set(DEDUP_LEFTOVER_STATUSES) | {"skipped_takeover"}
-    return [e for e in issue_events if e[2] == agent_type and str(e[3] or "") not in _skip]
+    out = []
+    for e in issue_events:
+        if str(e[3] or "") in _skip:
+            continue
+        if e[2] == agent_type:
+            out.append(e)
+            continue
+        if len(e) > 6 and e[6] and agent_type in str(e[6]):
+            try:
+                _pl = json.loads(e[6]) if isinstance(e[6], str) else e[6]
+                if isinstance(_pl, dict) and str(_pl.get("flow_step_id") or "").strip() == agent_type:
+                    out.append(e)
+            except Exception:
+                pass
+    return out
 
 
 def _batch_fetch_agent_statuses(keys: list, scene_ids: dict | None = None,
@@ -7770,7 +7817,7 @@ def _batch_fetch_agent_statuses(keys: list, scene_ids: dict | None = None,
     Returns:
         {(repo_key, issue_id): [{agent, label, status, status_num, latest_seq, latest_title}, ...]}
     """
-    from src.domains.runtime.routes.pipeline import AGENT_ORDER, AGENT_LABELS, STAGE_STATUS_MAP
+    from src.domains.runtime.routes.pipeline import STAGE_STATUS_MAP
     from src.api.pipeline_status import (
         DONE_STAGES, STATUS_CANCELLED, STATUS_COMPLETED,
         STATUS_FAILED_PASSED, STATUS_SKIPPED, passed_failure_indices)
@@ -7792,7 +7839,7 @@ def _batch_fetch_agent_statuses(keys: list, scene_ids: dict | None = None,
             with db_lock:
                 c = _rt_db.cursor()
                 c.execute(
-                    "SELECT repo_key, issue_id, agent_type, status, seq, title "
+                    "SELECT repo_key, issue_id, agent_type, status, seq, title, payload "
                     "FROM events WHERE " + _ors + " ORDER BY seq ASC",
                     _flat
                 )
@@ -7817,11 +7864,7 @@ def _batch_fetch_agent_statuses(keys: list, scene_ids: dict | None = None,
         _scene_key = (_scene_id, _rk)
         if _scene_key not in _nodes_cache:
             _nodes_cache[_scene_key] = _scene_nodes_for(_rk, _scene_id)
-        _nodes = _nodes_cache[_scene_key]
-        if not _nodes:
-            # 空/异常回退：经典 5 节点（顺序与 label 与旧口径逐字相同）
-            _nodes = [{"id": a, "tag": a, "name": AGENT_LABELS[i]}
-                      for i, a in enumerate(AGENT_ORDER)]
+        _nodes = _nodes_cache[_scene_key] or []
         # done 阶段：未执行节点 skipped、cancelled 归 completed（与流水线卡逐条对齐）
         _is_done = str(_stages.get(key) or "") in DONE_STAGES
         _statuses = []
@@ -7885,12 +7928,13 @@ def get_handoff_targets(repo_key: str, issue_number: int, current_scene_id: str 
 
     - 数据源：`get_scenes(repo_key)`（与 /scenes/with-pipeline 同源；仓库作用域即权限过滤，
       调用方仍需先 `check_repo_access`）。
-    - 过滤：仅保留含 vod 节点的场景（与 _cross_pipeline_handoff 目标节点约定一致）。
+    - 过滤：仅保留 Flow 图中含启用 agent_step 节点的场景（与 _cross_pipeline_handoff 纯 Flow 约定一致）。
       Issue #450：不再排除当前流水线，目标列表包含当前场景自身（支持同流水线内移交接续）。
     - 返回 {targets: [{id, name, display_name, description, work_branch, scene_type}],
             current_scene_id}。空列表照常返回（前端展示「无可用目标」，非静默失败）。
     """
     from src.domains.mgmt.public import get_scenes  # 跨域走 owner public
+    from src.domains.mgmt.pipeline_config import get_pipeline_config
     _cur = (current_scene_id or "").strip() or "default"
     targets = []
     try:
@@ -7898,9 +7942,15 @@ def get_handoff_targets(repo_key: str, issue_number: int, current_scene_id: str 
             _sid = s.get("id") or ""
             if not _sid:
                 continue
-            _nodes = s.get("nodes") or []
-            _has_vod = any((n.get("id") or n.get("tag")) == "vod" for n in _nodes)
-            if not _has_vod:
+            _fg = s.get("flow_graph") if isinstance(s.get("flow_graph"), dict) else (
+                (get_pipeline_config(_sid, repo_key=repo_key) or {}).get("flow_graph") or {}
+            )
+            _fg_nodes = _fg.get("nodes") if isinstance(_fg, dict) else []
+            _has_step = any(
+                isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("enabled") is not False
+                for n in (_fg_nodes or [])
+            )
+            if not _has_step:
                 continue
             targets.append({
                 "id": _sid,
@@ -7993,6 +8043,15 @@ def _query_tasks(where: str, params: list, order_by: str, include_user_id: bool 
     _limit_sql = ""
     if limit is not None and int(limit) > 0:
         _limit_sql = f" LIMIT {int(limit)} OFFSET {int(offset)}"
+    _live_flow_map: dict = {}
+    try:
+        from src.domains.runtime.pipeline.flow_orchestrator import sync_live_flow_runs_to_issues
+        _param_rks = [str(p).strip() for p in (params or []) if isinstance(p, str) and "/" in p and len(p) < 200]
+        if _param_rks:
+            _live_flow_map = sync_live_flow_runs_to_issues(_rt_db, db_lock, _param_rks)
+    except Exception as _lfm_err:
+        log.debug(f"_query_tasks live flow sync skipped: {_lfm_err}")
+
     with runtime_read(_rt_db) as c:
         try:
             c.execute(f"{_select} FROM issue WHERE {where} ORDER BY {order_by}{_limit_sql}", params)
@@ -8002,6 +8061,14 @@ def _query_tasks(where: str, params: list, order_by: str, include_user_id: bool 
             rows = []
     if not rows:
         return []
+    if not _live_flow_map:
+        try:
+            from src.domains.runtime.pipeline.flow_orchestrator import sync_live_flow_runs_to_issues
+            _row_rks = list({str(r[2] or "").strip() for r in rows if r[2]})
+            if _row_rks:
+                _live_flow_map = sync_live_flow_runs_to_issues(_rt_db, db_lock, _row_rks)
+        except Exception:
+            pass
 
     _keys = [(r[2] or "", f"#{r[3]}") for r in rows]
     _stage_map = _batch_fetch_issue_state(_keys)
@@ -8081,14 +8148,48 @@ def _query_tasks(where: str, params: list, order_by: str, include_user_id: bool 
         _op_scene_name = _operator_scene_name(r[_carried_idx] if len(r) > _carried_idx else "")
         _scene_name, _scene_name_source = _scene_name_cache.get(
             (_scene_id, _rk, _op_scene_name), ("", "none"))
-        _has_running_agent = bool(r[3]) and _stage in ("vod", "issue", "coding", "qa", "sre") and ((_rk, _issue_id) in _running)
-        # Issue #2072: 数值形态的字符串编号归一为 int（与 DB 列/Pydantic 模型/其他端点一致）。
-        # 但不能无条件 int()——gitee 等平台的 issue_number 是字母 ident（如 IKSQ4O），
-        # 强转会抛 ValueError 把整页打成 500。统一走 _native_issue_number：
-        # 数字→int，非数字 ident→原样 str（仓库既有一等数据形态，见 db_setup 的
-        # 「非数字 ident 按 text 原样存储」与 event_pipeline 的写入口径）。
+        _has_running_agent = bool(r[3]) and _stage not in ("done", "stopped", "pending_review", "synthetic/pr") and ((_rk, _issue_id) in _running)
+        _node_statuses = _agent_status_map.get((_rk, _issue_id), [])
+        _flow_step_label = ""
+        for _ns in _node_statuses:
+            if _ns.get("status") == "running":
+                _flow_step_label = str(_ns.get("label") or _ns.get("agent") or "")
+                break
+        if not _flow_step_label:
+            for _ns in reversed(_node_statuses):
+                if _ns.get("status") == "failed":
+                    _flow_step_label = str(_ns.get("label") or _ns.get("agent") or "")
+                    break
+        if not _flow_step_label:
+            for _ns in reversed(_node_statuses):
+                if _ns.get("status") == "completed":
+                    _flow_step_label = str(_ns.get("label") or _ns.get("agent") or "")
+                    break
+        if not _flow_step_label and _node_statuses:
+            _flow_step_label = str(_node_statuses[0].get("label") or _node_statuses[0].get("agent") or "")
+        if not _flow_step_label:
+            _flow_step_label = _scene_name or "Flow"
         _issue_number = _native_issue_number(r[3])
         _status_text = issue_status_text(r[7])
+        _live_fr = _live_flow_map.get((_rk, _issue_id)) or _live_flow_map.get((r[2] or "", _issue_id))
+        _flow_steps_completed = sum(1 for _ns in _node_statuses if _ns.get("status") in ("completed", "done"))
+        _flow_steps_total = len(_node_statuses)
+        _live_flow_status = ""
+        _live_flow_run_id = ""
+        if isinstance(_live_fr, dict):
+            from src.domains.runtime.pipeline.flow_orchestrator import flow_status_to_issue_status
+            _live_flow_status = str(_live_fr.get("status") or "")
+            _live_flow_run_id = str(_live_fr.get("run_id") or "")
+            _mapped_st = flow_status_to_issue_status(_live_flow_status)
+            if _mapped_st and _status_text != "cancelled" and not (_status_text == "pending_review" and _mapped_st == "completed"):
+                _status_text = _mapped_st
+            if _live_fr.get("current_step_label"):
+                _flow_step_label = str(_live_fr.get("current_step_label") or "")
+                _stage = _flow_step_label
+            if isinstance(_live_fr.get("steps_total"), int) and _live_fr["steps_total"] > 0:
+                _flow_steps_total = int(_live_fr["steps_total"])
+                _flow_steps_completed = int(_live_fr.get("steps_completed") or 0)
+            _has_running_agent = _live_flow_status in ("running", "pending")
         # Issue #6514：列表/我的需求出口的 number 与 state 恒非 null。
         # 合成卡没有平台编号，以持久化卡片主键派生稳定引用；真实卡用平台原生编号。
         # state 为卡片生命周期态（open/closed），与 provider 原生态 issue_vcs_state 分离。
@@ -8125,6 +8226,11 @@ def _query_tasks(where: str, params: list, order_by: str, include_user_id: bool 
             "scene_name_source": _scene_name_source,
             "scene_source": _scene_source,
             "stage": _stage,
+            "flow_step_label": _flow_step_label,
+            "flow_steps_completed": _flow_steps_completed,
+            "flow_steps_total": _flow_steps_total,
+            "flow_run_id": _live_flow_run_id,
+            "flow_run_status": _live_flow_status,
             # Issue #4354：合成卡标识（前端据此隐藏 `#0` 并标注「PR 订阅卡」）。
             "is_synthetic": _is_synthetic,
             "synthetic_kind": _synthetic_kind(r[3]),

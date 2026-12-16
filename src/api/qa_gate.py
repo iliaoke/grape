@@ -386,10 +386,18 @@ def pipeline_has_qa_node(repo_key: str, issue_number) -> bool:
         if _scene_key is None:
             log.info(f"qa gate: scene unresolved, skip gate {repo_key}/#{issue_number}")
             return False
-        _nodes = (get_pipeline_config(_scene_key, repo_key=repo_key) or {}).get("nodes") or []
-        for _n in _nodes:
-            _nid = str(_n.get("id") or _n.get("tag") or "").strip().lower()
-            if _nid == "qa" and _n.get("enabled", True):
+        _cfg = get_pipeline_config(_scene_key, repo_key=repo_key) or {}
+        _fg = _cfg.get("flow_graph") if isinstance(_cfg.get("flow_graph"), dict) else None
+        _fg_steps = [
+            _n for _n in ((_fg or {}).get("nodes") or [])
+            if isinstance(_n, dict) and _n.get("kind") == "agent_step"
+        ]
+        for _n in _fg_steps:
+            if not _n.get("enabled", True):
+                continue
+            _nid = str(_n.get("id") or "").strip().lower()
+            _role = str((_n.get("config") or {}).get("role") or "").strip().lower()
+            if _nid == "qa" or _role == "qa":
                 return True
         return False
     except Exception as _e:

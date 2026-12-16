@@ -102,7 +102,31 @@ def resolve_scene(repo_key: str, issue_number) -> tuple:
     try:
         from src.api.pipeline_config import get_pipeline_config
         _cfg = get_pipeline_config(scene_id, repo_key=repo_key) or {}
-        nodes = _cfg.get("nodes") or []
+        _fg = _cfg.get("flow_graph") if isinstance(_cfg.get("flow_graph"), dict) else None
+        _fg_steps = [
+            n for n in ((_fg or {}).get("nodes") or [])
+            if isinstance(n, dict) and n.get("kind") == "agent_step"
+            and n.get("enabled") is not False and n.get("id")
+        ]
+        if _fg_steps:
+            _step_ids = {str(n["id"]) for n in _fg_steps}
+            _edge_next: dict[str, str] = {}
+            for _ed in ((_fg or {}).get("edges") or []):
+                if isinstance(_ed, dict):
+                    _fr = str(_ed.get("from") or "")
+                    _to = str(_ed.get("to") or "")
+                    if _fr in _step_ids and _to in _step_ids and _fr not in _edge_next:
+                        _edge_next[_fr] = _to
+            nodes = [
+                {
+                    "id": str(n["id"]),
+                    "tag": str((n.get("config") or {}).get("role") or n["id"]),
+                    "next": _edge_next.get(str(n["id"]), ""),
+                    "enabled": n.get("enabled", True),
+                    "skill": str((n.get("config") or {}).get("skill") or ""),
+                }
+                for n in _fg_steps
+            ]
     except Exception as _e:
         log.warning(f"A2A guard: resolve pipeline nodes failed: {_e}")
     return scene_id, nodes
@@ -247,10 +271,13 @@ def find_window_duplicate(repo_key: str, issue_number, target_agent: str,
         return {}
     cutoff = _utc_now() - timedelta(seconds=window)
     scene_id = _normalize_scene(scene_id)
-    from src.domains.runtime.engine.qa_verdict_dispatch_guard import (
-        event_round, extract_round_from_text,
-    )
-    cur_round = extract_round_from_text(str(idempotency_key or ""))
+    import re as _re_round
+
+    def _extract_round(text: str) -> int:
+        m = _re_round.search(r"\b(?:qa-)?r(\d+)\b", str(text or ""), _re_round.IGNORECASE)
+        return int(m.group(1)) if m else 0
+
+    cur_round = _extract_round(str(idempotency_key or ""))
     try:
         from src.domains.runtime import public as _runtime_public
         rows = _runtime_public.a2a_window_dedup_rows(
@@ -279,9 +306,11 @@ def find_window_duplicate(repo_key: str, issue_number, target_agent: str,
                 _payload = json.loads(row_payload or "{}")
             except Exception:
                 _payload = {}
-            cand_round = event_round(
-                _payload if isinstance(_payload, dict) else {}, row_idem,
-                row_result or "", row_summary or "")
+            cand_round = (
+                int(_payload.get("round") or 0)
+                if isinstance(_payload, dict) and str(_payload.get("round") or "").isdigit()
+                else (_extract_round(row_idem) or _extract_round(row_result or "") or _extract_round(row_summary or ""))
+            )
             if cand_round and cand_round != cur_round:
                 continue
         return {"seq": seq, "created_at": created_at, "status": status}

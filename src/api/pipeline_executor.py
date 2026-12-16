@@ -66,13 +66,35 @@ async def dispatch_node(
         return {"status": "failed", "node": node_id, "mode": "none", "error": "no pipeline config"}
 
     node = None
-    from src.domains.runtime.engine.engine_select import node_matches_agent_role
-    for n in cfg.get("nodes", []):
-        if not isinstance(n, dict):
-            continue
-        if n.get("id") == node_id or node_matches_agent_role(n, node_id):
-            node = n
+    _fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+    _evt_payload = (evt.get("payload") if isinstance(evt, dict) and isinstance(evt.get("payload"), dict) else {})
+    _flow_step_id = str(
+        (evt.get("flow_step_id") if isinstance(evt, dict) else "")
+        or _evt_payload.get("flow_step_id")
+        or ""
+    ).strip()
+    _flow_steps = [
+        _fn for _fn in ((_fg or {}).get("nodes") or [])
+        if isinstance(_fn, dict) and _fn.get("kind") == "agent_step"
+    ]
+    _matched_fn = None
+    for _fn in _flow_steps:
+        _fc = _fn.get("config") if isinstance(_fn.get("config"), dict) else {}
+        _fid = str(_fn.get("id") or "").strip()
+        _frole = str(_fn.get("role") or _fc.get("role") or "").strip()
+        if _fid == node_id or (_flow_step_id and _fid == _flow_step_id) or (_frole and _frole == node_id):
+            _matched_fn = _fn
             break
+    if _matched_fn is None and _flow_steps and (node_id == "coding" or (pool_tag and node_id == pool_tag)):
+        _matched_fn = next((_fn for _fn in _flow_steps if _fn.get("enabled") is not False), _flow_steps[0])
+    if _matched_fn is not None:
+        _fc = _matched_fn.get("config") if isinstance(_matched_fn.get("config"), dict) else {}
+        node = {
+            "id": str(_matched_fn.get("id") or node_id),
+            "tag": str(_matched_fn.get("role") or _fc.get("role") or pool_tag or "coding"),
+            "mode": str(_matched_fn.get("mode") or _fc.get("mode") or "emit"),
+            "skill": str(_matched_fn.get("skill") or _fc.get("skill") or skill_name or ""),
+        }
     if not node:
         return {"status": "failed", "node": node_id, "mode": "none", "error": "node not found"}
 
@@ -119,8 +141,8 @@ async def _dispatch_emit(node, repo_key, issue_id, event_seq, evt,
 
     # Enqueue via existing infrastructure (Issue #5434: lock-aware thread selection)
     result = await _enqueue_lock_aware(
-        repo_key, event_seq, node.get("tag", node["id"]),
-        node.get("skill", skill_name), evt, runtime_id, issue_id, _pool_tag,
+        repo_key, event_seq, node.get("tag") or _pool_tag or node["id"],
+        node.get("skill") or skill_name, evt, runtime_id, issue_id, _pool_tag,
         skill_id, skill_path,
     )
     if result.get("error"):

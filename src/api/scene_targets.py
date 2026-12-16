@@ -218,7 +218,20 @@ def resolve_scene_targets(scene_id: str, repo_key: str = "",
     if not cfg:
         return empty_scene_targets(scene_id)
     resolved_id = cfg.get("scene_id") or scene_id
-    nodes = _attach_node_scope_checks(cfg.get("nodes") or [], repo_key,
+    _fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+    _raw_nodes = [
+        {
+            "id": str(n["id"]),
+            "tag": str((n.get("config") or {}).get("role") or n["id"]),
+            "enabled": n.get("enabled", True),
+            "skill": str((n.get("config") or {}).get("skill") or ""),
+            "skill_id": (n.get("config") or {}).get("skill_id") or 0,
+            "soul": str((n.get("config") or {}).get("soul") or ""),
+        }
+        for n in ((_fg or {}).get("nodes") or [])
+        if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("id")
+    ]
+    nodes = _attach_node_scope_checks(_raw_nodes, repo_key,
                                      scene_id=resolved_id,
                                      operator_id=operator_id)
     available_nodes: list = []

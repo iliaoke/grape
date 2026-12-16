@@ -115,8 +115,9 @@ def record_disposition(repo_key: str, issue_number, action: str,
         log.warning(f"terminal-disposition: record meta failed {repo_key}/#{issue_number}: {e}")
 
 
-def validate_disposition(action: str, carrier_pr: int = 0, target_agent: str = "") -> str:
-    """校验处置动作；返回空串=合法，否则返回错误文案。"""
+def validate_disposition(action: str, carrier_pr: int = 0, target_agent: str = "",
+                         allowed_agents=None) -> str:
+    """校验处置动作；返回空串=合法，否则返回错误文案。支持 Flow 自定义步骤 ID 白名单。"""
     action = str(action or "").strip().lower()
     if action not in TERMINAL_ACTIONS:
         return f"action 必须是 {', '.join(TERMINAL_ACTIONS)}"
@@ -128,8 +129,14 @@ def validate_disposition(action: str, carrier_pr: int = 0, target_agent: str = "
         if carrier_pr <= 0:
             return "new_carrier 需要 carrier_pr（新载体 PR 编号，正整数）"
     if action == "reassign":
-        target_agent = str(target_agent or "").strip().lower()
-        if target_agent not in DISPATCHABLE_AGENTS:
+        raw_target = str(target_agent or "").strip()
+        target_lower = raw_target.lower()
+        if allowed_agents:
+            allowed_list = [str(a).strip() for a in allowed_agents if str(a).strip()]
+            allowed_lower = {a.lower() for a in allowed_list}
+            if not raw_target or (raw_target not in allowed_list and target_lower not in allowed_lower):
+                return f"reassign 需要 target_agent（{'/'.join(allowed_list)}）"
+        elif target_lower not in DISPATCHABLE_AGENTS:
             return f"reassign 需要 target_agent（{'/'.join(DISPATCHABLE_AGENTS)}）"
     return ""
 

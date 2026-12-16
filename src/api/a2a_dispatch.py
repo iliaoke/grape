@@ -136,36 +136,6 @@ def _resolve_event_payload(event, evt) -> dict:
     return dragged
 
 
-def _advance_auto_advance_stage(event, evt) -> None:
-    """Issue #2118 复审：自动推进事件在下游确认接受派发后才推进 stage。
-
-    仅当事件携带 auto-advance stage_guard，且当前 stage 仍等于 guard.from
-    （调用方未提前写）时，才把 stage 推进到 guard.to；人工/其它路径已改 stage 时
-    不覆盖。失败路径不在此处理，由 `_fail_event` 统一留痕并保持原 stage。
-    """
-    payload = _resolve_event_payload(event, evt)
-    guard = payload.get("stage_guard") if isinstance(payload, dict) else None
-    if not isinstance(guard, dict):
-        return
-    from_stage = str(guard.get("from") or "").strip()
-    to_stage = str(guard.get("to") or "").strip()
-    repo_key = getattr(event, "repo_key", "") or ""
-    issue_id = getattr(event, "issue_id", "") or ""
-    if not from_stage or not to_stage or from_stage == to_stage or not repo_key or not issue_id:
-        return
-    try:
-        from src.api.session_store import get_issue_stage, set_issue_stage
-        cur = (get_issue_stage(repo_key, issue_id) or {}).get("stage") or ""
-        if cur != from_stage:
-            log.info(f"agent/handoff listener: auto-advance stage not '{from_stage}' "
-                     f"(now='{cur}'), skip advance seq={getattr(event, 'seq', 0)}")
-            return
-        set_issue_stage(repo_key, issue_id, to_stage, to_stage, a2a_seq=getattr(event, "seq", 0))
-        log.info(f"agent/handoff listener: auto-advance stage {from_stage}->{to_stage} "
-                 f"issue={issue_id} seq={getattr(event, 'seq', 0)}")
-    except Exception as exc:
-        log.warning(f"agent/handoff listener: auto-advance stage failed "
-                    f"issue={issue_id}: {exc}")
 
 
 def _record_dispatch_not_confirmed(event, payload: dict, evt, target_agent: str,
@@ -374,8 +344,6 @@ def requeue_a2a_on_rate_limited(
         queue_kind="rate_limited", defer_seconds=defer_seconds)
     if not info:
         return None
-    from src.kernel.handoff_metrics import observe_rate_limit
-    observe_rate_limit("queued")
     return _queued_dispatch_response(
         seq, agent_name, info, reason,
         "出站派发已达窗口上限，事件已进入持久排队，按批间隔自动续投，无需人工 redispatch",
@@ -540,7 +508,6 @@ async def _on_handoff_dispatch(event):
             # Issue #6003：一次自动补偿；成功则继续 running，由下游正常收敛 completed。
             _comp = await _try_compensate()
             if _comp and str((_comp or {}).get("status") or "").lower() == "dispatched":
-                _advance_auto_advance_stage(event, evt)
                 return
             _record_dispatch_not_confirmed(
                 event, payload, evt, target_agent, node_id,
@@ -549,10 +516,7 @@ async def _on_handoff_dispatch(event):
                 _attribution_from_message(str(_err)),
             )
         elif status == "dispatched":
-            # Issue #2118 复审：自动推进事件在 plugin 事件驱动路径下，run_a2a_dispatch
-            # 只因「handoff 事件已发」就返回 ok；真正的 dispatch_node 结果只在 listener
-            # 可见。因此 stage 推进必须落在这里（确认下游已接受派发），而非调用方提前写。
-            _advance_auto_advance_stage(event, evt)
+            return
         else:
             # Issue #6407：blocked/未知 状态若实为下游取消，同样收敛 cancelled+retryable。
             if is_dispatch_cancelled(status, result.get("reason"),
@@ -603,7 +567,6 @@ async def _on_handoff_dispatch(event):
         # Issue #6003：dispatch 阶段异常同样先自动补偿一次；成功则不判失败。
         _comp = await _try_compensate()
         if _comp and str((_comp or {}).get("status") or "").lower() == "dispatched":
-            _advance_auto_advance_stage(event, evt)
             return
         # Issue #2118 复审（Critical）：异常路径只调用共享收口，由
         # _record_dispatch_not_confirmed 内部决定「重排」或「终态失败」。
@@ -667,25 +630,30 @@ def _maybe_pre_dispatch_hold(repo_key: str, seq: int, agent_name: str, evt: dict
             return dict(plan, status="held", seq=int(seq or 0),
                         allow_queue=True)
         if action == HOLD_RUNNING_REASON:
-            from src.api.a2a_terminal_guard import hold_running_response
             _record_takeover(repo_key, issue_number, agent_name,
                              HOLD_RUNNING_REASON, plan)
-            _resp = hold_running_response(
-                agent_name,
-                placeholder_task_id=plan.get("placeholder_task_id") or "",
-                window_seconds=plan.get("window_seconds") or 0)
-            _resp["seq"] = int(seq or 0)
-            return _resp
+            return {
+                "status": "held",
+                "skipped": HOLD_RUNNING_REASON,
+                "agent": agent_name,
+                "placeholder_task_id": plan.get("placeholder_task_id") or "",
+                "window_seconds": plan.get("window_seconds") or 0,
+                "seq": int(seq or 0),
+                "queued": False,
+            }
         if action == WINDOW_PASSED_REASON:
-            from src.api.a2a_terminal_guard import window_passed_response
             _record_takeover(repo_key, issue_number, agent_name,
                              WINDOW_PASSED_REASON, plan)
-            _resp = window_passed_response(
-                agent_name, event_status=plan.get("event_status") or "",
-                window_seconds=plan.get("window_seconds") or 0,
-                detail=plan.get("reason") or "")
-            _resp["seq"] = int(seq or 0)
-            return _resp
+            return {
+                "status": "skipped",
+                "skipped": WINDOW_PASSED_REASON,
+                "agent": agent_name,
+                "event_status": plan.get("event_status") or "",
+                "window_seconds": plan.get("window_seconds") or 0,
+                "reason": plan.get("reason") or "",
+                "seq": int(seq or 0),
+                "queued": False,
+            }
         if action == "needs_hold":
             from src.domains.runtime.pipeline.event_pipeline import _enqueue_pipeline_task
             import json as _json
@@ -1045,6 +1013,37 @@ def run_a2a_dispatch(repo_key: str, seq: int, agent_name: str, evt: dict,
     同步调用方无需再次做阻塞 VCS 读。``guard_state`` 为「已预判结果」透传：
     ``None`` = 未预判（drain 等线程内自行判定），``{}`` = 已预判放行，非空 = 命中。
     """
+    # Flow 模式主 Agent 节点元数据补充（全 Skill 化：不再执行后端硬编码前置能力，改为透传节点 skills 列表）
+    if isinstance(evt, dict) and (evt.get("_flow_driven") or evt.get("_flow_context")):
+        try:
+            _sc_id = str(evt.get("scene_id") or (evt.get("payload") or {}).get("scene_id") or "").strip()
+            _st_id = str(evt.get("flow_step_id") or (evt.get("payload") or {}).get("flow_step_id") or "").strip()
+            if _sc_id and _st_id and repo_key:
+                from src.domains.runtime.pipeline.flow_orchestrator import (
+                    describe_downstream_candidates,
+                    resolve_flow_graph_for_scene,
+                )
+                _fg = resolve_flow_graph_for_scene(repo_key, _sc_id)
+                _step_node = next(
+                    (n for n in ((_fg or {}).get("nodes") or []) if str(n.get("id") or "") == _st_id),
+                    None,
+                )
+                if _step_node and _step_node.get("kind") == "agent_step":
+                    _fc_init = evt.setdefault("_flow_context", {})
+                    if isinstance(_fc_init, dict):
+                        _fc_init.setdefault("downstream_candidates", describe_downstream_candidates(_fg, _st_id))
+                        _node_skills = [str(x).strip() for x in (_step_node.get("skills") or []) if str(x).strip()]
+                        if _node_skills:
+                            _cur_ls = list(_fc_init.get("loaded_skills") or [])
+                            for _ns in _node_skills:
+                                if _ns not in _cur_ls:
+                                    _cur_ls.append(_ns)
+                            _fc_init["loaded_skills"] = _cur_ls
+                            if isinstance(evt.get("payload"), dict):
+                                evt["payload"]["flow_skills"] = _node_skills
+        except Exception as _pre_err:
+            log.warning(f"run_a2a_dispatch flow step context hydrate failed: {_pre_err}")
+
     # 组织下派默认跳过末尾 SRE/部署节点：不复制场景，只在派发入口短路。
     # 子 Issue 仍使用源场景（可见/可审计），到 SRE 时直接完成，部署由组织级负责。
     if str(agent_name or "") == "sre" and issue_number:
@@ -1136,52 +1135,33 @@ def run_a2a_dispatch(repo_key: str, seq: int, agent_name: str, evt: dict,
         for _hint_key in ("carrier_pr", "pr_number"):
             if not _evt_payload.get(_hint_key) and evt.get(_hint_key):
                 _evt_payload[_hint_key] = evt.get(_hint_key)
-    if issue_number and not _manual_replay and not force:
-        if guard_state is not None:
-            # 调用方已（在 executor 中）完成判定：直接复用，避免事件循环内二次阻塞。
-            _terminal = guard_state if isinstance(guard_state, dict) else {}
-        else:
+    if issue_number and not _manual_replay and not force and isinstance(guard_state, dict) and guard_state:
+        _terminal = guard_state
+        _t_reason = _terminal.get("reason") or "needs_human_terminal"
+        if int(seq or 0) > 0:
             try:
-                from src.api.a2a_terminal_guard import guard_terminal_dispatch
-                _terminal = guard_terminal_dispatch(
-                    repo_key, issue_number, agent_name, _evt_payload,
-                    exclude_seq=seq)
-            except Exception as _te:
-                # 判定数据源/依赖异常一律放行（与 guard 内部保守放行同口径）。
-                log.warning(f"A2A #2816: terminal guard failed seq={seq}: {_te}")
-                _terminal = {}
-        if _terminal:
-            _t_reason = _terminal.get("reason") or "needs_human_terminal"
-            # 排队事件已被 drain 抢占为 running；短路后必须落终态，否则巡检会把
-            # 这条永远不会执行的 running 事件当成停滞。
-            if int(seq or 0) > 0:
-                try:
-                    from src.api.event_store import update_event_status
-                    update_event_status(
-                        int(seq), "cancelled",
-                        result=(f"{_t_reason}: terminal carrier guard skipped "
-                                f"dispatch (carrier_pr={_terminal.get('carrier_pr') or 0})"))
-                except Exception as _ue:
-                    log.warning(f"A2A #2816: mark skipped event terminal failed seq={seq}: {_ue}")
-            from src.api.terminal_disposition import available_actions
-            log.info(f"A2A terminal guard (dispatch entry): skip seq={seq} "
-                     f"agent={agent_name} issue=#{issue_number} reason={_t_reason}")
-            return {"status": "skipped", "seq": int(seq or 0), "agent": agent_name,
-                    "skipped": _t_reason, "queued": False,
-                    "reason": f"{_t_reason}:{_terminal.get('detail') or ''}",
-                    "triggers": _terminal.get("triggers") or [],
-                    "carrier_pr": _terminal.get("carrier_pr") or 0,
-                    "folded": bool(_terminal.get("folded")),
-                    "conflict_scope": _terminal.get("conflict_scope") or "",
-                    "manual_status": _terminal.get("manual_status") or "",
-                    "manual_applied": bool(_terminal.get("manual_applied")),
-                    "manual_actions": available_actions(_terminal),
-                    "handoff_result": "rejected",
-                    "message": ("issue is folded into a terminal carrier PR "
-                                "(needs-human/needs-human-terminal); coding dispatch skipped "
-                                "and the issue moved to a manual state. Use the terminal "
-                                "disposition entry (new_carrier/reassign/close) or force=true "
-                                "to override manually.")}
+                from src.api.event_store import update_event_status
+                update_event_status(
+                    int(seq), "cancelled",
+                    result=(f"{_t_reason}: terminal carrier guard skipped "
+                            f"dispatch (carrier_pr={_terminal.get('carrier_pr') or 0})"))
+            except Exception as _ue:
+                log.warning(f"A2A #2816: mark skipped event terminal failed seq={seq}: {_ue}")
+        from src.api.terminal_disposition import available_actions
+        log.info(f"A2A terminal guard (dispatch entry): skip seq={seq} "
+                 f"agent={agent_name} issue=#{issue_number} reason={_t_reason}")
+        return {"status": "skipped", "seq": int(seq or 0), "agent": agent_name,
+                "skipped": _t_reason, "queued": False,
+                "reason": f"{_t_reason}:{_terminal.get('detail') or ''}",
+                "triggers": _terminal.get("triggers") or [],
+                "carrier_pr": _terminal.get("carrier_pr") or 0,
+                "folded": bool(_terminal.get("folded")),
+                "conflict_scope": _terminal.get("conflict_scope") or "",
+                "manual_status": _terminal.get("manual_status") or "",
+                "manual_applied": bool(_terminal.get("manual_applied")),
+                "manual_actions": available_actions(_terminal),
+                "handoff_result": "rejected",
+                "message": "issue is in a terminal carrier state; dispatch skipped."}
     if not _manual_replay:
         # Issue #2508 review: the fingerprint alone is identical for every
         # handoff to the same node, so the gate also compares the request
@@ -1308,61 +1288,7 @@ def run_a2a_dispatch(repo_key: str, seq: int, agent_name: str, evt: dict,
     # Issue #6675：QA 复审派发前按「实际已审 head」去重——比较本次锚点
     # （apply 后解析的 delivery_sha）与已完成 QA 事件回写的 reviewed_head_sha。
     # 锚点已被覆盖（等值或祖先）→ 折叠为 no-op，不新派任务、不追加 PR 审查评论。
-    # force / 人工重派保持越过语义。
-    if (int(seq or 0) > 0 and not _manual_replay and not force
-            and str(agent_name or "").strip().lower() == "qa"):
-        _rd_pr = str(_evt_payload.get("pr_number") or "").strip().lstrip("#")
-        # 只认 apply 后解析的 delivery_sha：解析失败时不拿队列里的旧锚点判覆盖，
-        # 避免「当前 head 已继续前移」被过期锚点误折叠。
-        _rd_anchor = str(_evt_payload.get("delivery_sha") or "").strip()
-        if _rd_pr and _rd_anchor:
-            try:
-                from src.domains.runtime.engine.qa_review_dispatch_guard import (
-                    REASON_DEDUP_BY_REVIEWED_HEAD, evaluate_reviewed_head_dedupe,
-                )
-                from src.domains.runtime.engine.qa_verdict_dispatch_guard import (
-                    event_round as _qa_event_round,
-                )
-                _rd_round = _qa_event_round(
-                    _evt_payload, str(_evt_payload.get("idempotency_key") or ""))
-                from src.domains.runtime.engine.repogit import repo_base_dir
-                _rd_repo_dir = repo_base_dir(repo_key) or ""
-                _rd = evaluate_reviewed_head_dedupe(
-                    repo_key, _rd_pr, _rd_anchor, exclude_seq=int(seq),
-                    repo_dir=_rd_repo_dir, round_number=_rd_round)
-            except Exception:  # noqa: BLE001 - 去重失败 fail-open 派发，但保留堆栈
-                log.exception(f"A2A #6675: reviewed-head dedupe failed (fail-open) "
-                              f"seq={seq} pr=#{_rd_pr}")
-                _rd = {}
-            if isinstance(_rd, dict) and _rd.get("fold"):
-                _rd_head = str(_rd.get("reviewed_head_sha") or "")
-                _rd_covered = int(_rd.get("covered_by_seq") or 0)
-                try:
-                    from src.api.event_store import update_event_complete
-                    update_event_complete(
-                        int(seq), "cancelled", exit_code=0,
-                        result=(f"{REASON_DEDUP_BY_REVIEWED_HEAD}: anchor={_rd_anchor[:12]} "
-                                f"covered_by_seq={_rd_covered} "
-                                f"reviewed_head={_rd_head[:12]}"))
-                except Exception as _rd_ue:
-                    log.warning(f"A2A #6675: mark folded event cancelled failed "
-                                f"seq={seq}: {_rd_ue}")
-                log.info(f"A2A #6675: reviewed-head dedupe folded seq={seq} "
-                         f"pr=#{_rd_pr} anchor={_rd_anchor[:12]} "
-                         f"reviewed_head={_rd_head[:12] or '-'} "
-                         f"covered_by_seq={_rd_covered}")
-                return {
-                    "status": "skipped", "seq": int(seq or 0), "agent": agent_name,
-                    "skipped": REASON_DEDUP_BY_REVIEWED_HEAD,
-                    "reason": f"{REASON_DEDUP_BY_REVIEWED_HEAD}:{_rd_covered}",
-                    "dedup_by_reviewed_head": True,
-                    "reviewed_head_sha": _rd_head,
-                    "covered_by_seq": _rd_covered,
-                    "handoff_result": "rejected",
-                    "message": ("the PR head was already reviewed by a completed "
-                                "qa event (reviewed_head_sha covers this anchor); "
-                                "dispatch folded without a second review"),
-                }
+    # 同根因（同一 issue 已有 in-flight 同目标角色）去重
     # Issue #6407：出站派发准入。人工处置（force/reissue）不占窗口；排队补派
     # （admit=True）重新过准入，未获准入者原地回 queued 延后，不整批绕过窗口上限。
     if admit and not force and not _manual_replay:
@@ -1378,8 +1304,6 @@ def run_a2a_dispatch(repo_key: str, seq: int, agent_name: str, evt: dict,
                          f"agent={agent_name} "
                          f"count={_admission.get('count')}/{_admission.get('limit')}")
                 return _rate_q
-        from src.kernel.handoff_metrics import observe_rate_limit
-        observe_rate_limit("admitted")
     # Issue #5418/#6586：目标引擎已确定不可达 → 直投与 queue=true 同口径原地转持久 queued。
     if _requeue_on_engine_unreachable(queue_requested, queue_explicit, from_queue_drain):
         _pre_reason = _engine_unreachable_reason(
@@ -1412,7 +1336,12 @@ def run_a2a_dispatch(repo_key: str, seq: int, agent_name: str, evt: dict,
             except Exception:
                 pass
 
-            node = get_node_by_tag(scene_id, agent_name, repo_key=repo_key, user_id=scene_user_id)
+            _flow_step_id = str(
+                (evt.get("flow_step_id") if isinstance(evt, dict) else "")
+                or (_evt_payload.get("flow_step_id") if isinstance(_evt_payload, dict) else "")
+                or ""
+            ).strip()
+            node = get_node_by_tag(scene_id, _flow_step_id or agent_name, repo_key=repo_key, user_id=scene_user_id)
             mode = node.get("mode", "emit") if node else "emit"
 
             handoff_event = GrapeEvent(
@@ -1431,7 +1360,7 @@ def run_a2a_dispatch(repo_key: str, seq: int, agent_name: str, evt: dict,
                     "mode": mode,
                     "scene_id": scene_id,
                     "scene_user_id": scene_user_id,
-                    "node_id": node["id"] if node else agent_name,
+                    "node_id": _flow_step_id or (node["id"] if node else agent_name),
                     "ref_seq": ref_seq,
                     # Issue #5418/#6586：reader 侧（listener）据此把「引擎不可达」转为
                     # 持久排队；queue_explicit 区分「未声明」与显式 false。

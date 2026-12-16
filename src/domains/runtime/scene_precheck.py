@@ -175,8 +175,11 @@ def _pipeline_skill_names() -> set[str]:
         with open(os.path.join(CONFIG_DIR, "pipelines.json"), "r", encoding="utf-8") as f:
             data = json.load(f)
         for scene in (data.get("scenes") or {}).values():
-            for node in (scene or {}).get("nodes") or []:
-                skill = str((node or {}).get("skill") or "").strip()
+            _fg = (scene or {}).get("flow_graph") if isinstance(scene, dict) else None
+            for node in ((_fg or {}).get("nodes") or []):
+                if not isinstance(node, dict) or node.get("kind") != "agent_step":
+                    continue
+                skill = str((node.get("config") or {}).get("skill") or node.get("skill") or "").strip()
                 if skill:
                     names.add(skill)
     except Exception as e:
@@ -576,10 +579,21 @@ def precheck_scene(scene_id: str, repo_key: str, user=None, explicit: bool = Tru
                 log.warning(f"scene_precheck: org-scope gate failed (fail-open): {e}")
             out["warnings"].append(f"scene not found: {scene_id}")
             return out
-        nodes = scene.get("nodes") or []
-        if not isinstance(nodes, list):
-            out["warnings"].append("scene nodes is not a list, skip precheck")
-            return out
+        _fg = scene.get("flow_graph") if isinstance(scene.get("flow_graph"), dict) else None
+        nodes = [
+            {
+                "id": str(n["id"]),
+                "tag": str((n.get("config") or {}).get("role") or n["id"]),
+                "enabled": n.get("enabled", True),
+                "skill": str((n.get("config") or {}).get("skill") or ""),
+                "skill_id": (n.get("config") or {}).get("skill_id") or 0,
+                "soul": str((n.get("config") or {}).get("soul") or ""),
+                "engine_runtime_ids": (n.get("config") or {}).get("engine_runtime_ids") or [],
+                "engine_selector": (n.get("config") or {}).get("engine_selector") or {},
+            }
+            for n in ((_fg or {}).get("nodes") or [])
+            if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("id")
+        ]
 
         problems = out["problems"]
         _check_structure(nodes, cfg, problems)
