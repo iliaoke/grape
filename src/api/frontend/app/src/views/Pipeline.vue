@@ -544,7 +544,9 @@ const FLOW_TRIGGER_ICONS = {
   issue_opened: '📥',
   pull_request_opened: '🔀',
   issue_comment: '💬',
+  note_hook_pr: '💬',
   pull_request_merged: '🚀',
+  a2a_message: '🔗',
   manual: '▶',
 }
 const FLOW_ACTION_ICONS = {
@@ -622,7 +624,7 @@ function fmtTime(ts) {
 function isSceneDeletedForRun(fr) {
   if (!fr || !repoFlowScenesLoaded.value) return false
   const sid = String(fr.scene_id || '').trim()
-  if (!sid || sid === '__builtin_flow__') return false
+  if (!sid || sid === 'builtin' || sid === '__builtin_flow__') return false
   return !(repoFlowScenes.value || []).some((s) => String(s.id || '') === sid)
 }
 
@@ -1273,7 +1275,7 @@ function stopFlowRun(fr) {
       pipeData.value = Object.assign({}, d, {
         flow_runs: updated,
         active_count: updated.filter(function (x) {
-          return x.status === 'running'
+          return x.status === 'running' || x.status === 'pending' || x.status === 'awaiting_approval'
         }).length,
       })
       if (G.app && G.app.showToast) G.app.showToast('工作流已终止')
@@ -1316,7 +1318,7 @@ function deleteFlowRun(fr) {
       pipeData.value = Object.assign({}, d, {
         flow_runs: remaining,
         active_count: remaining.filter(function (x) {
-          return x.status === 'running'
+          return x.status === 'running' || x.status === 'pending' || x.status === 'awaiting_approval'
         }).length,
         today_count: remaining.length,
         failed_count: remaining.filter(function (x) {
