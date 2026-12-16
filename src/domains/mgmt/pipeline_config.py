@@ -1374,7 +1374,8 @@ def create_custom_scene(scene_id: str, name: str, description: str,
                         repo_key: str, nodes: list, onboarding: str = "repo-onboarding",
                         display_name: str = "", created_by: str = "", icon: str = "",
                         scene_type: str = "standard", pr_subscription_enabled: int = 0,
-                        linked_repos: list = None, user_id: int = 0) -> int:
+                        linked_repos: list = None, user_id: int = 0,
+                        flow_graph: dict = None) -> int:
     """Create or reactivate a repo-scoped custom scene in DB. Returns DB id."""
     db, lock = _db()
     # Issue #3914 E：存名必存 id；Issue #5187：user_id 供显式 user 档绑定回填判定 owner
@@ -1382,10 +1383,17 @@ def create_custom_scene(scene_id: str, name: str, description: str,
         fill_scene_nodes_skill_id(nodes, repo_key, user_id, scene_id=scene_id),
         ensure_ascii=False)
     linked_repos_json = json.dumps(linked_repos or [], ensure_ascii=False)
+    flow_graph_json = ""
+    if isinstance(flow_graph, dict) and flow_graph.get("nodes"):
+        from src.domains.runtime.pipeline.flow_orchestrator import normalize_flow_graph
+        flow_graph_json = json.dumps(normalize_flow_graph(flow_graph), ensure_ascii=False)
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc).isoformat()
     with lock:
         c = db.cursor()
+        has_fg_col = False
+        if flow_graph_json:
+            has_fg_col = _ensure_flow_graph_column(db, c)
         # Check if record exists (硬删除后不会有 is_active=0 残留)
         c.execute(
             "SELECT id FROM devops_pipeline_scene WHERE scene_id=? AND repo_key=? LIMIT 1",
@@ -1396,6 +1404,11 @@ def create_custom_scene(scene_id: str, name: str, description: str,
             c.execute(
                 "UPDATE devops_pipeline_scene SET name=?, description=?, nodes_json=?, onboarding=?, is_active=1, updated_at=? WHERE id=?",
                 (name, description, nodes_json, onboarding, now, existing[0]))
+            if has_fg_col and flow_graph_json:
+                c.execute(
+                    "UPDATE devops_pipeline_scene SET flow_graph_json=? WHERE id=?",
+                    (flow_graph_json, existing[0]),
+                )
             _try_set_display_name(c, existing[0], display_name or name)
             _try_set_created_by(c, existing[0], created_by)
             _try_set_icon(c, existing[0], icon)
@@ -1411,6 +1424,11 @@ def create_custom_scene(scene_id: str, name: str, description: str,
             "VALUES (?,?,?,?,?,?,1,?,?)",
             (scene_id, name, description, repo_key, nodes_json, onboarding, now, now))
         new_id = c.lastrowid
+        if has_fg_col and flow_graph_json:
+            c.execute(
+                "UPDATE devops_pipeline_scene SET flow_graph_json=? WHERE id=?",
+                (flow_graph_json, new_id),
+            )
         _try_set_display_name(c, new_id, display_name or name)
         _try_set_created_by(c, new_id, created_by)
         _try_set_icon(c, new_id, icon)
