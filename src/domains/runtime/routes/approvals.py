@@ -10,8 +10,14 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
+from src.api.deps import (
+    check_repo_access,
+    get_current_user_or_api_key,
+    require_no_session_token,
+)
+from src.domains.runtime.routes.pipeline import _rt_db
 from src.kernel.config import log
 
 router = APIRouter(prefix="/api/approvals", tags=["approvals"])
@@ -24,8 +30,8 @@ def _now_iso() -> str:
 
 
 def _get_db():
-    from src.kernel.session_manager import db, db_lock
-    return db, db_lock
+    from src.kernel.session_manager import db_lock
+    return _rt_db, db_lock
 
 
 def _ensure_table(db, db_lock) -> None:
@@ -34,31 +40,34 @@ def _ensure_table(db, db_lock) -> None:
         return
     with db_lock:
         c = db.cursor()
-        c.execute(
-            """
-            CREATE TABLE IF NOT EXISTS flow_approvals (
-                id TEXT PRIMARY KEY,
-                repo_key TEXT NOT NULL DEFAULT '',
-                issue_number TEXT NOT NULL DEFAULT '',
-                pr_number TEXT NOT NULL DEFAULT '',
-                flow_run_id TEXT NOT NULL DEFAULT '',
-                step_id TEXT NOT NULL DEFAULT '',
-                scene_id TEXT NOT NULL DEFAULT '',
-                event_seq INTEGER NOT NULL DEFAULT 0,
-                task_id TEXT NOT NULL DEFAULT '',
-                mode TEXT NOT NULL DEFAULT 'block',
-                title TEXT NOT NULL DEFAULT '',
-                summary TEXT NOT NULL DEFAULT '',
-                details TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL DEFAULT 'pending',
-                decision_comment TEXT NOT NULL DEFAULT '',
-                decided_by TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL DEFAULT '',
-                decided_at TEXT NOT NULL DEFAULT ''
+        try:
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS flow_approvals (
+                    id TEXT PRIMARY KEY,
+                    repo_key TEXT NOT NULL DEFAULT '',
+                    issue_number TEXT NOT NULL DEFAULT '',
+                    pr_number TEXT NOT NULL DEFAULT '',
+                    flow_run_id TEXT NOT NULL DEFAULT '',
+                    step_id TEXT NOT NULL DEFAULT '',
+                    scene_id TEXT NOT NULL DEFAULT '',
+                    event_seq INTEGER NOT NULL DEFAULT 0,
+                    task_id TEXT NOT NULL DEFAULT '',
+                    mode TEXT NOT NULL DEFAULT 'block',
+                    title TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL DEFAULT '',
+                    details TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    decision_comment TEXT NOT NULL DEFAULT '',
+                    decided_by TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT '',
+                    decided_at TEXT NOT NULL DEFAULT ''
+                )
+                """
             )
-            """
-        )
-        db.commit()
+            db.commit()
+        finally:
+            c.close()
     _TABLE_READY = True
 
 
@@ -92,24 +101,85 @@ _SELECT_COLS = (
 )
 
 
-def _resolve_actor(request: Request, body_actor: str = "") -> str:
-    if body_actor:
-        return body_actor
+def _repo_candidates_cf(repo_key: str) -> set[str]:
+    if not (repo_key or "").strip():
+        return set()
     try:
-        from src.api.deps import get_optional_user
-        user = get_optional_user(request)
-        if isinstance(user, dict):
-            return str(user.get("username") or user.get("display_name") or user.get("id") or "").strip()
+        from src.kernel.repo_key import repo_key_candidates, repo_key_casefold, to_repo_key
+        rk = to_repo_key(repo_key.strip())
+        return {repo_key_casefold(c) for c in repo_key_candidates(rk) if c}
     except Exception:
-        pass
-    return "user"
+        return {repo_key.strip().lower()}
+
+
+def _same_repo(a: str, b: str) -> bool:
+    ca = _repo_candidates_cf(a)
+    cb = _repo_candidates_cf(b)
+    return bool(ca and cb and (ca & cb))
+
+
+def _require_approval_repo_access(user: dict, repo_key: str) -> None:
+    """校验调用方是否有权操作目标仓库的审批记录。"""
+    rk = (repo_key or "").strip()
+    if not rk:
+        raise HTTPException(status_code=400, detail="repo_key is required")
+    auth_type = str(user.get("auth_type") or "jwt").strip().lower()
+    if auth_type == "session_token":
+        token_repo = str(user.get("repo_key") or "").strip()
+        if not token_repo or not _same_repo(token_repo, rk):
+            raise HTTPException(status_code=403, detail="No permission to access this repository approval")
+        return
+    check_repo_access(user, rk)
+
+
+def _visible_repo_keys_for_user(user: dict) -> list[str]:
+    """返回当前调用方可见的仓库键集合（含多前缀候选以便精确匹配存储值）。"""
+    auth_type = str(user.get("auth_type") or "jwt").strip().lower()
+    if auth_type == "session_token":
+        token_repo = str(user.get("repo_key") or "").strip()
+        return sorted(_repo_candidates_cf(token_repo)) if token_repo else []
+    uid = str(user.get("id") or "").strip()
+    if not uid:
+        return []
+    try:
+        from src.domains.mgmt import public as mgmt_public
+        repos = mgmt_public.get_managed_repos(uid) or []
+    except Exception:
+        try:
+            from src.domains.mgmt.user import db as user_db
+            repos = user_db.get_managed_repos(uid) or []
+        except Exception:
+            repos = []
+    out: set[str] = set()
+    for r in repos:
+        rk = str((r or {}).get("repo_key") or "").strip()
+        if rk:
+            out.add(rk)
+            out.update(_repo_candidates_cf(rk))
+    return sorted(out)
+
+
+def _actor_from_user(user: dict) -> str:
+    return (
+        str(user.get("username") or user.get("display_name") or user.get("id") or "").strip()
+        or "authenticated-user"
+    )
 
 
 @router.post("")
-def create_approval(body: dict = Body(...)):
+def create_approval(
+    body: dict = Body(...),
+    user: dict = Depends(get_current_user_or_api_key),
+):
     title = str((body or {}).get("title") or "").strip()
     if not title:
         raise HTTPException(status_code=400, detail="title is required")
+
+    auth_type = str(user.get("auth_type") or "jwt").strip().lower()
+    rk = str((body or {}).get("repo_key") or "").strip()
+    if not rk and auth_type == "session_token":
+        rk = str(user.get("repo_key") or "").strip()
+    _require_approval_repo_access(user, rk)
 
     mode = str((body or {}).get("mode") or "block").strip().lower()
     if mode not in ("block", "pause"):
@@ -119,7 +189,7 @@ def create_approval(body: dict = Body(...)):
     now = _now_iso()
     record = {
         "id": apr_id,
-        "repo_key": str((body or {}).get("repo_key") or "").strip(),
+        "repo_key": rk,
         "issue_number": str((body or {}).get("issue_number") or "").lstrip("#").strip(),
         "pr_number": str((body or {}).get("pr_number") or "").lstrip("#").strip(),
         "flow_run_id": str((body or {}).get("flow_run_id") or "").strip(),
@@ -142,19 +212,22 @@ def create_approval(body: dict = Body(...)):
     _ensure_table(db, db_lock)
     with db_lock:
         c = db.cursor()
-        c.execute(
-            f"INSERT INTO flow_approvals ({_SELECT_COLS}) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                record["id"], record["repo_key"], record["issue_number"], record["pr_number"],
-                record["flow_run_id"], record["step_id"], record["scene_id"],
-                record["event_seq"], record["task_id"], record["mode"],
-                record["title"], record["summary"], record["details"], record["status"],
-                record["decision_comment"], record["decided_by"],
-                record["created_at"], record["decided_at"],
-            ),
-        )
-        db.commit()
+        try:
+            c.execute(
+                f"INSERT INTO flow_approvals ({_SELECT_COLS}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    record["id"], record["repo_key"], record["issue_number"], record["pr_number"],
+                    record["flow_run_id"], record["step_id"], record["scene_id"],
+                    record["event_seq"], record["task_id"], record["mode"],
+                    record["title"], record["summary"], record["details"], record["status"],
+                    record["decision_comment"], record["decided_by"],
+                    record["created_at"], record["decided_at"],
+                ),
+            )
+            db.commit()
+        finally:
+            c.close()
 
     if record["repo_key"] and record["issue_number"]:
         from src.domains.runtime.pipeline.flow_orchestrator import sync_issue_status_from_flow
@@ -174,6 +247,7 @@ def list_approvals(
     repo_key: str = Query(default="", description="Optional repo_key filter"),
     status: str = Query(default="pending", description="pending | approved | rejected | all"),
     limit: int = Query(default=50, ge=1, le=200),
+    user: dict = Depends(get_current_user_or_api_key),
 ):
     db, db_lock = _get_db()
     _ensure_table(db, db_lock)
@@ -182,27 +256,48 @@ def list_approvals(
 
     where: list[str] = []
     params: list = []
+    cnt_where_parts: list[str] = ["status = 'pending'"]
+    cnt_params: list = []
+
     if rk:
-        where.append("repo_key = ?")
-        params.append(rk)
+        _require_approval_repo_access(user, rk)
+        cands = sorted(_repo_candidates_cf(rk))
+        ph = ",".join("?" * len(cands))
+        where.append(f"LOWER(repo_key) IN ({ph})")
+        params.extend(cands)
+        cnt_where_parts.append(f"LOWER(repo_key) IN ({ph})")
+        cnt_params.extend(cands)
+    else:
+        visible_repos = _visible_repo_keys_for_user(user)
+        if not visible_repos:
+            return {"ok": True, "pending_count": 0, "approvals": []}
+        lower_repos = sorted({r.lower() for r in visible_repos if r})
+        ph = ",".join("?" * len(lower_repos))
+        where.append(f"LOWER(repo_key) IN ({ph})")
+        params.extend(lower_repos)
+        cnt_where_parts.append(f"LOWER(repo_key) IN ({ph})")
+        cnt_params.extend(lower_repos)
+
     if st in ("pending", "approved", "rejected"):
         where.append("status = ?")
         params.append(st)
 
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
-    cnt_where = " WHERE status = 'pending'" + (" AND repo_key = ?" if rk else "")
-    cnt_params = [rk] if rk else []
+    cnt_where_sql = " WHERE " + " AND ".join(cnt_where_parts)
 
     with db_lock:
         c = db.cursor()
-        c.execute(f"SELECT COUNT(*) FROM flow_approvals{cnt_where}", tuple(cnt_params))
-        pending_count = int((c.fetchone() or [0])[0] or 0)
-        c.execute(
-            f"SELECT {_SELECT_COLS} FROM flow_approvals{where_sql} "
-            "ORDER BY created_at DESC LIMIT ?",
-            tuple(params + [limit]),
-        )
-        rows = c.fetchall() or []
+        try:
+            c.execute(f"SELECT COUNT(*) FROM flow_approvals{cnt_where_sql}", tuple(cnt_params))
+            pending_count = int((c.fetchone() or [0])[0] or 0)
+            c.execute(
+                f"SELECT {_SELECT_COLS} FROM flow_approvals{where_sql} "
+                "ORDER BY created_at DESC LIMIT ?",
+                tuple(params + [limit]),
+            )
+            rows = c.fetchall() or []
+        finally:
+            c.close()
 
     return {
         "ok": True,
@@ -212,47 +307,70 @@ def list_approvals(
 
 
 @router.get("/{approval_id}")
-def get_approval(approval_id: str):
+def get_approval(
+    approval_id: str,
+    user: dict = Depends(get_current_user_or_api_key),
+):
     db, db_lock = _get_db()
     _ensure_table(db, db_lock)
     with db_lock:
         c = db.cursor()
-        c.execute(f"SELECT {_SELECT_COLS} FROM flow_approvals WHERE id = ?", (approval_id,))
-        row = c.fetchone()
+        try:
+            c.execute(f"SELECT {_SELECT_COLS} FROM flow_approvals WHERE id = ?", (approval_id,))
+            row = c.fetchone()
+        finally:
+            c.close()
     if not row:
         raise HTTPException(status_code=404, detail="approval not found")
-    return {"ok": True, "approval": _row_to_dict(row)}
+    item = _row_to_dict(row)
+    _require_approval_repo_access(user, item["repo_key"])
+    return {"ok": True, "approval": item}
 
 
 @router.post("/{approval_id}/decide")
-def decide_approval(approval_id: str, request: Request, body: dict = Body(...)):
+def decide_approval(
+    approval_id: str,
+    body: dict = Body(...),
+    user: dict = Depends(require_no_session_token),
+):
     decision = str((body or {}).get("decision") or "").strip().lower()
     if decision not in ("approved", "rejected"):
         raise HTTPException(status_code=400, detail="decision must be 'approved' or 'rejected'")
     comment = str((body or {}).get("comment") or "").strip()[:4000]
-    actor = _resolve_actor(request, str((body or {}).get("actor") or "").strip())
+    actor = _actor_from_user(user)
 
     db, db_lock = _get_db()
     _ensure_table(db, db_lock)
     now = _now_iso()
     with db_lock:
         c = db.cursor()
-        c.execute(f"SELECT {_SELECT_COLS} FROM flow_approvals WHERE id = ?", (approval_id,))
-        row = c.fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="approval not found")
-        cur = _row_to_dict(row)
-        if cur["status"] != "pending":
-            return {"ok": True, "already_decided": True, "approval": cur}
-        c.execute(
-            "UPDATE flow_approvals SET status = ?, decision_comment = ?, decided_by = ?, decided_at = ? WHERE id = ?",
-            (decision, comment, actor, now, approval_id),
-        )
-        db.commit()
-        cur["status"] = decision
-        cur["decision_comment"] = comment
-        cur["decided_by"] = actor
-        cur["decided_at"] = now
+        try:
+            c.execute(f"SELECT {_SELECT_COLS} FROM flow_approvals WHERE id = ?", (approval_id,))
+            row = c.fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="approval not found")
+            cur = _row_to_dict(row)
+            _require_approval_repo_access(user, cur["repo_key"])
+            if cur["status"] != "pending":
+                raise HTTPException(
+                    status_code=409,
+                    detail={"message": "approval already decided", "status": cur["status"]},
+                )
+            c.execute(
+                "UPDATE flow_approvals SET status = ?, decision_comment = ?, decided_by = ?, decided_at = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (decision, comment, actor, now, approval_id),
+            )
+            if not c.rowcount or c.rowcount != 1:
+                db.rollback()
+                raise HTTPException(status_code=409, detail="approval already decided concurrently")
+            db.commit()
+            cur["status"] = decision
+            cur["decision_comment"] = comment
+            cur["decided_by"] = actor
+            cur["decided_at"] = now
+        finally:
+            c.close()
 
     resumed = None
     if cur["repo_key"] and cur["issue_number"]:
