@@ -1091,8 +1091,29 @@ async def _cloud_execute_task(client, task, engine_name: str = ""):
                                              credential_id=task.get("credential_id")))
             else:
                 env.update(_env_extra)
-        except Exception:
-            pass
+        except Exception as _ee_err:
+            log.warning(f"cloud_worker: env_extra parse/decrypt failed for task={tid}: {_ee_err}")
+
+    # Merge server-refreshed env (repo secrets, session token, reconciled scene, etc.)
+    # while keeping sandbox server URL resolution and chat/devops token isolation intact.
+    _SKIP_TASK_ENV_KEYS = {
+        "GRAPE_SERVER_URL", "RUNTIME_SERVER_URL",
+        "GRAPE_VCS_BASE_URL", "GRAPE_ISSUE_BASE_URL", "GRAPE_A2A_BASE_URL",
+        "llm_cred_missing", "llm_cred_source", "llm_cred_hint",
+        "llm_cred_stage", "llm_cred_cause", "env_error",
+        "error_code", "env_assembly_stage",
+    }
+    _AUTHORITATIVE_TASK_ENV_KEYS = {"GRAPE_SESSION_TOKEN", "GRAPE_SCENE_ID"}
+    for _tk, _tv in (task_env or {}).items():
+        if not _tk or _tv is None or _tk in _SKIP_TASK_ENV_KEYS:
+            continue
+        if not _is_chat and _tk.startswith("USER_") and _tk.endswith("_TOKEN"):
+            continue
+        if _tk in _AUTHORITATIVE_TASK_ENV_KEYS:
+            if _tv:
+                env[_tk] = _tv
+        else:
+            env.setdefault(_tk, _tv)
 
     # Issue #5398: 云沙箱无仓库 worktree，PR 订阅 QA 门禁不可复跑——显式降级。
     _head_sha_5398 = _degrade_delivery_head_check_for_no_worktree(task, env)

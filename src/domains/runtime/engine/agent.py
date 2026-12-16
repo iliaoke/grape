@@ -3454,7 +3454,12 @@ def _materialize_worker_skill(task: dict, env: dict, prompt: str, skill_dir: str
             _tok = str(task.get("repo_gitcode_token") or task.get("user_gitcode_token") or "").strip()
             if _tok:
                 env.setdefault("GRAPE_VCS_TOKEN", _tok)
-            _srv = str(task.get("server_url") or "http://127.0.0.1:3000").strip()
+            _srv = str(
+                task.get("server_url")
+                or env.get("GRAPE_SERVER_URL")
+                or os.environ.get("RUNTIME_SERVER_URL")
+                or ""
+            ).strip()
             if _srv:
                 env.setdefault("GRAPE_SERVER_URL", _srv)
             _tid = str(task.get("id") or "").strip()

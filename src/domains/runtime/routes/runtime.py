@@ -2607,6 +2607,17 @@ def runtime_task_env(task_id: str, credential_id: int = Depends(_require_credent
     except Exception as _scene_e:
         log.warning(f"runtime_task_env scene reconcile failed for task={task_id}: {_scene_e}")
 
+    # Inject repository secrets server-side so remote workers and cloud sandboxes
+    # receive them without needing local mgmt DB or encryption key access.
+    if task_repo_key:
+        try:
+            from src.domains.mgmt.routes.settings import load_repo_secrets
+            for _sk, _sv in (load_repo_secrets(task_repo_key) or {}).items():
+                if _sk and _sv:
+                    env.setdefault(_sk, _sv)
+        except Exception as _sec_e:
+            log.warning(f"runtime_task_env load_repo_secrets failed for task={task_id} repo={task_repo_key}: {_sec_e}")
+
     # ── LLM 凭据注入（i7 runtime.py:1060-1123 段恢复，canonical import）──
     # Issue #4767：组装段拆到 _assemble_llm_credentials——except 分支按子阶段
     # 结构化记录（可按 task_id 检索），真缺凭据（LLM_CRED_MISSING，文案不变）
