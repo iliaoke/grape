@@ -17,7 +17,7 @@ from src.api.deps import (
     get_current_user_or_api_key,
     require_no_session_token,
 )
-from src.domains.runtime.routes.pipeline import _rt_db
+from src.domains.runtime.runtime_db import get_runtime_db as _get_db
 from src.kernel.config import log
 
 router = APIRouter(prefix="/api/approvals", tags=["approvals"])
@@ -27,11 +27,6 @@ _TABLE_READY = False
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def _get_db():
-    from src.kernel.session_manager import db_lock
-    return _rt_db, db_lock
 
 
 def _ensure_table(db, db_lock) -> None:

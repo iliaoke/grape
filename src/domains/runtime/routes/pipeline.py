@@ -5,76 +5,7 @@ from src.api.time_utils import normalize_event_time
 from src.kernel.config import log
 from src.kernel.issue_ident import native_issue_number, is_native_issue_ident
 from src.domains.runtime.pipeline.owner_display import resolve_human_owner
-
-
-class _OwnedCursor:
-    """自带连接的游标：close 时把连接一并关掉。"""
-
-    def __init__(self, conn, cursor):
-        self._conn = conn
-        self._cur = cursor
-
-    def __getattr__(self, item):
-        return getattr(self._cur, item)
-
-    def close(self):
-        try:
-            self._cur.close()
-        finally:
-            try:
-                self._conn.close()
-            except Exception as _e:
-                log.debug(f"cursor close failed: {_e}")
-
-
-class _DomainDbProxy:
-    """把 db.cursor()/commit()/rollback() 代理到 runtime 域连接。
-
-    流水线看板读 events / agent_tasks（runtime 域），但路由由 mgmt 进程服务；
-    三库模式下 mgmt 主库没有这些表，直连必然查空。
-    """
-
-    def cursor(self, *a, **kw):
-        from src.kernel import db_registry
-        if db_registry.current_domain() == "runtime":
-            from src.kernel.session_manager import db as _main
-            return _main.cursor(*a, **kw)
-        if db_registry.uses_own_dsn("runtime"):
-            _conn = db_registry.new_connection("runtime")
-            return _OwnedCursor(_conn, _conn.cursor(*a, **kw))
-        from src.kernel.session_manager import db as _main
-        return _main.cursor(*a, **kw)
-
-    def commit(self):
-        from src.kernel import db_registry
-        if db_registry.current_domain() == "runtime":
-            from src.kernel.session_manager import db as _main
-            return _main.commit()
-        if db_registry.uses_own_dsn("runtime"):
-            return None
-        from src.kernel.session_manager import db as _main
-        return _main.commit()
-
-    def rollback(self):
-        from src.kernel import db_registry
-        if db_registry.current_domain() == "runtime":
-            from src.kernel.session_manager import db as _main
-            return _main.rollback()
-        if db_registry.uses_own_dsn("runtime"):
-            try:
-                db_registry.domain_db("runtime").rollback()
-            except Exception as _e:
-                log.debug(f"domain rollback failed: {_e}")
-            return None
-        from src.kernel.session_manager import db as _main
-        return _main.rollback()
-
-    def __getattr__(self, item):
-        from src.kernel.session_manager import db as _main
-        return getattr(_main, item)
-
-
-_rt_db = _DomainDbProxy()
+from src.domains.runtime.runtime_db import DomainDbProxy as _DomainDbProxy, _OwnedCursor, rt_db as _rt_db
 
 router = APIRouter(prefix="/api/pipeline", tags=["pipeline"])
 

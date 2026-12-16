@@ -30,7 +30,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from src.api.deps import get_current_user_or_api_key
-from src.domains.runtime.routes.pipeline import _rt_db
+from src.domains.runtime.runtime_db import get_runtime_db as _get_db
 from src.kernel.config import log
 
 router = APIRouter(tags=["a2a-protocol"])
@@ -45,11 +45,6 @@ _A2A_DISPATCH_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="a2a-d
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def _get_db():
-    from src.kernel.session_manager import db_lock
-    return _rt_db, db_lock
 
 
 def _ensure_table(db, db_lock) -> None:
