@@ -66,26 +66,31 @@ def _update_scene_engine_ids(repo_key: str, agent_type: str, engine_ids: list[in
     except (TypeError, ValueError):
         _uids = []
     _all_resolved = bool(engine_ids) and all(_uids)
-    # 更新 node 的引擎绑定
-    nodes = scene_info.get("nodes", [])
+    # 更新 Flow agent_step 节点的引擎绑定
+    fg = scene_info.get("flow_graph") if isinstance(scene_info.get("flow_graph"), dict) else None
+    fg_nodes = (fg or {}).get("nodes") or []
     updated = False
     had_selector = False
-    for node in nodes:
-        if (node.get("tag") or node.get("id", "")) == agent_type:
-            _sel = node.get("engine_selector") or {}
+    for node in fg_nodes:
+        if not isinstance(node, dict) or node.get("kind") != "agent_step":
+            continue
+        fc = node.get("config") if isinstance(node.get("config"), dict) else {}
+        if (fc.get("role") or node.get("id", "")) == agent_type:
+            _sel = fc.get("engine_selector") or {}
             had_selector = bool(isinstance(_sel, dict) and _sel.get("tags"))
             if _all_resolved:
-                node["engine_runtime_uids"] = [str(u).strip().lower() for u in _uids if u]
-                node["engine_runtime_ids"] = []
+                fc["engine_runtime_uids"] = [str(u).strip().lower() for u in _uids if u]
+                fc["engine_runtime_ids"] = []
             else:
-                node["engine_runtime_ids"] = list(engine_ids or [])
-                node["engine_runtime_uids"] = []
-            node["engine_selector"] = {}
+                fc["engine_runtime_ids"] = list(engine_ids or [])
+                fc["engine_runtime_uids"] = []
+            fc["engine_selector"] = {}
+            node["config"] = fc
             updated = True
             break
-    if updated:
+    if updated and fg is not None:
         update_custom_scene(
-            scene_id=scene_id, repo_key=repo_key, nodes=nodes)
+            scene_id=scene_id, repo_key=repo_key, nodes=[], flow_graph=fg)
     return scene_id, had_selector
 
 async def _remove_vod_bot(app_id: str) -> None:
@@ -795,9 +800,13 @@ async def update_agent_config(name: str, owner: str, repo: str, body: AgentConfi
                 if _ds:
                     _pc = get_pipeline_config(_ds, repo_key=repo_key)
                     if _pc and not _pc.get("fallback"):
-                        for _n in _pc.get("nodes") or []:
-                            if (_n.get("tag") or _n.get("id", "")) == name:
-                                _sv = _n.get("engine_selector") or {}
+                        _fg = _pc.get("flow_graph") if isinstance(_pc.get("flow_graph"), dict) else None
+                        for _n in ((_fg or {}).get("nodes") or []):
+                            if not isinstance(_n, dict) or _n.get("kind") != "agent_step":
+                                continue
+                            _fc = _n.get("config") or {}
+                            if str(_n.get("id") or "") == name or str(_fc.get("role") or "") == name:
+                                _sv = _fc.get("engine_selector") or _n.get("engine_selector") or {}
                                 if isinstance(_sv, dict) and _sv.get("tags"):
                                     raise HTTPException(status_code=400, detail={
                                         "code": 400, "message": (

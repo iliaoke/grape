@@ -500,15 +500,23 @@ def list_scenes(user: dict = Depends(get_current_user_or_api_key), repo: str = "
     # 普通场景 ready 恒 True，响应仅新增字段。
     if not _minimal:
         from src.api.scene_precheck import scene_skill_readiness
+        from src.domains.mgmt.pipeline_config import _flow_step_nodes
         _uid_ctx = user.get("id", "")
         for s in scenes:
             ready, missing_skills = True, []
             if str(s.get("scene_type") or "") == "org":
-                _rd = scene_skill_readiness(s.get("nodes") or [], repo_key, _uid_ctx)
+                _rd = scene_skill_readiness(_flow_step_nodes(s), repo_key, _uid_ctx)
                 ready, missing_skills = bool(_rd.get("ready")), list(_rd.get("missing") or [])
             s["ready"] = ready
             s["missing_skills"] = missing_skills
     return {"scenes": scenes, "total": total}
+
+
+@router.get("/flow-modules", operation_id="scenes_flow_modules", summary="List Flow capabilities and builtin skills")
+def list_scene_flow_modules():
+    """返回可挂载到主 Agent 的运行环境开关与内置能力 Skill 清单。"""
+    from src.domains.runtime.pipeline.flow_modules import list_agent_capabilities, list_builtin_capability_skills
+    return {"modules": [], "agent_capabilities": list_agent_capabilities(), "builtin_skills": list_builtin_capability_skills()}
 
 
 @router.get("/with-pipeline", operation_id="scenes_with_pipeline", summary="List scenes with pipeline", description="Scenes with their pipeline config (description, work branch, creator). Reuses nodes_json from the single DB query. Supports page/page_size (page omitted -> full list) and optional q/sort like /scenes; always returns total; carries card fields (icon/scope/created_by/pin) so the dashboard can use it as its single scene-list source; enrichment (skill display names) runs only for the returned page.")
@@ -560,20 +568,45 @@ def list_scenes_with_pipeline(user: dict = Depends(get_current_user_or_api_key),
                                                 allow_user=False)
 
     from src.api.scene_targets import _attach_node_scope_checks
+    from src.domains.runtime.pipeline.flow_orchestrator import normalize_flow_graph
+    _fg_map: dict[str, dict] = {}
+    if repo_key:
+        try:
+            from src.domains.mgmt.pipeline_config import _db as _pc_db, _get_scene_columns as _pc_cols
+            if "flow_graph_json" in _pc_cols():
+                _fdb, _flock = _pc_db()
+                with _flock:
+                    _fc = _fdb.cursor()
+                    _fc.execute(
+                        "SELECT scene_id, flow_graph_json FROM devops_pipeline_scene "
+                        "WHERE repo_key=? AND is_active=1 AND flow_graph_json != ''",
+                        (repo_key,))
+                    for _sid_row, _fg_raw in _fc.fetchall():
+                        try:
+                            _fg_parsed = json.loads(_fg_raw) if _fg_raw else None
+                            if isinstance(_fg_parsed, dict):
+                                _fg_map[str(_sid_row)] = _fg_parsed
+                        except Exception:
+                            pass
+        except Exception:
+            pass
     result = []
+    from src.domains.mgmt.pipeline_config import _flow_step_nodes
     for s in scene_list:
-        # get_scenes 已返回 nodes，直接用；DB 查不到的（official 模板）回退 get_pipeline_config
-        nodes = s.get("nodes")
-        if nodes is not None:
-            cfg = {"name": s["name"], "nodes": nodes, "onboarding": s.get("onboarding") or "repo-onboarding"}
-        else:
-            cfg = get_pipeline_config(s["id"], repo_key=repo_key) or {}
-        # 给每个 node 补 skill_display_name（Issue #980：node 带 skill_id 时
-        # 精确解析；否则按共用映射（含 user/repo/official 档位优先级））
-        for n in (cfg.get("nodes") or []):
+        _fg_raw = _fg_map.get(str(s["id"])) or s.get("flow_graph")
+        if _fg_raw is None:
+            _p_cfg = get_pipeline_config(s["id"], repo_key=repo_key) or {}
+            _fg_raw = _p_cfg.get("flow_graph")
+        _fg_norm = normalize_flow_graph(_fg_raw)
+        cfg = {
+            "name": s["name"],
+            "onboarding": s.get("onboarding") or "repo-onboarding",
+            "flow_graph": _fg_norm,
+        }
+        _step_nodes = _flow_step_nodes(cfg)
+        for n in _step_nodes:
             _sk = n.get("skill", "")
             if not _sk:
-                # Issue #5999：soul-only 节点展示 soul_name；未配置时回落节点 tag/id。
                 if _node_soul(n):
                     n["skill_display_name"] = _node_soul_name(n)
                 else:
@@ -583,16 +616,15 @@ def list_scenes_with_pipeline(user: dict = Depends(get_current_user_or_api_key),
             n["skill_display_name"] = resolve_node_skill_display(
                 _sk, _sid, skill_display_map, repo_key=repo_key, user_id=_uid_ctx,
                 allow_user=False)
-        # Issue #4041：场景列表卡「个人技能·所有者」徽标需要节点级投影，
-        # 判定复用 scene_targets 的单一投影（evaluate 结果），不在此重复推导。
         cfg["nodes"] = _attach_node_scope_checks(
-            cfg.get("nodes") or [], repo_key, s["id"], operator_id=_uid_ctx)
+            _step_nodes, repo_key, s["id"], operator_id=_uid_ctx)
         # Issue #5486：组织场景输出 scene 级 ready + 缺失技能清单（与建单预检同源判据），
         # 供前端置灰不可选；普通场景 ready 恒 True，行为不变。
         _ready, _missing_skills = True, []
         if str(s.get("scene_type") or "") == "org":
             from src.api.scene_precheck import scene_skill_readiness
-            _rd = scene_skill_readiness(cfg.get("nodes") or [], repo_key, _uid_ctx)
+            from src.domains.mgmt.pipeline_config import _flow_step_nodes
+            _rd = scene_skill_readiness(_flow_step_nodes(cfg), repo_key, _uid_ctx)
             _ready, _missing_skills = bool(_rd.get("ready")), list(_rd.get("missing") or [])
         # Issue #501: 引擎在线探测已从本接口移出——N 场景 × M 节点的探测改为
         # 按需接口 GET /scenes/{scene_id}/engine-status（需求中心弹窗选中场景时才探测）。
@@ -1158,7 +1190,8 @@ def get_scene_engine_status(scene_id: str, user: dict = Depends(get_current_user
                 "low_score_nodes": [],
                 "degraded_nodes": [], "health_unavailable": False,
                 "engines": [], "sre_unbound": False, "all_offline": False}
-    cfg_nodes = cfg.get("nodes") or []
+    from src.domains.mgmt.pipeline_config import _flow_step_nodes
+    cfg_nodes = _flow_step_nodes(cfg)
     try:
         status = _scene_engine_status(scene_id, cfg_nodes, repo_key=repo_key,
                                       user_id=(user or {}).get("id", 0) or 0)
@@ -1270,122 +1303,19 @@ def _normalize_scene_category(cat_l1_id: int, cat_l2_id: int) -> tuple[int, int]
 
 
 def _iter_scene_plugins(nodes: list) -> list[dict]:
-    """场景节点声明的插件清单（Issue #5515）。
-
-    复用 ``merge_plugin_scopes`` 的统一继承链口径：节点级多选 + Agent 类型种子
-    默认（按节点 tag 读取 agent-description.json）合并去重，保留最高优先级来源。
-    返回 ``[{"name": 插件名, "scope": "node"|"agent"}]``；采集异常由调用方兜底。
-    """
-    from src.domains.mgmt.plugins.resolver import get_agent_plugins, merge_plugin_scopes
-    node_plugins: list[str] = []
-    agent_plugins: list[str] = []
-    for node in nodes or []:
-        if not isinstance(node, dict):
-            continue
-        for p in node.get("plugins") or []:
-            if isinstance(p, str) and p.strip():
-                node_plugins.append(p.strip())
-        tag = (node.get("tag") or "").strip().lower()
-        if tag:
-            agent_plugins.extend(get_agent_plugins(tag))
-    return merge_plugin_scopes(node=node_plugins, agent=agent_plugins)
-
-
-def _lookup_plugin_market(name: str) -> tuple[object, str, str]:
-    """查插件市场在架记录（Issue #5515）。
-
-    返回 ``(market_id, market_status, display_name)``：market_status 为
-    ``"listed"``（市场 ``status='active'`` 可安装）/``"unknown"``（市场未收录）。
-    market_id 缺失为 None；市场表 id 为 TEXT（uuid）时按原值返回，数字 id 统一转 int。
-    """
-    from src.kernel.session_manager import db, db_lock
-    with db_lock:
-        row = db.execute(
-            "SELECT id, display_name FROM grape_t_plugin WHERE name=? AND status='active' "
-            "ORDER BY updated_at DESC, id DESC LIMIT 1", (name,)).fetchone()
-    if not row:
-        return None, "unknown", ""
-    market_id = row[0]
-    try:
-        market_id = int(market_id)
-    except (TypeError, ValueError):
-        pass
-    return market_id, "listed", row[1] or ""
+    """Plugin subsystem retired (consolidated into Skills)."""
+    return []
 
 
 def _collect_missing_plugins(nodes: list) -> list[dict]:
-    """收集场景声明但未安装的插件清单（Issue #5515）。
-
-    安装事实源 = ``grape_t_plugin_registry``（``get_plugin`` 含 disabled）：
-    registry 无命中即缺件；命中但 ``disabled`` 不算缺件（与 #5490 口径一致）。
-    市场表（``grape_t_plugin``，``status='active'``）在售补 ``market_id`` +
-    ``market_status='listed'``，未收录为 ``unknown``。采集异常由调用方兜底 ``[]``，
-    不阻塞 apply。
-    """
-    from src.domains.mgmt.plugins.registry import get_plugin
-    missing: list[dict] = []
-    for entry in _iter_scene_plugins(nodes):
-        name = entry.get("name") or ""
-        if not name:
-            continue
-        installed = get_plugin(name)
-        if installed:
-            continue
-        market_id, market_status, market_display_name = _lookup_plugin_market(name)
-        missing.append({
-            "name": name,
-            "display_name": market_display_name or name,
-            "scope": entry.get("scope") or "node",
-            "market_id": market_id,
-            "market_status": market_status,
-        })
-    return missing
+    """Plugin subsystem retired (consolidated into Skills)."""
+    return []
 
 
 def _collect_plugin_credential_requirements(nodes: list, user_id: int | str = 0,
                                             repo_key: str = "") -> list[dict]:
-    """收集场景插件中"凭据未配置"的协商清单（Issue #1089 挂点①，应用场景时弹凭据配置）。
-
-    继承链合并生效（Issue #1089 验收3，A4 #1082 契约 seam）：
-    - 插件集合 = merge_plugin_scopes(node=节点级多选, agent=Agent 类型种子默认
-      （按节点 tag 读取 agent-description.json agent.plugins，挂点③）)，
-      高优先级作用域标记来源；repo/personal 级插件声明源归 A4 #1082；
-    - 凭据值 = resolve_plugin_credentials(name, personal=user_credentials
-      provider=plugin:{name}) 键级覆盖合并（repo/agent/node 级凭据源暂无
-      存储入口，缺省为空 → 等价个人级直取，为后续作用域来源预留统一合并点）。
-
-    - 跨作用域/跨节点去重；未注册插件（插件市场未上架）视为软引用，不阻塞应用；
-    - 逐字段对比插件 credentials 声明与合并后配置，给出 missing_fields
-      （含可选字段，供弹窗完整展示）与 required_fields。
-    """
-    from src.domains.mgmt.user.db import get_credential
-    from src.domains.mgmt.plugins.registry import get_plugin
-    from src.domains.mgmt.plugins.resolver import resolve_plugin_credentials
-    requirements = []
-    for entry in _iter_scene_plugins(nodes):
-        name = entry["name"]
-        plugin = get_plugin(name, repo_key=repo_key, user_id=str(user_id or ""))
-        if not plugin:
-            continue  # 软引用：未注册插件不阻塞
-        declared = plugin.get("credentials") or []
-        if not declared:
-            continue
-        configured = resolve_plugin_credentials(
-            name, personal=get_credential(user_id, f"plugin:{name}") or {})
-        missing = [
-            {"key": f["key"], "label": f.get("label") or f["key"],
-             "required": bool(f.get("required", False))}
-            for f in declared
-            if not str(configured.get(f["key"], "") or "").strip()
-        ]
-        if missing:
-            requirements.append({
-                "plugin": name,
-                "display_name": plugin.get("display_name") or name,
-                "missing_fields": missing,
-                "required_fields": [f["key"] for f in missing if f["required"]],
-            })
-    return requirements
+    """Plugin subsystem retired (consolidated into Skills)."""
+    return []
 
 
 def _parse_scene_nodes(nodes_json) -> list[dict]:
@@ -2735,9 +2665,6 @@ def create_market_scene(body: CreateMarketSceneRequest, user: dict = Depends(req
     if check_scene_name_exists(name=body.name, scope=body.scope, repo_key=repo_key):
         raise HTTPException(status_code=409, detail={"code": 409, "message": f"场景 '{body.name}' 已存在"})
 
-    # Issue #955：市场场景写侧同样校验节点 id 角色枚举（market apply 会拷贝
-    # 节点进 repo 场景，不能留脏数据入库通道）
-    _validate_scene_node_roles(body.nodes)
     _validate_scene_node_artifacts(body.nodes)  # Issue #4362：artifacts 声明严格校验（重复 key 400）
 
     # Issue #1564 R1：市场模板为全仓共享配置，**按名**引用 user scope 一律拒绝（含创建者本人）；
@@ -2831,9 +2758,7 @@ def update_market_scene(market_id: int, body: UpdateMarketSceneRequest,
     if scene.get("source") == "official":
         raise HTTPException(status_code=403, detail={"code": 403, "message": "官方/系统场景不可编辑"})
 
-    # Issue #955：市场场景更新同样校验节点 id 角色枚举（与 create 口径一致）
     if body.nodes:
-        _validate_scene_node_roles(body.nodes)
         _validate_scene_node_artifacts(body.nodes)  # Issue #4362：artifacts 声明严格校验（重复 key 400）
 
     # Issue #1564 R1：市场模板保存**按名**引用 user scope 一律拒绝（含创建者本人）；
@@ -3434,10 +3359,14 @@ def get_scene_detail(scene_id: str, repo: str = "",
     #   DISPATCHABLE_AGENTS 白名单的名字，复审 #202444109 + QA 回归
     #   #955/#2118），即 POST /api/a2a 接受集合。
     from src.api.scene_targets import resolve_scene_targets
+    from src.domains.runtime.pipeline.flow_orchestrator import normalize_flow_graph
     _res = resolve_scene_targets(resolved_id, repo_key=repo_key, cfg=cfg,
                                  operator_id=user.get("id") or 0)
-    nodes = _res.get("nodes") or cfg.get("nodes") or []
+    from src.domains.mgmt.pipeline_config import _flow_step_nodes
+    nodes = _res.get("nodes") or _flow_step_nodes(cfg)
+    flow_graph = normalize_flow_graph(cfg.get("flow_graph"))
     return {"id": resolved_id, "name": cfg["name"], "nodes": nodes,
+            "flow_graph": flow_graph,
             "available_nodes": list(_res.get("available_nodes") or []),
             "valid_targets": list(_res.get("valid_targets") or []),
             "display_name": cfg.get("display_name") or cfg["name"],
@@ -3482,89 +3411,8 @@ def list_skills_for_agent(agent_type: str, user: dict = Depends(get_current_user
                          "plugins; official/repo/user follow the plugin market visibility rules."))
 def list_plugins_for_agent(agent_type: str, user: dict = Depends(get_current_user_or_api_key),
                            q: str = "", scope: str = "", repo: str = ""):
-    """返回场景节点可配置的插件候选（已安装 / 官方 / 仓库 / 个人四档聚合）。
-
-    选择键契约（对标技能端点 Issue #978）：``(plugin_name, scope)`` 唯一；
-    同名插件可能同时存在于 official/repo/user 三档，前端不得只用 plugin_name 作键。
-    ``installed`` 表示服务端 C1 插件注册表已登记（复用于保存时引导安装）。
-    """
-    from src.kernel.session_manager import db, db_lock
-    repo_key = _resolve_scene_repo_key(repo or "", user)
-    user_id = str(user.get("id") or "")
-    plugins = []
-    seen = set()
-
-    try:
-        with db_lock:
-            _cur = db.execute(
-                "SELECT name, display_name, description, scope, owner_id FROM grape_t_plugin "
-                "WHERE status='active' AND (scope='official' OR "
-                "(scope='repo' AND owner_id=?) OR (scope='user' AND owner_id=?))",
-                (repo_key, user_id))
-            rows = [tuple(r) for r in _cur]
-    except Exception as _e:  # noqa: BLE001 - 市场读失败降级到注册表清单
-        log.warning(f"scenes_plugins_for_agent: market query failed: {_e}")
-        rows = []
-    for r in rows or []:
-        name = r[0] or ""
-        if not name:
-            continue
-        key = (name, r[3] or "official")
-        if key in seen:
-            continue
-        seen.add(key)
-        plugins.append({
-            "plugin_name": name, "name": name,
-            "display_name": r[1] or name,
-            "description": r[2] or "",
-            "scope": r[3] or "official",
-            "owner_id": r[4] or "",
-            "installed": False,
-            "agent_type": agent_type or "",
-        })
-
-    try:
-        from src.domains.mgmt.plugins.registry import list_plugins as _list_installed
-        installed = {p.get("name"): p for p in (_list_installed() or []) if p.get("name")}
-    except Exception as _e:  # noqa: BLE001
-        log.warning(f"scenes_plugins_for_agent: registry query failed: {_e}")
-        installed = {}
-    for p in plugins:
-        _row = installed.get(p["plugin_name"])
-        if _row:
-            p["installed"] = True
-            if not p.get("display_name") or p["display_name"] == p["plugin_name"]:
-                p["display_name"] = _row.get("display_name") or p["display_name"]
-    for name, p in installed.items():
-        if any(x["plugin_name"] == name for x in plugins):
-            continue
-        plugins.append({
-            "plugin_name": name, "name": name,
-            "display_name": p.get("display_name") or name,
-            "description": p.get("description") or "",
-            "scope": "installed", "owner_id": "",
-            "installed": True, "agent_type": agent_type or "",
-        })
-
-    try:
-        from src.domains.mgmt.plugins.resolver import get_agent_plugins
-        _defaults = set(get_agent_plugins((agent_type or "").strip().lower()))
-    except Exception:  # noqa: BLE001
-        _defaults = set()
-    for p in plugins:
-        p["agent_default"] = p["plugin_name"] in _defaults
-
-    _q = (q or "").strip().lower()
-    _scope = (scope or "").strip()
-    if _q:
-        plugins = [p for p in plugins
-                   if _q in " ".join([p["plugin_name"], p["display_name"],
-                                      p["description"]]).lower()]
-    if _scope:
-        plugins = [p for p in plugins if p["scope"] == _scope]
-    order = {"installed": 0, "official": 1, "repo": 2, "user": 3}
-    plugins.sort(key=lambda p: (order.get(p["scope"], 9), p["plugin_name"]))
-    return {"plugins": plugins, "total": len(plugins)}
+    """Plugin subsystem retired (consolidated into Skills)."""
+    return {"plugins": [], "total": 0}
 
 
 # Issue #5999：场景节点 Soul 注入——skill 或 soul 至少其一即可启动场景。
@@ -3625,6 +3473,7 @@ class CreateSceneRequest(BaseModel):
     description: str = ""
     scope: str = "repo"  # repo
     nodes: list[SceneNodeInput] = []
+    flow_graph: dict | None = None
     icon: str = ""
     scene_type: str = "standard"  # deprecated, 保留向后兼容
     pr_subscription_enabled: bool = False
@@ -3637,6 +3486,7 @@ class UpdateSceneRequest(BaseModel):
     name: str | None = None
     description: str | None = None
     nodes: list[SceneNodeInput] = []
+    flow_graph: dict | None = None
     icon: str | None = None
     pr_subscription_enabled: bool | None = None
     linked_repos: list | None = None  # None=不更新；[] = 清空关联仓库
@@ -3644,27 +3494,6 @@ class UpdateSceneRequest(BaseModel):
 class ApplySceneRequest(BaseModel):
     scene_id: str
     strict: bool = False  # Issue #524: true=任一节点 skipped（声明引擎不健康）时整单拒绝；默认部分应用
-
-def _validate_scene_node_roles(nodes: list):
-    """Issue #955：场景节点 id（角色名）枚举校验。
-
-    节点 id 必须属于已知 Agent 角色全集（engine_select.KNOWN_AGENT_ROLES，
-    含 chat），非法值 → 400（报错含非法值与合法全集），防止非标准角色名落库
-    导致派发引擎绑定静默失效（读侧按 id 优先匹配）。tag 保留为展示用阶段名
-    （可为中文等任意展示值），不参与角色匹配，存量场景不受影响。
-
-    Spec 注明（Issue #955）：空 id / 非 dict 节点静默放行——为兼容存量
-    tag-only 节点与历史数据（此类节点无角色名可校验，读侧走 tag 兜底）。
-    """
-    from src.domains.runtime.public import known_agent_roles
-    _roles = known_agent_roles()
-    for node in nodes:
-        _id = (node.get("id") or "").strip() if isinstance(node, dict) else ""
-        if _id and _id not in _roles:
-            raise HTTPException(status_code=400, detail={
-                "code": 400,
-                "message": f"节点角色非法：'{_id}'（节点 id 必须为角色名），"
-                           f"合法角色：{', '.join(sorted(_roles))}"})
 
 def _validate_scene_nodes(nodes: list, *, require_configured: bool = True):
     """Issue #5999：场景节点 Soul 校验（创建/更新/复制共用同一口径）。
@@ -3699,10 +3528,12 @@ def _validate_scene_nodes(nodes: list, *, require_configured: bool = True):
         if str(node.get("skill_pending") or "").strip():
             continue
         skill = str(node.get("skill") or "").strip()
-        if not skill and not _node_soul(node):
+        custom_prompt = str(node.get("custom_prompt") or "").strip()
+        cap_skills = [str(s).strip() for s in (node.get("skills") or []) if str(s).strip()]
+        if not skill and not _node_soul(node) and not custom_prompt and not cap_skills:
             raise HTTPException(status_code=400, detail={
                 "code": 400,
-                "message": f"节点 {tag} 未配置技能或 Soul"})
+                "message": f"节点 {tag} 未配置自定义提示词、技能或 Soul"})
 
 def _validate_scene_node_artifacts(nodes: list):
     """Issue #4362：artifacts 声明保存端校验——同 required/optional 组内重复 key → 400。
@@ -4088,8 +3919,7 @@ def create_scene(body: CreateSceneRequest, user: dict = Depends(require_org_memb
     if not repo_key:
         raise HTTPException(status_code=400, detail={"code": 400, "message": "仓库级场景需要先选择仓库"})
 
-    # 校验 engine_runtime_ids：scope=repo 的引擎必须属于当前仓库，且 tag 必须包含节点标签
-    _validate_scene_node_roles(nodes_json := [n.model_dump() for n in body.nodes])
+    nodes_json = [n.model_dump() for n in body.nodes]
     _validate_scene_nodes(nodes_json)  # Issue #5999：skill 或 soul 至少其一 / soul ≤20000
     _validate_scene_node_artifacts(nodes_json)  # Issue #4362：artifacts 声明严格校验（重复 key 400）
     _validate_scene_engine_ids(nodes_json, repo_key, user.get("username") or "",
@@ -4115,11 +3945,24 @@ def create_scene(body: CreateSceneRequest, user: dict = Depends(require_org_memb
                              operator_id=_operator_id)
     _audit_scene_user_skill_bindings(nodes_json, repo_key, scene_id, user, request)
 
-    # PR 订阅开启时校验：QA 节点必须启用且 configured（skill 或 soul 至少其一）
+    _fg_norm = None
+    if body.flow_graph is not None:
+        from src.domains.runtime.pipeline.flow_orchestrator import normalize_flow_graph, validate_flow_graph
+        _fg_norm = normalize_flow_graph(body.flow_graph)
+        _fg_ok, _fg_errs = validate_flow_graph(_fg_norm)
+        if not _fg_ok:
+            raise HTTPException(status_code=400, detail={"code": 400, "message": "画布连线不合法：" + "；".join(_fg_errs[:3])})
+
+    # PR 订阅开启时校验：Flow 图中 QA 节点必须启用且 configured（skill 或 soul 至少其一）
     if body.pr_subscription_enabled:
-        qa_node = next((n for n in body.nodes if n.tag == "qa"), None)
-        _qa_ok = bool(qa_node) and qa_node.enabled and bool(
-            str(qa_node.skill or "").strip() or str(qa_node.soul or "").strip())
+        from src.domains.mgmt.pipeline_config import _flow_step_nodes
+        _check_nodes = _flow_step_nodes({"flow_graph": _fg_norm}) if _fg_norm is not None else nodes_json
+        qa_node = next((n for n in _check_nodes
+                        if _scene_node_field(n, "tag", "") == "qa"
+                        or _scene_node_field(n, "id", "") == "qa"), None)
+        _qa_ok = bool(qa_node) and bool(_scene_node_field(qa_node, "enabled", True)) and bool(
+            str(_scene_node_field(qa_node, "skill", "") or "").strip()
+            or str(_scene_node_field(qa_node, "soul", "") or "").strip())
         if not _qa_ok:
             raise HTTPException(status_code=400, detail={
                 "code": 400, "message": "开启 PR 订阅需要先配置 QA Agent 并启用技能或 Soul"})
@@ -4140,6 +3983,24 @@ def create_scene(body: CreateSceneRequest, user: dict = Depends(require_org_memb
     log.info(f"Scene created: id={scene_id} repo={repo_key} by user={user.get('id')}")
     # MR !3108 架构复审 C-2：linked_repos 写入留痕（成功路径，与 scene_copy 同口径）
     _audit_scene_linked_repos_set("create", scene_id, repo_key, _linked_repos, user, request)
+    if _fg_norm is not None:
+        try:
+            from src.domains.mgmt.pipeline_config import (
+                _db as _pc_db,
+                _ensure_flow_graph_column,
+                invalidate_scene_cache,
+            )
+            _fdb, _flock = _pc_db()
+            with _flock:
+                _fc = _fdb.cursor()
+                if _ensure_flow_graph_column(_fdb, _fc):
+                    _fc.execute(
+                        "UPDATE devops_pipeline_scene SET flow_graph_json=? WHERE scene_id=? AND repo_key=? AND is_active=1",
+                        (json.dumps(_fg_norm, ensure_ascii=False), scene_id, repo_key))
+                    _fdb.commit()
+            invalidate_scene_cache(scene_id=scene_id, repo_key=repo_key)
+        except Exception as _fge:
+            log.warning(f"create_scene: save flow_graph failed: {_fge}")
     return {"scene_id": scene_id, "db_id": db_id, "message": "场景创建成功"}
 
 def _scene_copy_source_meta(scene_id: str, repo_key: str):
@@ -4297,7 +4158,8 @@ def copy_scene(scene_id: str, body: CopySceneRequest | None = None,
     # 老场景 created_by 为空 → 从严按「非创建者」处理
     is_creator = bool(source_created_by) and username == source_created_by
 
-    nodes = json.loads(json.dumps(existing.get("nodes") or [], ensure_ascii=False))
+    from src.domains.mgmt.pipeline_config import _flow_step_nodes
+    nodes = json.loads(json.dumps(_flow_step_nodes(existing), ensure_ascii=False))
     _allowed = _scene_copy_allowed_engines(repo_key, username, user.get("org_id") or 0)
     dropped_engines, cleared_skills = [], []
     for node in nodes:
@@ -4467,6 +4329,30 @@ def copy_scene(scene_id: str, body: CopySceneRequest | None = None,
             raise HTTPException(status_code=409, detail={"code": 409, "message": f"场景 ID '{new_scene_id}' 已存在"})
         raise HTTPException(status_code=500, detail={"code": 500, "message": str(e)})
 
+    # 复制场景同步透传原生 Flow 图
+    try:
+        from src.domains.mgmt.pipeline_config import _db as _pc_db, _ensure_flow_graph_column
+        from src.domains.runtime.pipeline.flow_orchestrator import (
+            build_builtin_flow_graph,
+            normalize_flow_graph,
+        )
+        _src_fg = existing.get("flow_graph")
+        if isinstance(_src_fg, dict) and _src_fg.get("nodes"):
+            _copied_fg = normalize_flow_graph(_src_fg)
+        else:
+            _copied_fg = build_builtin_flow_graph()
+        _fdb, _flock = _pc_db()
+        with _flock:
+            _fc = _fdb.cursor()
+            if _ensure_flow_graph_column(_fdb, _fc):
+                _fc.execute(
+                    "UPDATE devops_pipeline_scene SET flow_graph_json=? WHERE scene_id=? AND repo_key=? AND is_active=1",
+                    (json.dumps(_copied_fg, ensure_ascii=False), new_scene_id, repo_key),
+                )
+                _fdb.commit()
+    except Exception as _fge:
+        log.warning(f"copy_scene: sync flow_graph failed: {_fge}")
+
     log.info(f"Scene copied: src={scene_id} new={new_scene_id} repo={repo_key} "
              f"by={username} creator={is_creator}")
     # Issue #1844 复审：创建者复制会带走 secret 明文，必须留痕（与同文件 pin 端点同口径）。
@@ -4574,8 +4460,19 @@ def update_scene(scene_id: str, body: UpdateSceneRequest, user: dict = Depends(r
         raise HTTPException(status_code=404, detail={"code": 404, "message": f"场景 '{scene_id}' 不存在"})
 
     nodes_json = [n.model_dump() for n in body.nodes]
-    # Issue #955：节点 id 角色枚举校验（非法角色 400）
-    _validate_scene_node_roles(nodes_json)
+    _norm_flow_graph = None
+    if body.flow_graph is not None:
+        from src.domains.mgmt.pipeline_config import _flow_step_nodes
+        from src.domains.runtime.pipeline.flow_orchestrator import (
+            normalize_flow_graph,
+            validate_flow_graph,
+        )
+        _norm_flow_graph = normalize_flow_graph(body.flow_graph)
+        _fg_ok, _fg_errs = validate_flow_graph(_norm_flow_graph)
+        if not _fg_ok:
+            raise HTTPException(status_code=400, detail={"code": 400, "message": "画布连线不合法：" + "；".join(_fg_errs[:3])})
+        if not nodes_json:
+            nodes_json = _flow_step_nodes({"flow_graph": _norm_flow_graph})
     _validate_scene_nodes(nodes_json)  # Issue #5999：skill 或 soul 至少其一 / soul ≤20000
     _validate_scene_node_artifacts(nodes_json)  # Issue #4362：artifacts 声明严格校验（重复 key 400）
     if repo_key:
@@ -4612,8 +4509,8 @@ def update_scene(scene_id: str, body: UpdateSceneRequest, user: dict = Depends(r
     if _pr_sub_on is None:
         _pr_sub_on = bool(existing.get("pr_subscription_enabled", 0))
     if _pr_sub_on:
-        # body.nodes 为空时从数据库已有场景查 QA 节点
-        _check_nodes = nodes_json if body.nodes else existing.get("nodes", [])
+        from src.domains.mgmt.pipeline_config import _flow_step_nodes
+        _check_nodes = _flow_step_nodes({"flow_graph": _norm_flow_graph} if _norm_flow_graph else existing)
         qa_node = next((n for n in _check_nodes
                         if _scene_node_field(n, "tag", "") == "qa"
                         or _scene_node_field(n, "id", "") == "qa"), None)
@@ -4630,14 +4527,15 @@ def update_scene(scene_id: str, body: UpdateSceneRequest, user: dict = Depends(r
             raise HTTPException(status_code=400, detail={
                 "code": 400, "message": "开启 PR 订阅需要先配置 QA Agent 并启用技能或 Soul"})
 
-    # body.nodes 为空时不覆盖已有 nodes（只更新 pr_subscription_enabled 等字段）
-    _update_nodes = nodes_json if body.nodes else existing.get("nodes", [])
+    # body.nodes 与 flow_graph 均为空时不覆盖已有 nodes（只更新 pr_subscription_enabled 等字段）
+    _has_nodes_update = bool(nodes_json)
+    _update_nodes = nodes_json if _has_nodes_update else []
     # Issue #3943：更新路径同样校验关联仓库权限/上限；None=不更新，[]=清空。
     # 校验前移到审计/技能固化等副作用之前，避免 403 被拒请求仍落审计行。
     _linked_repos = None if body.linked_repos is None else _normalize_linked_repos(user, body.linked_repos)
     # Issue #1758/#5187: 保存即拦截——repo 级场景按名引用 owner 不可用的 user 技能拒绝 →
     # 400；与详情/派发同口径（传 scene_id + 当前操作者），owner 可用的显式绑定放行。
-    if repo_key and body.nodes:
+    if repo_key and _has_nodes_update:
         _operator_id = user.get("id") or 0
         _validate_scene_skill_scope(_update_nodes, repo_key, scene_id=scene_id,
                                     operator_id=_operator_id)
@@ -4651,7 +4549,8 @@ def update_scene(scene_id: str, body: UpdateSceneRequest, user: dict = Depends(r
         scene_id=scene_id, repo_key=repo_key, nodes=_update_nodes,
         name=body.name, description=body.description, icon=body.icon,
         pr_subscription_enabled=1 if _pr_sub_on else 0 if _pr_sub_on is not None else None,
-        linked_repos=_linked_repos, user_id=user.get("id") or 0)
+        linked_repos=_linked_repos, user_id=user.get("id") or 0,
+        flow_graph=_norm_flow_graph)
 
     log.info(f"Scene updated: id={scene_id} by user={user.get('id')}")
     # MR !3108 架构复审 C-2：linked_repos 写入留痕（仅当本次请求携带该字段时记；
@@ -4780,60 +4679,15 @@ def _project_scene_plugin_violation(v: dict) -> dict:
 def _collect_scene_plugin_scope_violations(nodes: list, repo_key: str,
                                            expected_scope: str = "repo",
                                            user_id: str | int = "") -> list:
-    """Issue #5461：收集节点插件 scope 冲突，同时同步 plugin_pending 降级标记。
-
-    判定统一走单一判官 ``scene_plugin_scope.evaluate``：
-    - repo 场景按名引用 user 档插件 → 冲突（400）；
-    - 显式确认标记（node.plugin_user_confirmed / 条目 confirmed）→ 放行；
-    - 未安装/不在市场 → 降级 ``plugin_pending``，不阻塞保存。
-    """
-    from src.api.scene_plugin_scope import evaluate, sync_plugin_pending
-    violations = []
-    for node in nodes or []:
-        if not isinstance(node, dict):
-            continue
-        for entry in (node.get("plugins") or []):
-            result = evaluate(entry, repo_key, expected_scope or "repo",
-                              node=node, user_id=user_id)
-            sync_plugin_pending(node, result)
-            if result["ok"]:
-                continue
-            violations.append({
-                "node_id": node.get("id") or node.get("tag") or "",
-                "node_tag": node.get("tag") or node.get("id") or "",
-                "plugin": result.get("plugin") or "",
-                "actual_scope": result.get("actual_scope") or "",
-                "expected_scope": result.get("expected_scope") or expected_scope,
-                "owner_id": result.get("owner_id") or "",
-                "reason": result.get("reason") or "",
-                "source": result.get("source") or "",
-            })
-    return violations
+    """Plugin subsystem retired (consolidated into Skills)."""
+    return []
 
 
 def _validate_scene_plugin_scope(nodes: list, repo_key: str,
                                  expected_scope: str = "repo",
                                  user_id: str | int = "") -> None:
-    """Issue #5461：保存/应用前插件 scope 校验；冲突抛 HTTPException(400)。"""
-    violations = _collect_scene_plugin_scope_violations(
-        nodes, repo_key, expected_scope=expected_scope, user_id=user_id)
-    if not violations:
-        return
-    _msgs = [f"节点 {v['node_tag']} 引用插件 '{v['plugin']}' scope 不匹配："
-             f"插件 scope={v['actual_scope'] or '-'}，场景 scope="
-             f"{v['expected_scope'] or 'repo'}（{v['reason']}）"
-             for v in violations]
-    _first = violations[0]
-    raise HTTPException(status_code=400, detail={
-        "code": 400,
-        "message": "；".join(_msgs),
-        "plugin": _first["plugin"],
-        "actual_scope": _first["actual_scope"],
-        "expected_scope": _first["expected_scope"],
-        "plugin_scope": _first["actual_scope"],
-        "scene_scope": _first["expected_scope"],
-        "violations": [_project_scene_plugin_violation(v) for v in violations],
-    })
+    """Plugin subsystem retired (consolidated into Skills)."""
+    return None
 
 def _strip_personal_skills(nodes: list, repo_key: str,
                            scene_id: str = "") -> list:
@@ -4886,49 +4740,8 @@ def _strip_personal_skills(nodes: list, repo_key: str,
 
 def _strip_personal_plugins(nodes: list, repo_key: str, scene_id: str = "",
                            user_id: str | int = "") -> list:
-    """Issue #5461：复制/应用/体验前剥离 user 档个人插件（对标 _strip_personal_skills）。
-
-    跨仓库搬运场景时个人插件不可移植：从节点 ``plugins`` 移除并写入
-    ``plugin_pending``（待目标仓库重新选择/安装），判定走单一判官
-    ``scene_plugin_scope.evaluate``。返回被剥离清单供回执展示。
-    """
-    if not nodes:
-        return []
-    from src.api.scene_plugin_scope import evaluate
-    stripped = []
-    for node in nodes:
-        if not isinstance(node, dict):
-            continue
-        kept, pending, removed = [], [], []
-        _probe = dict(node)
-        _probe["enabled"] = True
-        for entry in (node.get("plugins") or []):
-            result = evaluate(entry, repo_key, "repo", node=_probe, user_id=user_id)
-            _name = result.get("plugin") or ""
-            if result.get("actual_scope") == "user" or result.get("source") == "db_error":
-                removed.append({"plugin": _name,
-                                "owner": result.get("owner_id") or ""})
-                if _name:
-                    pending.append(_name)
-            else:
-                kept.append(entry)
-        if not removed:
-            continue
-        node["plugins"] = kept
-        if pending:
-            _existing_pending = [str(x).strip() for x in (node.get("plugin_pending") or [])
-                                 if str(x).strip()]
-            for _name in pending:
-                if _name not in _existing_pending:
-                    _existing_pending.append(_name)
-            node["plugin_pending"] = _existing_pending
-        node.pop("plugin_user_confirmed", None)
-        stripped.extend([{"node_id": node.get("id") or node.get("tag") or "",
-                          **r} for r in removed])
-        log.info(f"_strip_personal_plugins: scene={scene_id or '-'} "
-                 f"node={node.get('id') or node.get('tag') or '-'} "
-                 f"stripped={[r['plugin'] for r in removed]}")
-    return stripped
+    """Plugin subsystem retired (consolidated into Skills)."""
+    return []
 
 
 def _rebase_scene_skill_ids(nodes: list, repo_key: str, scene_id: str = "") -> int:
@@ -5163,12 +4976,11 @@ def apply_scene(owner: str, repo: str, body: ApplySceneRequest,
             "scene_ids": _valid,
         })
 
-    nodes = cfg.get("nodes", [])
-
-    nodes = [dict(n) for n in (cfg.get("nodes") or []) if isinstance(n, dict)]
+    from src.domains.mgmt.pipeline_config import _flow_step_nodes
+    nodes = _flow_step_nodes(cfg)
 
     if not nodes:
-        raise HTTPException(status_code=400, detail={"code": 400, "message": "场景无 Agent 节点配置"})
+        raise HTTPException(status_code=400, detail={"code": 400, "message": "场景无 Flow Agent 节点配置"})
 
     # Issue #657/#5187: 节点技能 scope 校验（repo 级场景不可按名引用 owner 不可用的
     # user 级技能；显式有效 skill_id 放行见 Issue #4041），Pass 1 只读阶段拦截
@@ -5442,15 +5254,20 @@ def set_scene_node_skill(scene_id: str, node_id: str, body: SceneNodeSkillBody,
             "scene_ids": [s.get("id", "") for s in (_query_scenes_from_db(repo_key=repo_key) or [])][:10],
         })
 
-    nodes = [dict(n) for n in (existing.get("nodes") or []) if isinstance(n, dict)]
+    fg = json.loads(json.dumps(existing.get("flow_graph") or {}, ensure_ascii=False))
+    fg_nodes = fg.get("nodes") if isinstance(fg, dict) and isinstance(fg.get("nodes"), list) else []
     target = (node_id or "").strip()
-    idx = next((i for i, n in enumerate(nodes)
-                if target and target in (str(n.get("id") or ""), str(n.get("tag") or ""))), None)
-    if idx is None:
+    step_node = next(
+        (n for n in fg_nodes
+         if isinstance(n, dict) and n.get("kind") == "agent_step"
+         and target and target in (str(n.get("id") or ""), str((n.get("config") or {}).get("role") or ""))),
+        None,
+    )
+    if step_node is None:
         raise HTTPException(status_code=404, detail={
             "code": 404,
-            "message": f"场景 '{scene_id}' 没有节点 '{node_id}'",
-            "node_ids": [str(n.get("id") or n.get("tag") or "") for n in nodes],
+            "message": f"场景 '{scene_id}' 没有 Flow 节点 '{node_id}'",
+            "node_ids": [str(n.get("id") or "") for n in fg_nodes if isinstance(n, dict) and n.get("kind") == "agent_step"],
         })
 
     rows = _rt_scenes.skills_by_ids([body.skill_id])
@@ -5467,13 +5284,20 @@ def set_scene_node_skill(scene_id: str, node_id: str, body: SceneNodeSkillBody,
             "message": f"skill_id={body.skill_id} 对应技能名是 '{skill_name}'，与传入 '{body.skill.strip()}' 不一致——只传 skill_id 即可",
         })
 
-    before = {k: nodes[idx].get(k) for k in ("id", "tag", "skill", "skill_id")}
-    nodes[idx]["skill"] = skill_name
-    nodes[idx]["skill_id"] = int(body.skill_id)
+    fc = step_node.get("config") if isinstance(step_node.get("config"), dict) else {}
+    before = {
+        "id": step_node.get("id"),
+        "tag": fc.get("role") or step_node.get("id"),
+        "skill": fc.get("skill") or "",
+        "skill_id": fc.get("skill_id") or 0,
+    }
+    fc["skill"] = skill_name
+    fc["skill_id"] = int(body.skill_id)
+    step_node["config"] = fc
 
-    # 与保存同源的三条校验（角色枚举 / 引擎归属 / repo 场景不得引用 user 技能）
-    _validate_scene_node_roles(nodes)
-    _validate_scene_nodes(nodes)  # Issue #5999：skill 或 soul 至少其一
+    from src.domains.mgmt.pipeline_config import _flow_step_nodes
+    nodes = _flow_step_nodes({"flow_graph": fg})
+    _validate_scene_nodes(nodes)
     try:
         _validate_scene_engine_ids(nodes, repo_key, user.get("username") or "",
                                    user.get("org_id") or "")
@@ -5482,14 +5306,14 @@ def set_scene_node_skill(scene_id: str, node_id: str, body: SceneNodeSkillBody,
     _validate_scene_skill_scope(nodes, repo_key, scene_id=scene_id,
                                 operator_id=user.get("id") or 0)
 
-    update_custom_scene(scene_id=scene_id, repo_key=repo_key, nodes=nodes)
+    update_custom_scene(scene_id=scene_id, repo_key=repo_key, nodes=[], flow_graph=fg)
     try:
         invalidate_scene_cache()
     except Exception as _e:  # 缓存失效失败不阻断写入结果
         log.warning(f"set_scene_node_skill: invalidate_scene_cache failed: {_e}")
 
     after = _query_scene_by_id(scene_id, repo_key=repo_key) or {}
-    after_nodes = [n for n in (after.get("nodes") or []) if isinstance(n, dict)]
+    after_nodes = _flow_step_nodes(after)
     node_after = next((n for n in after_nodes
                        if target in (str(n.get("id") or ""), str(n.get("tag") or ""))), None)
     log.info(f"scene node skill set: scene={scene_id} repo={repo_key} node={target} "
@@ -5533,7 +5357,9 @@ def set_scene_node_plugins(scene_id: str, node_id: str, body: SceneNodePluginsBo
         update_custom_scene, _query_scene_by_id, invalidate_scene_cache,
         _query_scenes_from_db,
     )
-    from src.domains.mgmt.plugins.resolver import normalize_plugin_names
+    def normalize_plugin_names(names):
+        return list(dict.fromkeys(
+            str(n).strip().lower() for n in (names or []) if str(n).strip()))
 
     repo_arg = (repo or "").strip()
     if not repo_arg:
@@ -5552,52 +5378,58 @@ def set_scene_node_plugins(scene_id: str, node_id: str, body: SceneNodePluginsBo
                           (_query_scenes_from_db(repo_key=repo_key) or [])][:10],
         })
 
-    nodes = [dict(n) for n in (existing.get("nodes") or []) if isinstance(n, dict)]
+    fg = json.loads(json.dumps(existing.get("flow_graph") or {}, ensure_ascii=False))
+    fg_nodes = fg.get("nodes") if isinstance(fg, dict) and isinstance(fg.get("nodes"), list) else []
     target = (node_id or "").strip()
-    idx = next((i for i, n in enumerate(nodes)
-                if target and target in (str(n.get("id") or ""),
-                                         str(n.get("tag") or ""))), None)
-    if idx is None:
+    step_node = next(
+        (n for n in fg_nodes
+         if isinstance(n, dict) and n.get("kind") == "agent_step"
+         and target and target in (str(n.get("id") or ""), str((n.get("config") or {}).get("role") or ""))),
+        None,
+    )
+    if step_node is None:
         raise HTTPException(status_code=404, detail={
             "code": 404,
-            "message": f"场景 '{scene_id}' 没有节点 '{node_id}'",
-            "node_ids": [str(n.get("id") or n.get("tag") or "") for n in nodes],
+            "message": f"场景 '{scene_id}' 没有 Flow 节点 '{node_id}'",
+            "node_ids": [str(n.get("id") or "") for n in fg_nodes if isinstance(n, dict) and n.get("kind") == "agent_step"],
         })
 
     plugins = normalize_plugin_names(body.plugins or [])
     confirmed = normalize_plugin_names(body.confirmed or [])
-    before = {"id": nodes[idx].get("id"), "tag": nodes[idx].get("tag"),
-              "plugins": list(nodes[idx].get("plugins") or []),
-              "plugin_pending": list(nodes[idx].get("plugin_pending") or [])}
-    nodes[idx]["plugins"] = plugins
-    # PATCH 是整体替换该节点插件清单：被移出新清单的旧 plugin_pending 已失去
-    # 绑定关系，必须一并剔除，否则写后回读/响应仍会带出残留 pending（QA 复审）。
+    fc = step_node.get("config") if isinstance(step_node.get("config"), dict) else {}
+    before = {"id": step_node.get("id"), "tag": fc.get("role") or step_node.get("id"),
+              "plugins": list(fc.get("plugins") or []),
+              "plugin_pending": list(fc.get("plugin_pending") or [])}
+    fc["plugins"] = plugins
     _new_plugin_names = set(plugins)
-    _kept_pending = [str(x).strip() for x in (nodes[idx].get("plugin_pending") or [])
+    _kept_pending = [str(x).strip() for x in (fc.get("plugin_pending") or [])
                      if str(x).strip() in _new_plugin_names]
     if _kept_pending:
-        nodes[idx]["plugin_pending"] = _kept_pending
+        fc["plugin_pending"] = _kept_pending
     else:
-        nodes[idx].pop("plugin_pending", None)
+        fc.pop("plugin_pending", None)
     if confirmed:
-        nodes[idx]["plugin_user_confirmed"] = confirmed
+        fc["plugin_user_confirmed"] = confirmed
     else:
-        nodes[idx].pop("plugin_user_confirmed", None)
+        fc.pop("plugin_user_confirmed", None)
+    step_node["config"] = fc
 
+    from src.domains.mgmt.pipeline_config import _flow_step_nodes
+    nodes = _flow_step_nodes({"flow_graph": fg})
     _validate_scene_plugin_scope(nodes, repo_key, user_id=user.get("id") or "")
 
-    update_custom_scene(scene_id=scene_id, repo_key=repo_key, nodes=nodes)
+    update_custom_scene(scene_id=scene_id, repo_key=repo_key, nodes=[], flow_graph=fg)
     try:
         invalidate_scene_cache()
     except Exception as _e:  # noqa: BLE001
         log.warning(f"set_scene_node_plugins: invalidate_scene_cache failed: {_e}")
 
     after = _query_scene_by_id(scene_id, repo_key=repo_key) or {}
-    after_nodes = [n for n in (after.get("nodes") or []) if isinstance(n, dict)]
-    node_after = next((n for n in after_nodes
-                       if target in (str(n.get("id") or ""),
-                                     str(n.get("tag") or ""))), None)
-    pending = list((node_after or {}).get("plugin_pending") or [])
+    after_fg_nodes = ((after.get("flow_graph") or {}).get("nodes") or []) if isinstance(after, dict) else []
+    node_after = next((n for n in after_fg_nodes
+                       if isinstance(n, dict) and n.get("kind") == "agent_step"
+                       and target in (str(n.get("id") or ""), str((n.get("config") or {}).get("role") or ""))), None)
+    pending = list(((node_after or {}).get("config") or {}).get("plugin_pending") or [])
     log.info(f"scene node plugins set: scene={scene_id} repo={repo_key} node={target} "
              f"{before.get('plugins')}->{plugins} by={user.get('username')}")
     try:

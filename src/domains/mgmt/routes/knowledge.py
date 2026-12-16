@@ -602,9 +602,15 @@ def get_knowledge_detail(knowledge_id: int, user: dict = Depends(get_current_use
 
     from src.kernel.session_manager import db, db_lock
     with db_lock:
+        try:
+            from src.domains.mgmt.pipeline_config import _get_scene_columns as _pc_cols
+            _has_fg_col = "flow_graph_json" in _pc_cols()
+        except Exception:
+            _has_fg_col = False
+        _fg_sel = ", s.flow_graph_json" if _has_fg_col else ", ''"
         refs = db.cursor().execute(
             "SELECT r.id, r.scene_id, r.agent_type, r.enabled, r.created_by, r.created_at, "
-            "s.name, s.description, s.display_name, s.scene_id, s.nodes_json "
+            f"s.name, s.description, s.display_name, s.scene_id, s.nodes_json{_fg_sel} "
             "FROM scene_knowledge_ref r "
             "LEFT JOIN devops_pipeline_scene s ON r.scene_id = s.scene_id AND s.repo_key = ? AND s.is_active=1 "
             "WHERE r.knowledge_id = ? ORDER BY r.id",
@@ -617,9 +623,21 @@ def get_knowledge_detail(knowledge_id: int, user: dict = Depends(get_current_use
         scene_name = r[6] or ""
         scene_description = r[7] or ""
         scene_display_name = r[8] or scene_name
-        # nodes_json 已在 JOIN 中查出，直接解析
+        # 优先使用 flow_graph_json 内的 agent_step 节点，无 Flow 配置时回退 nodes_json
         pipeline_chain = ""
-        if r[10]:
+        if len(r) > 11 and r[11]:
+            try:
+                fg = json.loads(r[11])
+                fg_nodes = fg.get("nodes") if isinstance(fg, dict) else []
+                fg_labels = [
+                    str(n.get("label") or n.get("name") or n.get("id") or "").strip()
+                    for n in (fg_nodes or [])
+                    if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("enabled", True) is not False
+                ]
+                pipeline_chain = " → ".join(x for x in fg_labels if x)
+            except Exception:
+                pass
+        if not pipeline_chain and r[10]:
             try:
                 nodes = json.loads(r[10])
                 pipeline_chain = " → ".join(n.get("tag", n.get("id", "")) for n in nodes if n.get("enabled", True))

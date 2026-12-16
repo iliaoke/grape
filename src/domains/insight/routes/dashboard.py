@@ -1748,7 +1748,25 @@ def get_dashboard(owner: str, repo: str, user: dict = Depends(require_org_member
                 dev_scene = scenes[0]["id"]
             cfg = get_pipeline_config(dev_scene, repo_key=_actual_repo_key)
             if cfg:
-                scene_nodes = cfg.get("nodes", [])
+                _fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+                _fg_steps = [
+                    n for n in ((_fg or {}).get("nodes") or [])
+                    if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("id")
+                ]
+                scene_nodes = [
+                    {
+                        "id": str(n["id"]),
+                        "tag": str((n.get("config") or {}).get("role") or n["id"]),
+                        "name": str(n.get("label") or n.get("name") or n["id"]),
+                        "enabled": n.get("enabled", True),
+                        "skill": str((n.get("config") or {}).get("skill") or ""),
+                        "skill_id": (n.get("config") or {}).get("skill_id") or "",
+                        "soul": str((n.get("config") or {}).get("soul") or ""),
+                        "engine_runtime_ids": (n.get("config") or {}).get("engine_runtime_ids") or [],
+                        "fallback_engine_runtime_ids": (n.get("config") or {}).get("fallback_engine_runtime_ids") or [],
+                    }
+                    for n in _fg_steps
+                ]
         else:
             dev_scene = ""
     except Exception as e:

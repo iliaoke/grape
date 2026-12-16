@@ -1312,10 +1312,10 @@ def _refresh_org_overview(org_id: str) -> None:
         scene_id = org.get("org_scene_id") or ""
         nodes: list = []
         try:
-            from src.domains.mgmt.pipeline_config import get_pipeline_config
+            from src.domains.mgmt.pipeline_config import get_pipeline_config, _flow_step_nodes
 
             cfg = get_pipeline_config(scene_id, repo_key=org.get("org_repo_key") or "") or {}
-            nodes = cfg.get("nodes") or []
+            nodes = _flow_step_nodes(cfg)
         except Exception:
             nodes = []
         lines = [

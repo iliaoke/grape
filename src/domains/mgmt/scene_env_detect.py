@@ -323,9 +323,22 @@ def _iter_scene_skills(scene_id: str, repo_key: str, user_id=None) -> list[tuple
     from src.domains.mgmt.pipeline_config import get_pipeline_config
 
     cfg = get_pipeline_config(scene_id, repo_key, use_cache=False) or {}
-    nodes = cfg.get("nodes") or []
+    fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+    fg_steps = [
+        n for n in ((fg or {}).get("nodes") or [])
+        if isinstance(n, dict) and n.get("kind") == "agent_step"
+        and n.get("enabled") is not False and n.get("id")
+    ]
+    nodes = [
+        {
+            "id": str(n["id"]),
+            "tag": str((n.get("config") or {}).get("role") or n["id"]),
+            "skill": str((n.get("config") or {}).get("skill") or ""),
+            "skill_id": (n.get("config") or {}).get("skill_id") or 0,
+        }
+        for n in fg_steps
+    ]
     seen: dict[int, str] = {}
-    valid_agents = {"vod", "issue", "coding", "qa", "sre"}
     for node in nodes:
         try:
             sid = int((node or {}).get("skill_id") or 0)
@@ -337,8 +350,7 @@ def _iter_scene_skills(scene_id: str, repo_key: str, user_id=None) -> list[tuple
             log.warning("custom-env detect: node without resolvable skill scene=%s node=%s skill=%s",
                         scene_id, (node or {}).get("id"), (node or {}).get("skill"))
             continue
-        tag = str((node or {}).get("tag") or (node or {}).get("id") or "").strip().lower()
-        agent = tag if tag in valid_agents else ""
+        agent = str((node or {}).get("tag") or (node or {}).get("id") or "").strip().lower()
         if sid not in seen or (not seen[sid] and agent):
             seen[sid] = agent or seen.get(sid, "")
     return [(sid, agent) for sid, agent in seen.items()]

@@ -15,7 +15,6 @@ from src.kernel.config import CONFIG_DIR, log
 
 # File-based fallback (used during migration or if DB not ready)
 _PIPELINES_PATH = os.path.join(CONFIG_DIR, "pipelines.json")
-_LEGACY_PATH = os.path.join(CONFIG_DIR, "agent-skill-mapping.json")
 
 # Node color mapping (same as frontend agentColors)
 NODE_COLORS = {
@@ -142,31 +141,6 @@ def _load_pipelines_file() -> dict:
             return json.load(f)
     except Exception as e:
         log.warning(f"pipelines.json load failed ({e})")
-        return {"scenes": {}}
-
-
-def _load_legacy() -> dict:
-    """Convert agent-skill-mapping.json to pipelines format (legacy fallback)."""
-    try:
-        with open(_LEGACY_PATH, "r", encoding="utf-8") as f:
-            legacy = json.load(f)
-        scenes = {}
-        for scene_id, scene in legacy.get("scenes", {}).items():
-            mapping = scene.get("mapping", {})
-            node_ids = list(mapping.keys())
-            nodes = []
-            for i, nid in enumerate(node_ids):
-                next_id = node_ids[i + 1] if i + 1 < len(node_ids) else "done"
-                nodes.append({
-                    "id": nid, "tag": nid, "skill": mapping[nid],
-                    "mode": "emit", "next": next_id,
-                    "handoff": "a2a" if next_id != "done" else "complete",
-                })
-            scenes[scene_id] = {"name": scene.get("name", scene_id), "nodes": nodes,
-                                "onboarding": scene.get("onboarding", "repo-onboarding")}
-        return {"scenes": scenes}
-    except Exception as e:
-        log.warning(f"legacy mapping load failed: {e}")
         return {"scenes": {}}
 
 
@@ -443,6 +417,7 @@ def _query_scene_by_id(scene_id: str, repo_key: str = "") -> Optional[dict]:
     _has_st = "scene_type" in _cols
     _has_pr_sub = "pr_subscription_enabled" in _cols
     _has_linked_repos = "linked_repos" in _cols
+    _has_flow_graph = "flow_graph_json" in _cols
     _extra = ", display_name" if _has_dn else ""
     if _has_st:
         _extra += ", scene_type"
@@ -450,6 +425,8 @@ def _query_scene_by_id(scene_id: str, repo_key: str = "") -> Optional[dict]:
         _extra += ", pr_subscription_enabled"
     if _has_linked_repos:
         _extra += ", linked_repos"
+    if _has_flow_graph:
+        _extra += ", flow_graph_json"
     db, lock = _db()
     with lock:
         c = db.cursor()
@@ -468,6 +445,7 @@ def _query_scene_by_id(scene_id: str, repo_key: str = "") -> Optional[dict]:
                 _scene_type = "standard"
                 _pr_sub = 0
                 _linked_repos = []
+                _flow_graph = None
                 _col_idx = 5  # after onboarding (index 4)
                 if _has_dn:
                     _col_idx += 1  # display_name at index 5
@@ -482,6 +460,12 @@ def _query_scene_by_id(scene_id: str, repo_key: str = "") -> Optional[dict]:
                         _linked_repos = json.loads(row[_col_idx] or "[]") if row[_col_idx] else []
                     except Exception:
                         _linked_repos = []
+                    _col_idx += 1
+                if _has_flow_graph and len(row) > _col_idx and row[_col_idx]:
+                    try:
+                        _flow_graph = json.loads(row[_col_idx])
+                    except Exception:
+                        _flow_graph = None
                 return {
                     "scene_id": row[0], "name": row[1], "description": row[2],
                     "display_name": (row[5] if _has_dn and len(row) > 5 else "") or row[1],
@@ -489,6 +473,7 @@ def _query_scene_by_id(scene_id: str, repo_key: str = "") -> Optional[dict]:
                     "scene_type": _scene_type,
                     "pr_subscription_enabled": _pr_sub,
                     "linked_repos": _linked_repos,
+                    "flow_graph": _flow_graph,
                 }
         except Exception as e:
             log.warning(f"_query_scene_by_id failed: {e}")
@@ -695,6 +680,7 @@ def get_pipeline_config(scene_id: str = "default", repo_key: str = "",
         "name": scene.get("name", scene_id) or scene_id,
         "display_name": scene.get("display_name") or scene.get("name", scene_id) or scene_id,
         "nodes": scene.get("nodes") or [],
+        "flow_graph": scene.get("flow_graph"),
         "onboarding": scene.get("onboarding", "repo-onboarding"),
         "scene_type": scene.get("scene_type", "standard"),
         "scene_id": scene.get("scene_id") or scene_id,
@@ -1081,8 +1067,8 @@ def get_node_by_tag(scene_id: str, tag: str, repo_key: str = "", user_id: int = 
     cfg = get_pipeline_config(scene_id, repo_key=repo_key)
     node = None
     if cfg:
-        for _n in cfg.get("nodes", []):
-            if node_matches_agent_role(_n, tag):
+        for _n in _flow_step_nodes(cfg):
+            if _n.get("id") == tag or node_matches_agent_role(_n, tag):
                 node = _n
                 break
     # 真实命中（非 pipelines.json default 兜底）→ 直接返回
@@ -1098,49 +1084,78 @@ def get_node_by_tag(scene_id: str, tag: str, repo_key: str = "", user_id: int = 
     return node
 
 
-def get_first_node(scene_id: str = "default", repo_key: str = "") -> Optional[dict]:
-    """Return the first node of a scene's pipeline (entry point).
-
-    传 repo_key 时优先查仓库级场景（含自定义场景），不传则回退到场景市场/pipelines.json。
-    """
-    cfg = get_pipeline_config(scene_id, repo_key=repo_key)
-    if not cfg or not cfg.get("nodes"):
-        return None
-    return cfg["nodes"][0]
+def _flow_step_nodes(cfg: dict | None) -> list[dict]:
+    """从场景 flow_graph 提取标准化的 agent_step 节点列表（含基于边的 next 推导）。"""
+    if not isinstance(cfg, dict):
+        return []
+    fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+    raw_steps = [
+        n for n in ((fg or {}).get("nodes") or [])
+        if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("id")
+    ]
+    step_ids = {str(n["id"]).strip() for n in raw_steps if n.get("enabled") is not False}
+    edge_next: dict[str, str] = {}
+    for ed in ((fg or {}).get("edges") or []):
+        if isinstance(ed, dict):
+            fr = str(ed.get("from") or "").strip()
+            to = str(ed.get("to") or "").strip()
+            if fr in step_ids and to in step_ids and fr not in edge_next:
+                edge_next[fr] = to
+    main_agent = fg.get("main_agent") if isinstance(fg, dict) and isinstance(fg.get("main_agent"), dict) else {}
+    out: list[dict] = []
+    for n in raw_steps:
+        fc = n.get("config") if isinstance(n.get("config"), dict) else {}
+        nid = str(n["id"]).strip()
+        out.append({
+            "id": nid,
+            "tag": str(n.get("role") or fc.get("role") or nid),
+            "name": str(n.get("label") or n.get("name") or nid),
+            "enabled": n.get("enabled", True),
+            "skill": str(n.get("skill") or fc.get("skill") or ""),
+            "skills": [str(x).strip() for x in (n.get("skills") or fc.get("skills") or []) if str(x).strip()],
+            "skill_id": n.get("skill_id") or fc.get("skill_id") or 0,
+            "skill_path": str(n.get("skill_path") or fc.get("skill_path") or ""),
+            "skill_display_name": str(n.get("skill_display_name") or fc.get("skill_display_name") or ""),
+            "skill_pending": str(n.get("skill_pending") or fc.get("skill_pending") or ""),
+            "soul": str(n.get("soul") or fc.get("soul") or ""),
+            "soul_name": str(n.get("soul_name") or fc.get("soul_name") or ""),
+            "custom_prompt": str(n.get("custom_prompt") or fc.get("custom_prompt") or ""),
+            "capabilities": [str(c).strip() for c in (n.get("capabilities") or fc.get("capabilities") or []) if str(c).strip()],
+            "plugins": [str(p) for p in (n.get("plugins") or fc.get("plugins") or []) if p],
+            "engine_runtime_ids": n.get("engine_runtime_ids") or fc.get("engine_runtime_ids") or main_agent.get("engine_runtime_ids") or [],
+            "engine_runtime_uids": n.get("engine_runtime_uids") or fc.get("engine_runtime_uids") or main_agent.get("engine_runtime_uids") or [],
+            "engine_selector": n.get("engine_selector") or fc.get("engine_selector") or main_agent.get("engine_selector") or {},
+            "engine_priorities": n.get("engine_priorities") or fc.get("engine_priorities") or main_agent.get("engine_priorities") or {},
+            "next": edge_next.get(nid, "done"),
+            "handoff": "flow",
+        })
+    return out
 
 
 def get_next_node(scene_id: str, current_node_id: str, repo_key: str = "") -> Optional[dict]:
-    """Return the next node after the current one, respecting skip list."""
+    """Return the next enabled Flow step after the current one."""
     cfg = get_pipeline_config(scene_id, repo_key=repo_key)
     if not cfg:
         return None
-    nodes = cfg.get("nodes", [])
-    found = False
+    nodes = _flow_step_nodes(cfg)
     for node in nodes:
-        if found:
-            return node
-        if node.get("id") == current_node_id:
-            found = True
-            next_id = node.get("next", "done")
-            if next_id == "done":
-                return None
-    for node in nodes:
-        if node.get("id") == current_node_id:
+        if node.get("id") == current_node_id or node.get("tag") == current_node_id:
             next_id = node.get("next", "done")
             if next_id == "done":
                 return None
             for n2 in nodes:
                 if n2.get("id") == next_id:
                     return n2
+            return None
     return None
 
 
 def is_node_skipped(scene_id: str, node_id: str, repo_key: str = "") -> bool:
-    """Check if a node is in any other node's skip list."""
+    """Check if a node is in any other Flow step's skip list."""
     cfg = get_pipeline_config(scene_id, repo_key=repo_key)
     if not cfg:
         return False
-    for node in cfg.get("nodes", []):
+    for node in _flow_step_nodes(cfg):
         skip = node.get("skip", [])
         if node_id in skip:
             return True
@@ -1190,8 +1205,11 @@ def get_pipeline_transition(scene_id: str, agent_role: str,
     cfg = get_pipeline_config(scene_id, repo_key=repo_key)
     if not cfg:
         return None
-    nodes = [n for n in (cfg.get("nodes") or []) if isinstance(n, dict)]
-    node = next((n for n in nodes if node_matches_agent_role(n, agent_role)), None)
+    nodes = _flow_step_nodes(cfg)
+    node = next(
+        (n for n in nodes if n.get("id") == agent_role or node_matches_agent_role(n, agent_role)),
+        None,
+    )
     if not node:
         return None
     next_id = str(node.get("next") or "").strip()
@@ -1547,10 +1565,30 @@ def _try_set_display_name(c, row_id: int, display_name: str):
         pass
 
 
+def _ensure_flow_graph_column(db, c) -> bool:
+    """按需幂等为 devops_pipeline_scene 补充 flow_graph_json 列并刷新列缓存。"""
+    global _SCENE_COLUMNS_CACHE
+    cols = _get_scene_columns()
+    if "flow_graph_json" in cols:
+        return True
+    try:
+        c.execute("ALTER TABLE devops_pipeline_scene ADD COLUMN flow_graph_json TEXT DEFAULT ''")
+        db.commit()
+    except Exception as _ae:
+        if "duplicate" not in str(_ae).lower() and "already exists" not in str(_ae).lower():
+            log.warning(f"ensure flow_graph_json column failed: {_ae}")
+            return False
+    with _SCENE_COLUMNS_LOCK:
+        if _SCENE_COLUMNS_CACHE is not None:
+            _SCENE_COLUMNS_CACHE.add("flow_graph_json")
+    return True
+
+
 def update_custom_scene(scene_id: str, repo_key: str,
                         nodes: list, name: str | None = None, description: str | None = None,
                         icon: str | None = None, pr_subscription_enabled: int | None = None,
-                        linked_repos: list | None = None, user_id: int = 0):
+                        linked_repos: list | None = None, user_id: int = 0,
+                        flow_graph: dict | None = None):
     """Update a repo-scoped custom scene."""
     db, lock = _db()
     # Issue #3914 E：存名必存 id（保存链路单点收口，复制/组织场景同样受益）
@@ -1564,6 +1602,9 @@ def update_custom_scene(scene_id: str, repo_key: str,
         c = db.cursor()
         sets = ["nodes_json=?", "updated_at=?"]
         params = [nodes_json, now]
+        if flow_graph is not None and _ensure_flow_graph_column(db, c):
+            sets.append("flow_graph_json=?")
+            params.append(json.dumps(flow_graph, ensure_ascii=False))
         if name:  # 空字符串不覆盖已有名称
             sets.append("name=?")
             params.append(name)
@@ -1753,21 +1794,6 @@ def scene_pool_binding_warning(scene_id: str, repo_key: str) -> str:
             f"派发将跳过全局模板回退并降级为无引擎派发，请先应用/创建仓内场景副本")
 
 
-def _query_official_scene_ids() -> set[str]:
-    """Return set of official scene_ids available in scene_market(source='official')."""
-    db, lock = _db()
-    with lock:
-        c = db.cursor()
-        try:
-            c.execute(
-                "SELECT DISTINCT name FROM scene_market "
-                "WHERE source='official' AND is_active=1")
-            return {r[0] for r in c.fetchall()}
-        except Exception as e:
-            log.warning(f"_query_official_scene_ids failed: {e}")
-            return set()
-
-
 # Issue #3564：实例绑定优先级档位常量（唯一真源；service / routes / copy_scene 共用）。
 ENGINE_PRIORITY_MIN = 1   # 最高档
 ENGINE_PRIORITY_MAX = 9  # 最低档
@@ -1871,7 +1897,7 @@ def get_scene_engine_binding(scene_id: str, agent_type: str, repo_key: str = "",
     # 阶段名；非标准 tag（如中文阶段名）的存量场景按 id 匹配恢复引擎绑定
     from src.domains.runtime.public import node_matches_agent_role
     if _cfg_resolved:
-        for n in cfg.get("nodes") or []:
+        for n in _flow_step_nodes(cfg):
             if node_matches_agent_role(n, agent_type):
                 node = n
                 break

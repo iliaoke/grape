@@ -31,13 +31,15 @@ _MAX_CONDITION = 500
 
 
 def _scene_skill_chain(scene: dict) -> list[str]:
-    """场景节点 → 紧凑技能链（跳过 disabled 节点，不暴露引擎/自定义变量）。"""
+    """场景 Flow 节点 → 紧凑技能链（跳过 disabled 节点，不暴露引擎/自定义变量）。"""
     chain: list[str] = []
-    for node in scene.get("nodes") or []:
-        if not isinstance(node, dict) or node.get("enabled") is False:
+    fg = (scene or {}).get("flow_graph") if isinstance(scene, dict) else None
+    for node in ((fg or {}).get("nodes") or []):
+        if not isinstance(node, dict) or node.get("kind") != "agent_step" or node.get("enabled") is False:
             continue
-        node_id = str(node.get("id") or node.get("tag") or "").strip()
-        skill = str(node.get("skill") or "").strip()
+        fc = node.get("config") or {}
+        node_id = str(node.get("id") or fc.get("role") or "").strip()
+        skill = str(fc.get("skill") or node.get("skill") or "").strip()
         if node_id and skill:
             chain.append(f"{node_id}:{skill}")
         elif node_id or skill:

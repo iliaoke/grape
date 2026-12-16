@@ -659,7 +659,12 @@ def _scene_ends_with_sre(repo_key: str, scene_id: str) -> bool:
         from src.domains.mgmt.pipeline_config import get_pipeline_config
 
         cfg = get_pipeline_config(scene_id, repo_key=repo_key, use_cache=False) or {}
-        nodes = [n for n in (cfg.get("nodes") or []) if isinstance(n, dict)]
+        fg = cfg.get("flow_graph") if isinstance(cfg.get("flow_graph"), dict) else None
+        fg_steps = [
+            n for n in ((fg or {}).get("nodes") or [])
+            if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("enabled") is not False
+        ]
+        nodes = fg_steps
     except Exception as exc:
         log.warning(f"org-dispatch: inspect scene sre failed repo={repo_key} "
                     f"scene={scene_id}: {exc}")
