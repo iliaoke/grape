@@ -2846,7 +2846,7 @@ def health() -> dict[str, Any]:
         return {"ok": False, "error": str(exc)[:160], "dsn_configured": bool(db_registry.dsn_of("runtime"))}
 
 
-__all__ = ['distributed_lock', 'reconcile_pipeline_progress', 'create_task_via_issue',
+__all__ = ['distributed_lock', 'create_task_via_issue',
            'finalize_org_issue_aggregation', 'get_issue_task_digests',
            'get_latest_task_digest', 'update_event_status', 'trigger_org_aggregate',
            'ensure_issue_card', 'update_issue_card_fields', 'ensure_agent_session', 'update_agent_session_fields', 'delete_agent_sessions', 'update_issue_agent_session_fields', "available", "list_runtimes", "list_runtimes_rows", "get_runtime",
@@ -10302,23 +10302,6 @@ def storage_delete_object(obs_key: str) -> bool:
         return False
     storage.delete_object(obs_key)
     return True
-
-
-def reconcile_pipeline_progress(limit: int = 200,
-                                lookback_hours: float | None = None) -> dict:
-    """确定性流水线推进对账（跨域契约口）。
-
-    供 mgmt 侧 patrol / 手动接口调用：任务 completed 但 Issue.stage 未前进时，
-    按场景 next/handoff 幂等推进。实现见 runtime 域 ``pipeline_reconcile``；
-    本函数是对外契约面，调用方不得直接 import 域内部模块（H3）。
-    """
-    from src.domains.runtime.engine.pipeline_reconcile import (
-        reconcile_pipeline_progress as _impl,
-    )
-
-    # 契约口自带上限：手动入口可传大值，但单轮扫描不应无界占用 runtime 域。
-    bounded = max(1, min(int(limit or 200), 500))
-    return _impl(limit=bounded, lookback_hours=lookback_hours)
 
 
 def get_issue_skip_terminal_sre(repo_key: str, issue_number) -> bool:

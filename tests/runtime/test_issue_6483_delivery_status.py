@@ -10,7 +10,6 @@
 import subprocess
 
 from src.api import patrol
-from src.api import watchdog_redispatch_guard as guard
 from src.domains.runtime import issue_closed_autoclose as autoclose
 
 
@@ -191,26 +190,3 @@ class TestPatrolFilterBounded:
     def test_pr_merge_commit_reads_diff_refs(self):
         pr = _merged_pr(266, "feat/issue-314", "f4b261d2")
         assert autoclose._pr_merge_commit(pr) == "f4b261d2"
-
-
-class TestWatchdogDeliveryGuard:
-    def test_delivered_short_circuits_redispatch(self, monkeypatch):
-        recorded = []
-        monkeypatch.setattr(
-            guard, "resolve_pipeline_terminal_state",
-            lambda *a, **k: {"terminal": False, "reason": "", "external_block": False,
-                             "qa_passed": False, "matched_marker": ""})
-        monkeypatch.setattr(
-            guard, "_classify_delivery",
-            lambda *a, **k: {"status": "delivered", "prs": [{"number": 266}]})
-        monkeypatch.setattr(
-            guard, "record_redispatch_skip",
-            lambda *a, **k: recorded.append(a))
-        out = guard.guard_watchdog_redispatch(
-            "gitcode:owner/repo", "314", "coding",
-            {"redispatch_mode": "watchdog", "context": "x",
-             "baseline_branch": "weekly-mys"})
-        assert out["terminal"] is True
-        assert out["reason"] == guard.DELIVERY_TERMINAL_REASON
-        assert out["delivery_status"] == "delivered"
-        assert recorded

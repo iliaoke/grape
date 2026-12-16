@@ -144,37 +144,6 @@ class TestCodingDispatchGateInfra(A2AGuardTestBase):
         assert len(self._events_for("coding")) == 1
 
 
-class TestWatchdogInfraRetry:
-    def test_infra_segment_marks_qa_infra_error(self):
-        from src.api import watchdog_redispatch_guard as guard
-
-        segments = [(10, "coding", "completed", "", None, ""),
-                    (11, "qa", "failed",
-                     "SIGHUP(cause=sandbox_evict) exit_code=-1", None, "")]
-        state = guard.evaluate_pipeline_terminal(segments=segments)
-        assert state["terminal"] is False
-        assert state.get("qa_infra_error") is True
-        assert "seq=11" in state["criteria_source"]
-
-    def test_guard_skips_coding_and_retries_qa(self, monkeypatch):
-        from src.api import watchdog_redispatch_guard as guard
-
-        monkeypatch.setattr(
-            guard, "resolve_pipeline_terminal_state",
-            lambda *a, **k: {"terminal": False, "qa_infra_error": True,
-                             "criteria_source": "pipeline.segment.seq=11"})
-        recorded = []
-        monkeypatch.setattr(
-            guard, "record_redispatch_skip",
-            lambda repo, num, agent, reason, detail="": recorded.append(reason))
-        payload = {"redispatch_mode": "watchdog", "context": "x"}
-        out = guard.guard_watchdog_redispatch(
-            "gitcode:owner/repo", "5", "coding", payload)
-        assert out["reason"] == guard.QA_INFRA_ERROR_RETRY_REASON
-        assert out["retry_agent"] == "qa"
-        assert recorded == [guard.QA_INFRA_ERROR_RETRY_REASON]
-
-
 class TestGateAnnotateInfra:
     def test_node_failure_infra_not_annotated(self, monkeypatch):
         import src.api.qa_gate as qg
@@ -264,93 +233,6 @@ class TestQaGateExtendedColumns:
         assert info["conclusion"] == QA_VERDICT_INFRA_ERROR
         assert info["reason_code"] == "infra.sandbox_evict"
         assert info["duration"] == 12.5
-
-
-class TestWatchdogStructuredEvidence:
-    def test_segment_exit_code_without_text_is_infra(self):
-        from src.api import watchdog_redispatch_guard as guard
-
-        segments = [(11, "qa", "failed", "failed", None, "", -1, "", None)]
-        state = guard.evaluate_pipeline_terminal(segments=segments)
-        assert state["terminal"] is False
-        assert state.get("qa_infra_error") is True
-
-    def test_qa_infra_precedes_issue_terminal_status(self):
-        from src.api import watchdog_redispatch_guard as guard
-
-        segments = [(11, "qa", "failed", "", None, "", -1,
-                     '{"cause": "sandbox_evict"}', 9.0)]
-        state = guard.evaluate_pipeline_terminal(status="failed", segments=segments)
-        assert state["terminal"] is False
-        assert state.get("qa_infra_error") is True
-        assert "seq=11" in state["criteria_source"]
-
-    def test_real_finding_in_segment_stays_fail(self):
-        from src.api import watchdog_redispatch_guard as guard
-
-        segments = [(11, "qa", "failed", "2 tests failed", None, "", -1,
-                     '{"cause": "sandbox_evict"}', 9.0)]
-        state = guard.evaluate_pipeline_terminal(segments=segments)
-        assert state["terminal"] is False
-        assert not state.get("qa_infra_error")
-
-
-class TestSegmentFallbackShapes:
-    """回退形态的列序必须与消费端下标一致（Issue #6133 QA 复审）。"""
-
-    def _patch_query(self, monkeypatch, rows_by_len):
-        from src.domains.runtime import public as runtime_public
-        seen = []
-
-        def _fake(select, where="", params=(), order_by="", limit=0, offset=0):
-            n = len([c for c in select.split(",") if c.strip()])
-            seen.append(n)
-            if n in rows_by_len:
-                return rows_by_len[n]
-            raise RuntimeError(f"column missing: select arity {n}")
-
-        monkeypatch.setattr(runtime_public, "query_events_any", _fake)
-        return seen
-
-    def test_eight_col_fallback_preserves_duration(self, monkeypatch):
-        from src.api import watchdog_redispatch_guard as guard
-
-        row = (11, "qa", "failed", "failed", None,
-               "2026-12-07 10:00:00", -1, 9.0)
-        seen = self._patch_query(monkeypatch, {8: [row]})
-        rows = guard._query_segment_rows(
-            "gitcode:owner/repo", 5, "default", default_scene=True)
-        assert seen[:2] == [9, 8]
-        assert rows == [(11, "qa", "failed", "failed", None,
-                         "2026-12-07 10:00:00", -1, None, 9.0)]
-        state = guard.evaluate_pipeline_terminal(segments=rows)
-        assert state.get("qa_infra_error") is True
-
-    def test_seven_col_fallback_preserves_negative_exit_code(self, monkeypatch):
-        from src.api import watchdog_redispatch_guard as guard
-
-        row = (11, "qa", "failed", "failed", "2026-12-07 10:00:00", -1, 9.0)
-        seen = self._patch_query(monkeypatch, {7: [row]})
-        rows = guard._query_segment_rows(
-            "gitcode:owner/repo", 5, "default", default_scene=True)
-        assert seen[:3] == [9, 8, 7]
-        assert rows == [(11, "qa", "failed", "failed", None,
-                         "2026-12-07 10:00:00", -1, None, 9.0)]
-        state = guard.evaluate_pipeline_terminal(segments=rows)
-        assert state.get("qa_infra_error") is True
-
-    def test_five_col_fallback_text_only(self, monkeypatch):
-        from src.api import watchdog_redispatch_guard as guard
-
-        row = (11, "qa", "completed", "结论：通过", "2026-12-07 10:00:00")
-        seen = self._patch_query(monkeypatch, {5: [row]})
-        rows = guard._query_segment_rows(
-            "gitcode:owner/repo", 5, "default", default_scene=True)
-        assert seen[:4] == [9, 8, 7, 5]
-        assert rows == [(11, "qa", "completed", "结论：通过", None,
-                         "2026-12-07 10:00:00", None, None, None)]
-        state = guard.evaluate_pipeline_terminal(segments=rows)
-        assert state.get("qa_passed") is True
 
 
 class TestQaGateLatestEventMidFallback:

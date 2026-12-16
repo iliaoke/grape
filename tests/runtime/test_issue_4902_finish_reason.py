@@ -541,23 +541,6 @@ class TestSegmentStalledFromTaskRef:
 
 # ── reconcile：非零退出 completed 不得推进 ────────────────────
 
-class TestReconcileTerminalGuard:
-    def test_nonzero_exit_completed_is_not_advanced(self):
-        import time
-        from src.domains.runtime.engine import pipeline_reconcile as prr
-        from datetime import datetime, timezone
-        task = {"id": "t4902", "repo_key": "gitcode:t/r", "agent_type": "coding",
-                "issue_id": "#9", "event_seq": 1,
-                "completed_at": datetime.now(timezone.utc).isoformat(),
-                "exit_code": 1}
-        stats = {"scanned": 1, "advanced": 0, "skipped": 0, "errored": 0, "actions": []}
-        prr._advance_task(task, time.time(), 3600, stats)
-        assert stats["advanced"] == 0
-        assert stats["skipped"] == 1
-
-
-# ── 事件 / 段透出 ────────────────────────────────────────────
-
 class TestEventSegments:
     def test_timeout_event_segment_carries_finish_reason(self):
         events = [{

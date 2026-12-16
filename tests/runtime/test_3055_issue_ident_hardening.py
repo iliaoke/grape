@@ -264,7 +264,6 @@ _CLOSURE_MODULES = [
     "src/kernel/prompt_builder.py",
     "src/api/session_store.py",
     "src/api/patrol.py",
-    "src/api/patrol_compensate.py",
     "src/api/issue_vcs_index.py",
     "src/api/qa_gate.py",
     "src/domains/runtime/event_store.py",
