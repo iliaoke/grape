@@ -8580,6 +8580,7 @@ def complete_task(task_id, result_text, exit_code=0, usage=None,
                 return
         except Exception as _e:
             log.warning(f"complete_task: transient retry check failed for {task_id}: {_e}")
+        from src.domains.runtime.engine.delivery_verify import is_delivery_unverified
         if is_delivery_unverified(_dv_transient):
             _dv_result = _dv_transient
             _dv_failed = True
