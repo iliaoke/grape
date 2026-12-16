@@ -88,6 +88,22 @@ def sanitize_engine_env(env: dict) -> dict:
         return env
     for key in PYTHON_ENV_VARS:
         env.pop(key, None)
+    if os.name == "nt":
+        # Force UTF-8 I/O for child tools and consoles on Windows so PowerShell/cmd
+        # and Python CLIs do not emit CP936/GBK bytes decoded as mojibake.
+        env.setdefault("PYTHONUTF8", "1")
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+        env.setdefault("LANG", "C.UTF-8")
+        env.setdefault("LC_ALL", "C.UTF-8")
+        try:
+            from src.domains.runtime.engine.os_adapter import (
+                augment_windows_tool_path,
+                ensure_windows_utf8_console,
+            )
+            ensure_windows_utf8_console()
+            augment_windows_tool_path(env)
+        except Exception:
+            pass
     return env
 
 

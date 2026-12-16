@@ -537,3 +537,96 @@ def venv_bin_dir(venv_dir: str) -> str:
 
 def supports_process_group() -> bool:
     return not _IS_WINDOWS
+
+
+_WINDOWS_CONSOLE_UTF8_DONE = False
+_WINDOWS_EXTRA_TOOL_DIRS_CACHE: list[str] | None = None
+
+
+def ensure_windows_utf8_console() -> None:
+    """Switch the attached Windows console to UTF-8 (CP65001) so child shells
+    (PowerShell 5.1 / cmd.exe) inherit UTF-8 output encoding instead of CP936."""
+    global _WINDOWS_CONSOLE_UTF8_DONE
+    if not _IS_WINDOWS or _WINDOWS_CONSOLE_UTF8_DONE:
+        return
+    _WINDOWS_CONSOLE_UTF8_DONE = True
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetConsoleOutputCP(65001)
+        kernel32.SetConsoleCP(65001)
+    except Exception:
+        pass
+
+
+def decode_subprocess_bytes(data: bytes) -> str:
+    """Decode subprocess bytes as UTF-8, falling back to the Windows OEM/ANSI
+    codepage (e.g. GB18030/GBK) when native tools emit non-UTF-8 error text."""
+    if not data:
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        if _IS_WINDOWS:
+            import locale
+            pref = locale.getpreferredencoding(False) or ""
+            for enc in (pref, "gb18030", "gbk"):
+                if not enc or enc.lower().replace("-", "") == "utf8":
+                    continue
+                try:
+                    return data.decode(enc)
+                except (UnicodeDecodeError, LookupError):
+                    continue
+        return data.decode("utf-8", errors="replace")
+
+
+def _discover_windows_rg_dirs() -> list[str]:
+    global _WINDOWS_EXTRA_TOOL_DIRS_CACHE
+    if _WINDOWS_EXTRA_TOOL_DIRS_CACHE is not None:
+        return _WINDOWS_EXTRA_TOOL_DIRS_CACHE
+    found: list[str] = []
+    if not _IS_WINDOWS:
+        _WINDOWS_EXTRA_TOOL_DIRS_CACHE = found
+        return found
+    import glob
+    home = home_dir()
+    local = os.environ.get("LOCALAPPDATA", "")
+    prog = os.environ.get("ProgramFiles", "")
+    candidates = [
+        os.path.join(home, ".cargo", "bin", "rg.exe"),
+        os.path.join(home, "scoop", "shims", "rg.exe"),
+    ]
+    for base in (local, prog):
+        if not base:
+            continue
+        for pat in (
+            os.path.join(base, "Programs", "*", "resources", "app", "node_modules*", "@vscode", "ripgrep", "bin", "rg.exe"),
+            os.path.join(base, "*", "resources", "app", "node_modules*", "@vscode", "ripgrep", "bin", "rg.exe"),
+        ):
+            candidates.extend(glob.glob(pat))
+    for path in candidates:
+        if path and os.path.isfile(path):
+            d = os.path.dirname(path)
+            if d not in found:
+                found.append(d)
+    _WINDOWS_EXTRA_TOOL_DIRS_CACHE = found
+    return found
+
+
+def augment_windows_tool_path(env: dict) -> None:
+    """Append discovered ripgrep directories to PATH on Windows when `rg` is missing."""
+    if not _IS_WINDOWS or not isinstance(env, dict):
+        return
+    if shutil.which("rg", path=env.get("PATH")):
+        return
+    extra = _discover_windows_rg_dirs()
+    if not extra:
+        return
+    cur = env.get("PATH") or os.environ.get("PATH") or ""
+    parts = [p for p in cur.split(";") if p]
+    existing_lower = {p.lower().rstrip("\\/") for p in parts}
+    for d in extra:
+        if d.lower().rstrip("\\/") not in existing_lower:
+            parts.append(d)
+            existing_lower.add(d.lower().rstrip("\\/"))
+    env["PATH"] = ";".join(parts)
