@@ -14,6 +14,7 @@ from ..engine.hwcloud import HwcloudRuntime as HwcloudBackend
 from .aishell_acp import AishellDshACPBackend
 from .mock_acp import MockACPBackend
 from .codearts_acp import CodeArtsACPBackend
+from ..engine.os_adapter import decode_subprocess_bytes as _decode_subproc_bytes
 from ..engine.task_env_file import ENV_FILE_GLOB, ENV_FILE_PREFIX, ENV_FILE_VAR, split_task_env
 
 _bwrap_fail_notified = False
@@ -1924,7 +1925,8 @@ def stream_agent(prompt: str, cwd: str, session_id: str = "",
     finally:
         if _auth_state.get("prepare_env_attempted"):
             _cleanup_session_auth_file(
-                cwd, _auth_state.get("auth_file"), _auth_state.get("started_at"))
+                cwd, _auth_state.get("auth_file"), _auth_state.get("started_at"),
+                _auth_state.get("task_env_file"))
         _close_exec_scope(prev_scope)
 
 
@@ -1978,6 +1980,11 @@ def _stream_agent_impl(prompt: str, cwd: str, session_id: str = "",
     # Agent 显示名（skill 中 [$AGENT_NAME] 使用，如 "Issue Agent" / "QA Agent"）
     if agent_name:
         env["AGENT_NAME"] = agent_name
+    _task_env_items: dict = {}
+    _file_channel = bool(getattr(backend, "task_env_file_channel", False)
+                         and callable(getattr(backend, "prepare_env", None)))
+    if _file_channel:
+        env_extra, _task_env_items = split_task_env(env_extra)
     if env_extra:
         env.update(env_extra)
     # Issue #4479：引擎子进程 env 剥离 PYTHONHOME/PYTHONPATH（同 aishell 路径口径）。
@@ -2000,9 +2007,17 @@ def _stream_agent_impl(prompt: str, cwd: str, session_id: str = "",
         if callable(_prepare_env):
             if _auth_state is not None:
                 _auth_state["prepare_env_attempted"] = True
-            _auth_file = _call_prepare_env(_prepare_env, env, cwd)
+            _auth_file = _call_prepare_env(_prepare_env, env, cwd, _task_env_items)
             if _auth_state is not None:
                 _auth_state["auth_file"] = _auth_file
+                if _task_env_items:
+                    _candidate = env.get(ENV_FILE_VAR) or ""
+                    if _candidate and os.path.basename(_candidate).startswith(ENV_FILE_PREFIX):
+                        try:
+                            if os.path.getmtime(_candidate) >= (_auth_state.get("started_at") or 0) - 1:
+                                _auth_state["task_env_file"] = _candidate
+                        except OSError as _mtime_err:
+                            log.debug(f"task env file mtime probe skipped: {type(_mtime_err).__name__}: {_mtime_err}")
     except Exception as _pe:
         log.warning(f"{label}prepare_env failed: {_pe}")
 
@@ -2249,7 +2264,7 @@ def _stream_agent_impl(prompt: str, cwd: str, session_id: str = "",
         def _stderr_reader():
             try:
                 for raw_line in iter(proc.stderr.readline, b""):
-                    _stderr_tail.append(raw_line.decode("utf-8", errors="replace"))
+                    _stderr_tail.append(_decode_subproc_bytes(raw_line))
             except Exception:
                 pass
         _stderr_thread = threading.Thread(target=_stderr_reader, daemon=True)
@@ -2270,7 +2285,7 @@ def _stream_agent_impl(prompt: str, cwd: str, session_id: str = "",
             if raw_lines:
                 _last_output = time.time()
                 for raw_line in raw_lines:
-                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    line = _decode_subproc_bytes(raw_line).strip()
                     if not line:
                         continue
                     _push_log_tail(_log_tail, line)
@@ -2427,7 +2442,7 @@ def _stream_agent_impl(prompt: str, cwd: str, session_id: str = "",
                                 break
                             if not line:
                                 break
-                            _grace_tail += line.decode("utf-8", errors="replace")
+                            _grace_tail += _decode_subproc_bytes(line)
                             _last_output = time.time()
                     except Exception:
                         pass
@@ -2541,7 +2556,7 @@ def _stream_agent_impl(prompt: str, cwd: str, session_id: str = "",
 
         stdout_remainder = ""
         try:
-            stdout_remainder = proc.stdout.read().decode("utf-8", errors="replace")
+            stdout_remainder = _decode_subproc_bytes(proc.stdout.read())
         except Exception:
             pass
 
@@ -3535,9 +3550,10 @@ def _run_cloud_sandbox(sandbox, backend, prompt, cwd, proc_env, session_id,
         try:
             # 1. 注入 wrapper 脚本到沙箱
             from pathlib import Path as _Path
+            import secrets as _secrets
             _wrapper_path = _Path(__file__).parent / "sandbox" / "wrappers" / _wrapper_name
             try:
-                _wrapper_code = _wrapper_path.read_text()
+                _wrapper_code = _wrapper_path.read_text(encoding="utf-8")
             except Exception as _e:
                 log.error(f"{label}failed to read {_wrapper_name}: {_e}")
                 raise RuntimeError(f"{_wrapper_name} not found: {_e}")
@@ -3547,14 +3563,21 @@ def _run_cloud_sandbox(sandbox, backend, prompt, cwd, proc_env, session_id,
             if backend.pty_use_ndjson_common():
                 _common_path = _Path(__file__).parent / "sandbox" / "wrappers" / "_ndjson_common.py"
                 try:
-                    _common_code = _common_path.read_text()
+                    _common_code = _common_path.read_text(encoding="utf-8")
                     sandbox.write_file("/tmp/_ndjson_common.py", _common_code)
                 except Exception as _e:
                     log.error(f"{label}failed to read _ndjson_common.py: {_e}")
                     raise RuntimeError(f"_ndjson_common.py not found: {_e}")
 
-            # 2. 传 prompt 和 cwd 给 wrapper（通过环境变量，避免 argv 长度限制 + shell 转义）
-            _safe_env["GRAPE_TASK_PROMPT"] = prompt
+            # 2. Write prompt to a sandbox file to avoid Linux MAX_ARG_STRLEN (128KB) E2BIG
+            #    when passing large prompts via env or argv.
+            _prompt_file = f"/tmp/.grape-prompt-{_secrets.token_hex(6)}.txt"
+            sandbox.write_file(_prompt_file, prompt)
+            _safe_env["GRAPE_TASK_PROMPT_FILE"] = _prompt_file
+            if len(prompt.encode("utf-8")) <= 32768:
+                _safe_env["GRAPE_TASK_PROMPT"] = prompt
+            else:
+                _safe_env.pop("GRAPE_TASK_PROMPT", None)
             _safe_env["GRAPE_TASK_CWD"] = cwd or "/home/user/repo"
             _safe_env["GRAPE_TASK_TIMEOUT"] = str(max_exec_seconds)
             backend.pty_prepare_env(_safe_env, session_id)

@@ -22,6 +22,7 @@ class DshRuntime(AgentRuntime):
     # 由 tests/runtime/test_issue_6562_auth_ready.py 的注册表守卫静态钉住。
     scrubs_parent_env = True
     auth_file_channel = True
+    task_env_file_channel = True
 
     def build_args(self, prompt: str, session_id: str = "") -> list[str]:
         args = ["headless", "--json"]
@@ -30,6 +31,19 @@ class DshRuntime(AgentRuntime):
         if prompt:
             args.append("-")
         return args
+
+    def pty_wrapper_name(self) -> str | None:
+        return "dsh_wrapper.py"
+
+    def pty_use_ndjson_common(self) -> bool:
+        return True
+
+    def pty_needs_stdin_payload(self) -> bool:
+        return False
+
+    def pty_prepare_env(self, env: dict, session_id: str) -> None:
+        if session_id:
+            env["GRAPE_TASK_SESSION"] = session_id
 
 
     def parse_output(self, line: str) -> dict | None:
@@ -141,7 +155,20 @@ class DshRuntime(AgentRuntime):
         env["DEVOPS_SKILLS_DIR"] = SKILLS_DIR
         return env
 
-    def prepare_env(self, env: dict, cwd: str = "") -> "str | None":
+    def prepare_env(self, env: dict, cwd: str = "",
+                    task_env_items: dict | None = None) -> "str | None":
+        if task_env_items:
+            try:
+                from src.domains.runtime.engine.task_env_file import (
+                    ENV_FILE_VAR,
+                    write_task_env_file,
+                )
+                task_env_path = write_task_env_file(cwd, task_env_items)
+                if task_env_path:
+                    env[ENV_FILE_VAR] = task_env_path
+            except Exception as _te:
+                log.warning("prepare_env: failed to create task env file for cwd=%s: %s",
+                            cwd or "<empty>", _te)
         sess_tok = env.get("GRAPE_SESSION_TOKEN", "")
         if not sess_tok:
             return None
