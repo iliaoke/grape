@@ -4,6 +4,53 @@
     <div class="stabs sv__subtabs">
       <a :class="{ ac: curTab === 'gitcode' }" @click="curTab = 'gitcode'">{{ t('settings.host.title') }}</a>
       <a :class="{ ac: curTab === 'llm' }" @click="curTab = 'llm'">LLM 凭据</a>
+      <a :class="{ ac: curTab === 'secrets' }" @click="openSecretsTab">密钥管理</a>
+    </div>
+    <!-- secrets 子页签（仓库级环境变量密钥，自动注入所有 Skill 运行环境） -->
+    <div v-if="curTab === 'secrets'" class="cd">
+      <div class="cd-h">
+        <h2>密钥管理（Secrets）</h2>
+      </div>
+      <template v-if="!repo">
+        <div class="ts t2">{{ t('settings.host.select_repo_first') }}</div>
+      </template>
+      <template v-else>
+        <p class="tx t2" style="margin-bottom: 12px">
+          此处配置的密钥会加密存储，并在任务执行时自动以环境变量形式注入所有挂载的 Skill 脚本（如 Webhook、飞书、Jira 等第三方 API 密钥）。
+        </p>
+        <div class="cd" style="margin-bottom: 14px">
+          <div class="srow">
+            <label>变量名</label>
+            <input v-model="secretKey" type="text" placeholder="例如：FEISHU_WEBHOOK_URL" />
+          </div>
+          <div class="srow">
+            <label>密钥值</label>
+            <input v-model="secretVal" type="password" placeholder="输入密钥或 Token 值" />
+          </div>
+          <div class="srow">
+            <label>用途说明</label>
+            <input v-model="secretDesc" type="text" placeholder="可选，例如：飞书告警群 Webhook" />
+          </div>
+          <div v-if="secretMsg" class="sv__verify" :class="secretOk ? 'sv__verify--ok' : 'sv__verify--danger'">
+            {{ secretMsg }}
+          </div>
+          <button class="bt bt-p mt8" :disabled="secretSaving" @click="saveSecret">
+            {{ secretSaving ? '保存中...' : '保存密钥' }}
+          </button>
+        </div>
+        <div v-if="secretsLoading" class="loading">加载中...</div>
+        <div v-else-if="!secretsList.length" class="ts t2">暂未配置仓库密钥</div>
+        <div v-else class="sv__secret-list">
+          <div v-for="item in secretsList" :key="item.key_name" class="sv__secret-row">
+            <div class="sv__secret-main">
+              <code class="sv__secret-key">{{ item.key_name }}</code>
+              <span class="sv__secret-mask">{{ item.masked_value }}</span>
+              <span v-if="item.description" class="ts t2">{{ item.description }}</span>
+            </div>
+            <button class="bt sv__secret-del" @click="deleteSecret(item.key_name)">删除</button>
+          </div>
+        </div>
+      </template>
     </div>
     <!-- llm 子页签 -->
     <div v-if="curTab === 'llm'" class="cd">
@@ -113,8 +160,82 @@ const G = globalThis
 
 const props = defineProps({ initialTab: { type: String, default: 'gitcode' } })
 const repo = ref(null)
-// B4：子 Tab（gitcode 默认；#settings/llm 深链由 app.js renderSettings('llm') 注入）
-const curTab = ref(props.initialTab === 'llm' ? 'llm' : 'gitcode')
+// B4：子 Tab（gitcode 默认；#settings/llm、#settings/secrets 深链）
+const curTab = ref(props.initialTab === 'llm' ? 'llm' : props.initialTab === 'secrets' ? 'secrets' : 'gitcode')
+const secretsList = ref([])
+const secretsLoading = ref(false)
+const secretKey = ref('')
+const secretVal = ref('')
+const secretDesc = ref('')
+const secretSaving = ref(false)
+const secretOk = ref(true)
+const secretMsg = ref('')
+
+function loadSecrets() {
+  if (!repoKey.value) return
+  secretsLoading.value = true
+  G.API.get('/settings/secrets?repo_key=' + encodeURIComponent(repoKey.value))
+    .then((d) => {
+      secretsList.value = (d && d.secrets) || []
+    })
+    .catch(() => {
+      secretsList.value = []
+    })
+    .finally(() => {
+      secretsLoading.value = false
+    })
+}
+
+function openSecretsTab() {
+  curTab.value = 'secrets'
+  loadSecrets()
+}
+
+function saveSecret() {
+  secretMsg.value = ''
+  const k = (secretKey.value || '').trim().toUpperCase()
+  const v = (secretVal.value || '').trim()
+  if (!k || !v) {
+    secretOk.value = false
+    secretMsg.value = '请填写变量名和密钥值'
+    return
+  }
+  secretSaving.value = true
+  G.API.post('/settings/secrets', {
+    repo_key: repoKey.value,
+    key_name: k,
+    value: v,
+    description: (secretDesc.value || '').trim(),
+  })
+    .then(() => {
+      secretOk.value = true
+      secretMsg.value = `已保存 ${k}`
+      secretKey.value = ''
+      secretVal.value = ''
+      secretDesc.value = ''
+      loadSecrets()
+    })
+    .catch((e) => {
+      secretOk.value = false
+      secretMsg.value = e?.message || '保存失败'
+    })
+    .finally(() => {
+      secretSaving.value = false
+    })
+}
+
+function deleteSecret(keyName) {
+  G.API.del('/settings/secrets?repo_key=' + encodeURIComponent(repoKey.value) + '&key_name=' + encodeURIComponent(keyName))
+    .then(() => {
+      secretOk.value = true
+      secretMsg.value = `已删除 ${keyName}`
+      loadSecrets()
+    })
+    .catch((e) => {
+      secretOk.value = false
+      secretMsg.value = e?.message || '删除失败'
+    })
+}
 const repoKey = computed(() => {
   const r = repo.value
   if (!r) return ''
@@ -429,6 +550,7 @@ onMounted(() => {
   const r = repo.value
   if (!r) return // no current repo → select_repo_first hint (legacy behavior)
   loadMigrateOrgs() // Issue #543：目标组织下拉数据
+  if (curTab.value === 'secrets') loadSecrets()
   G.API.get('/settings/gitcode-repo/' + r.owner + '/' + r.name + _repoProviderQuery(r))
     .then((d) => {
       data.value = d
@@ -542,5 +664,44 @@ onMounted(() => {
 }
 .sv__subtabs {
   margin-bottom: 12px;
+}
+.sv__secret-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sv__secret-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--b);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.sv__secret-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+.sv__secret-key {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--t1);
+}
+.sv__secret-mask {
+  font-family: monospace;
+  font-size: 12px;
+  color: var(--t3);
+}
+.sv__secret-del {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--r);
+  border: 1px solid color-mix(in srgb, var(--r) 45%, transparent);
+  background: transparent;
 }
 </style>
