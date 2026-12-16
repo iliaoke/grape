@@ -53,20 +53,24 @@ def _backfill_window_titles(repo_key: str, repo_keys: list, title_map: dict,
     "/flow-metadata",
     operation_id="pipeline_flow_metadata",
     summary="Authoritative Flow canvas metadata (SSOT)",
-    description="Single source of truth for builtin capability skills, agent capabilities, trigger types, and builtin scene id.",
+    description="Single source of truth for builtin capability skills, agent capabilities, trigger types, context keys, and builtin scene id.",
 )
 def get_flow_metadata(user: dict = Depends(require_no_session_token)):
     from src.domains.runtime.pipeline.flow_modules import (
         list_agent_capabilities,
         list_builtin_capability_skills,
     )
-    from src.domains.runtime.pipeline.flow_orchestrator import (
+    from src.domains.runtime.pipeline.flow_graph import (
         BUILTIN_FLOW_SCENE_ID,
-        FLOW_TRIGGER_TYPES,
+        CONTEXT_KEY_METADATA,
+        TRIGGER_EVENT_METADATA,
     )
+    from src.domains.runtime.pipeline.flow_orchestrator import FLOW_TRIGGER_TYPES
     return {
         "builtin_scene_id": BUILTIN_FLOW_SCENE_ID,
         "trigger_types": sorted(FLOW_TRIGGER_TYPES),
+        "triggers": list(TRIGGER_EVENT_METADATA),
+        "context_keys": list(CONTEXT_KEY_METADATA),
         "builtin_skills": list_builtin_capability_skills(),
         "agent_capabilities": list_agent_capabilities(),
     }
