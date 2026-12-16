@@ -60,20 +60,36 @@ def classify_skill(skill: Any) -> Optional[tuple[str, str]]:
     return None
 
 
-def issue_node_skill(nodes: Iterable[Any]) -> str:
-    """从场景节点列表中取 ``tag|id == "issue"`` 节点所绑技能（id 优先）。
+def _node_skill(node: dict) -> str:
+    cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+    return str(node.get("skill") or cfg.get("skill") or "").strip()
 
-    id 节点存在但 skill 为空时，回退取 tag 节点的 skill（而非直接判空走兜底）。
-    """
-    _nodes = list(nodes or [])
+
+def issue_node_skill(nodes: Iterable[Any]) -> str:
+    """从场景节点列表或 flow_graph 中取 ``tag|id == \"issue\"`` 节点所绑技能（兼容 Flow 首个启用步骤）。"""
+    if isinstance(nodes, dict):
+        _nodes = [
+            n for n in (nodes.get("nodes") or [])
+            if isinstance(n, dict) and (n.get("kind") != "trigger") and n.get("enabled") is not False
+        ]
+    else:
+        _nodes = [
+            n for n in list(nodes or [])
+            if isinstance(n, dict) and (n.get("kind") != "trigger") and n.get("enabled") is not False
+        ]
     for node in _nodes:
-        if isinstance(node, dict) and str(node.get("id") or "").strip().lower() == "issue":
-            skill = str(node.get("skill") or "").strip()
+        if str(node.get("id") or "").strip().lower() == "issue":
+            skill = _node_skill(node)
             if skill:
                 return skill
     for node in _nodes:
-        if isinstance(node, dict) and str(node.get("tag") or "").strip().lower() == "issue":
-            skill = str(node.get("skill") or "").strip()
+        if str(node.get("tag") or "").strip().lower() == "issue":
+            skill = _node_skill(node)
+            if skill:
+                return skill
+    for node in _nodes:
+        if node.get("kind") == "agent_step":
+            skill = _node_skill(node)
             if skill:
                 return skill
     return ""

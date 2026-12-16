@@ -15,7 +15,7 @@ from src.domains.runtime.im.engine.replier import bind_failure_text, binding_hin
 
 from src.kernel.session_manager import get_or_create_session, update_session, update_conversation
 
-from src.kernel.prompt_builder import build_chat_prompt, resolve_task_server_env
+from src.kernel.prompt_builder import build_general_chat_prompt, resolve_task_server_env
 
 from src.domains.runtime.engine.executor import consume_stream_async
 
@@ -1047,7 +1047,7 @@ def _build_feishu_chat_prompt(text: str, repo_key: str, history, skills, exec_ac
                 conv_history = get_messages(conv_id, limit=20)
             except Exception:
                 pass
-        body = build_chat_prompt(text, repo_key, conv_history, skills=skills,
+        body = build_general_chat_prompt(text, repo_key, conv_history, skills=skills,
                                  runtime_id=chat_runtime_id, user_info=user_info,
                                  has_valid_session=has_valid_session,
                                  user_id=user_id)
