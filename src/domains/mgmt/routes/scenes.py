@@ -1,6 +1,6 @@
 """Scenes 路由：场景列表获取、CRUD、应用"""
 
-import json, os, re, threading, time
+import json, os, threading, time
 from typing import Optional
 
 from fastapi.responses import JSONResponse
@@ -1860,9 +1860,6 @@ def apply_market_scene(market_id: int, user: dict = Depends(require_no_session_t
     # Issue #1758：应用市场模板前复核技能 scope——repo 级场景按名引用 user
     # 技能一律拒绝（含创建者本人），显式有效 skill_id 已在上一步剥离。
     _validate_scene_skill_scope(nodes, repo_key)
-    # Issue #5461：应用前复核插件 scope——未安装/不在市场降级 plugin_pending，
-    # user 档已在剥离阶段移除，残留冲突仍按 400 阻断。
-    _validate_scene_plugin_scope(nodes, repo_key, user_id=user.get("id") or "")
 
     # 检查场景引用的 skill 是否都存在（基于 scene_skill_ref 的 skill_id 查 skill 表）
     from src.kernel.session_manager import db, db_lock
@@ -2225,9 +2222,6 @@ async def experience_market_scene(market_id: int, user: dict = Depends(require_n
     # Issue #4041：体验市场模板同样不携带他人个人技能，剥离回执随响应返回。
     _stripped_personal = _strip_personal_skills(
         nodes, experience_repo_key, f"market:{market_id}")
-    # Issue #5461：体验路径同样按单一判官复核插件 scope（未安装降级 plugin_pending）。
-    _validate_scene_plugin_scope(
-        nodes, experience_repo_key, user_id=user.get("id") or "")
     nodes_json_str = json.dumps(nodes, ensure_ascii=False)
 
     # display_name 查重：仓库内不能有同名场景（排除自己）
@@ -3886,8 +3880,6 @@ def create_scene(body: CreateSceneRequest, user: dict = Depends(require_org_memb
     # 400；与详情/派发同口径（传 scene_id + 当前操作者），owner 可用的显式绑定放行。
     _validate_scene_skill_scope(nodes_json, repo_key, scene_id=scene_id,
                                 operator_id=_operator_id)
-    # Issue #5461：插件 scope 判官（user 档需显式确认；未安装降级 plugin_pending）
-    _validate_scene_plugin_scope(nodes_json, repo_key, user_id=user.get("id") or "")
     # Issue #3789：解析并固化节点 skill_id（派发以 id 为权威，消除名字降级告警）
     _persist_scene_skill_ids(nodes_json, repo_key, scene_id,
                              operator_id=_operator_id)
@@ -4483,8 +4475,6 @@ def update_scene(scene_id: str, body: UpdateSceneRequest, user: dict = Depends(r
         _operator_id = user.get("id") or 0
         _validate_scene_skill_scope(_update_nodes, repo_key, scene_id=scene_id,
                                     operator_id=_operator_id)
-        # Issue #5461：插件 scope 判官（user 档需显式确认；未安装降级 plugin_pending）
-        _validate_scene_plugin_scope(_update_nodes, repo_key, user_id=user.get("id") or "")
         # Issue #3789：保存时解析并固化 skill_id（派发以 id 为权威）
         _persist_scene_skill_ids(_update_nodes, repo_key, scene_id,
                                  operator_id=_operator_id)
@@ -4613,25 +4603,6 @@ def _repair_scene_skill_scope_nodes(nodes: list, violations: list, mode: str,
         out.append(repaired)
         actions.append({"node": node_key, "skill": skill, "action": "unbound"})
     return out, actions
-
-def _project_scene_plugin_violation(v: dict) -> dict:
-    """Issue #5461：插件 scope violations[] 对外裁剪（字段与技能侧同构）。"""
-    fields = ("node_id", "node_tag", "plugin", "actual_scope", "expected_scope")
-    return {k: v[k] for k in fields}
-
-
-def _collect_scene_plugin_scope_violations(nodes: list, repo_key: str,
-                                           expected_scope: str = "repo",
-                                           user_id: str | int = "") -> list:
-    """Plugin subsystem retired (consolidated into Skills)."""
-    return []
-
-
-def _validate_scene_plugin_scope(nodes: list, repo_key: str,
-                                 expected_scope: str = "repo",
-                                 user_id: str | int = "") -> None:
-    """Plugin subsystem retired (consolidated into Skills)."""
-    return None
 
 def _strip_personal_skills(nodes: list, repo_key: str,
                            scene_id: str = "") -> list:
@@ -4924,8 +4895,6 @@ def apply_scene(owner: str, repo: str, body: ApplySceneRequest,
     # user 级技能；显式有效 skill_id 放行见 Issue #4041），Pass 1 只读阶段拦截
     _validate_scene_skill_scope(nodes, repo_key, scene_id=body.scene_id,
                                 operator_id=user.get("id") or 0)
-    # Issue #5461：应用前插件 scope 判官（未安装降级 plugin_pending，不阻塞应用）
-    _validate_scene_plugin_scope(nodes, repo_key, user_id=user.get("id") or "")
     # Issue #3789：应用时同样解析并固化 skill_id；有变更则回写场景配置
     if _persist_scene_skill_ids(nodes, repo_key, body.scene_id,
                                 operator_id=user.get("id") or 0):
@@ -5338,7 +5307,6 @@ def set_scene_node_plugins(scene_id: str, node_id: str, body: SceneNodePluginsBo
 
     from src.domains.mgmt.pipeline_config import _flow_step_nodes
     nodes = _flow_step_nodes({"flow_graph": fg})
-    _validate_scene_plugin_scope(nodes, repo_key, user_id=user.get("id") or "")
 
     update_custom_scene(scene_id=scene_id, repo_key=repo_key, nodes=[], flow_graph=fg)
     try:
