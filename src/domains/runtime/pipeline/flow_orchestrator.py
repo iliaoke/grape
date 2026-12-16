@@ -1189,32 +1189,6 @@ def build_direct_flow_context(repo_key: str, issue_number: int | str,
     }
 
 
-def _resolve_skill_description(skill_name: str) -> str:
-    """获取技能的一句话摘要：优先查内置目录，再回退读取 SKILL.md frontmatter description。"""
-    name = str(skill_name or "").strip()
-    if not name:
-        return ""
-    try:
-        from src.domains.runtime.pipeline.flow_modules import BUILTIN_CAPABILITY_SKILLS
-        for item in BUILTIN_CAPABILITY_SKILLS:
-            if item.get("id") == name and item.get("description"):
-                return str(item["description"]).strip()
-    except Exception:
-        pass
-    try:
-        from src.kernel.config import SKILLS_DIR
-        md_path = os.path.join(SKILLS_DIR, name, "SKILL.md")
-        if os.path.isfile(md_path):
-            with open(md_path, "r", encoding="utf-8") as f:
-                head = f.read(1024)
-            m = re.search(r"(?m)^description:\s*(.+)$", head)
-            if m:
-                return m.group(1).strip().strip("'\"")
-    except Exception:
-        pass
-    return ""
-
-
 def format_flow_context_prompt(flow_ctx: dict) -> str:
     """将结构化 Flow 上下文渲染为精简、分层的 XML Prompt 段落（指令 / 技能 / 数据隔离）。"""
     if not isinstance(flow_ctx, dict) or not flow_ctx:
