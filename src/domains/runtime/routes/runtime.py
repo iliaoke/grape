@@ -1563,25 +1563,6 @@ def runtime_register(body: RuntimeRegBody, request: Request, credential_id: int 
             except Exception as _at_e:
                 log.warning(f"runtime_register: agent_tags derive failed for {rid}: {_at_e}")
             _desired_plugins: list[str] = []
-            try:
-                from src.domains.mgmt.plugins.resolver import desired_plugins_for_tags as _dpft
-                _tags = []
-                if isinstance(rt.get("role_tags"), list):
-                    _tags = [str(t).strip().lower() for t in rt["role_tags"] if str(t).strip()]
-                if not _tags:
-                    _ec = c.execute(
-                        "SELECT tag FROM engine_capabilities WHERE runtime_id=? AND enabled=1", (rid,)).fetchall()
-                    _tags = [r[0] for r in _ec if r and r[0]]
-                _desired_plugins = _dpft(_tags)
-            except Exception as _dp_err:
-                log.warning(f"runtime_register: desired_plugins resolve failed: {_dp_err}")
-            try:
-                _console_desired = json.loads(_row_desired_json) if _row_desired_json else []
-                if isinstance(_console_desired, list):
-                    _desired_plugins = sorted(set(_desired_plugins) | {
-                        str(n).strip() for n in _console_desired if str(n).strip()})
-            except Exception:
-                pass
             registered.append({"id": rid, "name": name,
                                "desired_plugins": _desired_plugins, "engine_uid": _engine_uid})
         db.commit()
@@ -4825,83 +4806,6 @@ def get_runtime_tags(runtime_id: int, user: dict = Depends(require_no_session_to
     return {"tags": json.loads(row[0]) if row[0] else []}
 
 
-@router.put("/runtimes/{runtime_id}/tags", operation_id="runtime_tags_set", summary="Set role tags", description="Sets an engine's role tags (mutual-exclusion applied). engine_capabilities is the single source; agent_tags is the derived cache. Write permission is layered (Issue #3396, 2026-11-24): locally-attached engines (credential_id=0) accept any authenticated user; credential-backed engines accept only a platform admin, the credential owner, or an owner/admin of the credential's org; session_token is always 403. Tag values are domain-validated (400 INVALID_ROLE_TAGS) and empty tag sets are rejected (400 EMPTY_ROLE_TAGS, at least one role must remain).")
-def set_runtime_tags(runtime_id: int, body: dict, request: Request,
-                     user: dict = Depends(require_runtime_owner_or_admin)):
-    """设置 engine 的角色标签。应用互斥规则后写入。
-
-    以 engine_capabilities 为单一数据源，agent_tags 列为派生缓存。
-    写入顺序：先写 engine_capabilities，再 sync_agent_tags 回写 agent_tags。
-    写权限（Issue #3396 A5，2026-11-24 分层裁定）：
-    - 本机直连（credential_id=0，主控机资产、与个人凭据无归属关系）→ 任意登录用户可改；
-    - 凭据引擎（credential_id≠0）→ 仅平台管理员 / 凭据 owner 本人 /
-      凭据所属 org 的 owner+admin 可改，仓库管理员与其他登录用户 403；
-    - session_token（tk_）→ 403；目标 runtime 不存在 → 404。
-    值域校验：值域外标签一律 400 INVALID_ROLE_TAGS，不写行、不改 flags
-    （此前值域外标签会先删光真实角色行再插入 bogus，引擎从此不可调度）。
-    非空校验：空标签集合一律 400 EMPTY_ROLE_TAGS，至少保留一个角色（空集在 A7 下 fail-closed）。
-    """
-    from datetime import datetime, timezone
-    from src.domains.mgmt.public import sync_agent_tags
-    _raw_tags = [str(t).strip().lower() for t in (body.get("tags") or []) if str(t).strip()]
-    # QA 架构守护 A1（Critical）：开放接口必须校验角色值域。此前值域外标签会通过
-    # 「非空」守卫，先删光真实角色行、再插入 bogus 并置 tags_user_set=1 —— 引擎从此
-    # 对任何任务都不可选。值域外一律 400，且不写任何行、不改 flags。
-    _allowed = {"all"} | set(AGENT_TAGS)
-    _bad = sorted({t for t in _raw_tags if t not in _allowed})
-    if _bad:
-        raise HTTPException(status_code=400, detail={
-            "code": 400,
-            "error_code": "INVALID_ROLE_TAGS",
-            "message": f"无效的角色标签：{', '.join(_bad)}；允许的值为 all 或 {', '.join(sorted(AGENT_TAGS))}",
-        })
-    tags = _apply_tag_rules(_raw_tags)
-    if not tags:
-        raise HTTPException(status_code=400, detail={
-            "code": 400,
-            "error_code": "EMPTY_ROLE_TAGS",
-            "message": "至少要保留一个角色（勾选「全能」或任一角色），不能全部取消——空角色会让该引擎对任何任务都不再可选",
-        })
-    now = datetime.now(timezone.utc).isoformat()
-    with _runtime_cursor() as c:
-        c.execute("SELECT 1 FROM agent_runtimes WHERE id=?", (runtime_id,))
-        if not c.fetchone():
-            raise HTTPException(status_code=404, detail={"code": 404, "message": "runtime not found"})
-        # 先写 engine_capabilities：先删旧标签，再插新标签。
-        # Issue #3396 复审（2026-11-20）：只删「平铺角色行」，保留冒号派生行
-        # （engine:/scene:/scope: 由 sync_derived_agent_tags 维护）。此前无条件 DELETE
-        # 会把派生行一并清掉，需等下一次心跳重派生，窗口内按场景/作用域筛引擎会漏这台。
-        c.execute("DELETE FROM engine_capabilities WHERE runtime_id=? AND tag NOT LIKE '%:%'",
-                  (runtime_id,))
-        for tag in tags:
-            try:
-                c.execute(
-                    "INSERT INTO engine_capabilities (runtime_id, tag, max_concurrent, priority, enabled, created_at, updated_at) "
-                    "VALUES (?,?,1,50,1,?,?)",
-                    (runtime_id, tag, now, now)
-                )
-            except Exception:
-                pass
-        # 标记用户已手动设过标签，心跳注册不再自动补 'all'
-        c.execute("UPDATE agent_runtimes SET tags_user_set=1 WHERE id=?", (runtime_id,))
-        # 再回写 agent_tags（派生缓存，保持与 engine_capabilities 一致）
-        sync_agent_tags(runtime_id)
-        if not _dbreg.uses_own_dsn("runtime"):
-            db.commit()
-    log.info(f"Runtime tags set: rid={runtime_id} tags={tags} (engine_capabilities → agent_tags synced)")
-    # Issue #3396 F2（C3）：标签写入审计，经 mgmt public 写（runtime 域不直连 audit_logs）。
-    try:
-        from src.domains.mgmt.public import log_audit as _log_audit
-        _log_audit("engine_tag_change", operator_id=user.get("id") or 0,
-                   ip=_client_ip(request),
-                   detail={"runtime_id": runtime_id, "action": "set", "tags": list(tags),
-                           "operator": user.get("username") or "",
-                           "source": "runtime_tags_set"})
-    except Exception as _ae:
-        log.warning(f"Runtime tags audit failed: rid={runtime_id}: {_ae}")
-    return {"tags": tags}
-
-
 class BroadcastBody(BaseModel):
     enabled: bool = True
 
@@ -4986,91 +4890,6 @@ def set_runtime_max_concurrent(runtime_id: int, body: MaxConcurrentBody,
             db.commit()
     log.info(f"Runtime max_concurrent set: rid={runtime_id} max_concurrent={body.max_concurrent}")
     return {"max_concurrent": body.max_concurrent}
-
-
-
-@router.get("/scene-tags", operation_id="runtime_scene_tags_list", summary="List scene tags", description="All scenes and their available role tags for the scene picker: [{name, display_name, roles: [...]}].")
-def list_scene_tags(user: dict = Depends(require_no_session_token)):
-    """返回场景市场所有场景及其可用角色标签（供前端场景选择器使用）。
-
-    返回格式：[{name, display_name, roles: ["vod","issue","coding","qa","sre"]}, ...]
-    """
-    from src.domains.mgmt.public import list_scene_market
-    scenes, _ = list_scene_market(limit=0)
-    result = []
-    for s in scenes:
-        nodes = json.loads(s.get("nodes_json") or "[]") if isinstance(s.get("nodes_json"), str) else (s.get("nodes_json") or [])
-        roles = []
-        for n in nodes:
-            if isinstance(n, dict) and n.get("tag") and n["tag"] not in roles:
-                roles.append(n["tag"])
-        result.append({
-            "name": s["name"],
-            "display_name": s.get("display_name") or s["name"],
-            "roles": roles,
-        })
-    return {"scenes": result}
-
-
-@router.get("/runtimes/{runtime_id}/scene-tags", operation_id="runtime_scene_tags_get", summary="Runtime scene tags", description="Scene tags of an engine.")
-def get_runtime_scene_tags(runtime_id: int, user: dict = Depends(require_no_session_token)):
-    """返回引擎的场景标签列表。"""
-    with _domain_cursor("runtime") as c:
-        c.execute("SELECT scene_tags FROM agent_runtimes WHERE id=?", (runtime_id,))
-        row = c.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail={"code": 404, "message": "runtime not found"})
-    tags = json.loads(row[0]) if row[0] else ["default"]
-    return {"scene_tags": tags}
-
-
-class SceneTagsBody(BaseModel):
-    scene_tags: list[str] = ["default"]
-
-
-@router.put("/runtimes/{runtime_id}/scene-tags", operation_id="runtime_scene_tags_set", summary="Set runtime scene tags", description="Sets an engine's scene tags (metadata constraining selectable role tags).")
-def set_runtime_scene_tags(runtime_id: int, body: SceneTagsBody,
-                            user: dict = Depends(require_no_session_token)):
-    """设置引擎的场景标签。
-
-    场景标签是元数据，约束可选角色标签范围。
-    保存时不修改角色标签——前端根据场景的可用角色自动过滤角色标签 checkbox。
-    """
-    _require_runtime_admin(runtime_id, user)
-    tags = body.scene_tags or ["default"]
-    seen = set()
-    deduped = []
-    for t in tags:
-        if t not in seen:
-            seen.add(t)
-            deduped.append(t)
-    with db_lock:
-        c = db.cursor()
-        c.execute("SELECT 1 FROM agent_runtimes WHERE id=?", (runtime_id,))
-        if not c.fetchone():
-            raise HTTPException(status_code=404, detail={"code": 404, "message": "runtime not found"})
-        # Issue #1208：场景标签变更必须同步派生标签（scene: 冒号行 + agent_tags 快照），
-        # 否则 selector 的 scene: 维度仍读到旧的 engine_capabilities 行，出现「改了场景却 0 命中」。
-        row = c.execute("SELECT r.name, COALESCE(r.credential_id,0), COALESCE(r.scope,'global'), "
-                        "COALESCE(r.engine_uid,''), COALESCE(rc.scope,''), COALESCE(r.runtime_info,'') "
-                        "FROM agent_runtimes r LEFT JOIN runtime_credentials rc ON rc.id=r.credential_id "
-                        "WHERE r.id=?", (runtime_id,)).fetchone()
-        c.execute("UPDATE agent_runtimes SET scene_tags=? WHERE id=?", (json.dumps(deduped, ensure_ascii=False), runtime_id))
-        if row:
-            from src.domains.runtime.engine.agent_tags import sync_derived_agent_tags
-            _cid = row[1] or 0
-            _cred_scope = (row[4] or row[2] or "global") if _cid else (row[2] or "global")
-            _et_c = ""
-            try:
-                _et_c = (json.loads(row[5] or "{}").get("engine_type") or "")
-            except Exception:
-                _et_c = ""
-            # [云引擎标签修复] engine: 维度按 engine_type 派生（云四段名不入标签）
-            sync_derived_agent_tags(c, runtime_id, row[0], _cred_scope, deduped, row[3] or "",
-                                    engine_type=_et_c)
-        db.commit()
-    log.info(f"Runtime scene_tags set: rid={runtime_id} scene_tags={deduped} (derived tags synced)")
-    return {"scene_tags": deduped}
 
 
 

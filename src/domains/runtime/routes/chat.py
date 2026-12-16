@@ -147,19 +147,8 @@ def _resolve_effective_plugins(body_plugins, cfg: dict) -> list[str]:
 
 
 def _validate_plugins(plugins, repo_key: str = "") -> list[str]:
-    """逐项存在性校验，返回缺失插件名（只告警不阻塞，Issue #5462）。"""
-    if not plugins:
-        return []
-    try:
-        from src.domains.runtime.engine.plugin_state import missing_plugin_names
-        missing = missing_plugin_names(plugins)
-    except Exception as _e:  # noqa: BLE001 - 校验自身异常按存在处理
-        log.warning(f"Chat plugins validation unavailable: {_e}")
-        return []
-    if missing:
-        log.warning(f"Chat submit: plugins not found (soft ref, not blocking): {missing} "
-                    f"repo={repo_key}")
-    return missing
+    """全 Skill 架构已下线旧版插件体系，不再校验插件清单。"""
+    return []
 
 @router.get("/analyze-image")
 async def analyze_image(request: Request):
