@@ -1883,7 +1883,7 @@ def sync_user_mapping(gitcode_user: str, open_id: str = "", feishu_name: str = "
 # 保证本库有该表，故按「传入调用方连接」的方式复用同一份 DDL（不接受拼接 SQL）。
 UNIFIED_USER_MAPPING_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS unified_user_mapping (
-    user_id INTEGER PRIMARY KEY,
+    user_id TEXT PRIMARY KEY,
     gitcode_user TEXT DEFAULT '',
     gitcode_nickname TEXT DEFAULT '',
     feishu_open_id TEXT DEFAULT '',
@@ -1914,13 +1914,37 @@ def ensure_user_mapping_schema(conn: Any) -> None:
     """
     if conn is None:
         raise ValueError("ensure_user_mapping_schema 需要调用方连接（本地库引导）")
-    # 1) 彻底重建：结构不匹配新 DDL 则 DROP 后重建（历史遗留表为空，直接 DROP 无数据丢失）
+    # 1) 彻底重建：结构不匹配新 DDL 或旧版 INTEGER PRIMARY KEY（SQLite 拒收 UUIDv7 文本 ID）
     try:
-        _um_cols = [r[1] for r in conn.execute("PRAGMA table_info(unified_user_mapping)").fetchall()]
+        _um_info = conn.execute("PRAGMA table_info(unified_user_mapping)").fetchall()
+        _um_cols = [r[1] for r in _um_info]
+        _uid_type = next((str(r[2] or "").upper() for r in _um_info if r[1] == "user_id"), "")
         if _um_cols and not {"gitcode_nickname", "github_login", "dingtalk_user_id"}.issubset(set(_um_cols)):
             conn.execute("DROP TABLE unified_user_mapping")
             conn.commit()
             log.info("Rebuilt unified_user_mapping (structure mismatch -> dropped & recreated)")
+        elif _um_cols and _uid_type == "INTEGER":
+            _existing = conn.execute("SELECT COUNT(*) FROM unified_user_mapping").fetchone()
+            if not _existing or int(_existing[0] or 0) == 0:
+                conn.execute("DROP TABLE unified_user_mapping")
+                conn.commit()
+                log.info("Rebuilt unified_user_mapping (user_id INTEGER -> TEXT for UUIDv7)")
+            else:
+                conn.execute("ALTER TABLE unified_user_mapping RENAME TO _unified_user_mapping_legacy_int")
+                conn.execute(UNIFIED_USER_MAPPING_TABLE_SQL)
+                _shared = [c for c in _um_cols if c in {
+                    "user_id", "gitcode_user", "gitcode_nickname", "feishu_open_id",
+                    "feishu_name", "app_id", "github_login", "dingtalk_user_id", "updated_at",
+                }]
+                _cols_sql = ", ".join(_shared)
+                _sel_sql = ", ".join("CAST(user_id AS TEXT)" if c == "user_id" else c for c in _shared)
+                conn.execute(
+                    f"INSERT OR IGNORE INTO unified_user_mapping ({_cols_sql}) "
+                    f"SELECT {_sel_sql} FROM _unified_user_mapping_legacy_int"
+                )
+                conn.execute("DROP TABLE _unified_user_mapping_legacy_int")
+                conn.commit()
+                log.info("Migrated unified_user_mapping.user_id INTEGER -> TEXT (preserved existing rows)")
     except Exception as e:  # noqa: BLE001
         log.warning(f"Rebuild unified_user_mapping check failed: {e}")
     # 2) 建表（失败必须抛出：原实现在启动时同样直接抛）

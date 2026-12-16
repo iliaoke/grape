@@ -970,6 +970,16 @@ def run_migration(dry_run: bool = False, force: bool = False,
     """
     log.info(f"D32 migration: user_accounts → grape_accounts (dry_run={dry_run}, force={force})")
 
+    # 新架构/全新库已移除旧版 user_accounts 表（grape_accounts 为唯一账号真值），直接幂等跳过
+    with db_lock:
+        try:
+            db.execute("SELECT 1 FROM user_accounts LIMIT 1").fetchone()
+        except Exception as _chk_err:
+            if "no such table" in str(_chk_err).lower() or "doesn't exist" in str(_chk_err).lower():
+                log.info("D32 migration: legacy user_accounts table absent, skipping cleanly")
+                return {}
+            raise
+
     _ensure_migrated_column()
 
     if force and not dry_run:

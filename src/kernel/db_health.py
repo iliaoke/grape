@@ -73,13 +73,18 @@ def is_stale_error(exc: BaseException) -> bool:
 
 
 def is_sqlite_conn(conn: Any) -> bool:
-    """SQLite 连接判别（含 SelfHealingSQLiteDB 代理）。
+    """SQLite 连接判别（含 SelfHealingSQLiteDB / _LazyDB 代理）。
 
     迁移脚本等按 ``isinstance(conn, sqlite3.Connection)`` 分叉双方言；自愈代理
-    接入后 engine_wiring._connect 对 SQLite 返回代理对象，老判据会把 SQLite
-    误判成 MySQL 走 information_schema → no such table。统一经此判别。
+    与 _LazyDB 接入后需要解包底层连接，否则会把 SQLite 误判成 MySQL 走
+    information_schema → no such table。统一经此判别。
     """
-    return isinstance(conn, (sqlite3.Connection, SelfHealingSQLiteDB))
+    if isinstance(conn, (sqlite3.Connection, SelfHealingSQLiteDB)):
+        return True
+    raw = getattr(conn, "raw", None)
+    if raw is not None and raw is not conn:
+        return isinstance(raw, (sqlite3.Connection, SelfHealingSQLiteDB))
+    return False
 
 
 # 可安全重放的读语句前缀：SELECT / PRAGMA / EXPLAIN。WITH 可能导出写
