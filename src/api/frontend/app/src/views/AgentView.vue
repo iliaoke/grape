@@ -141,8 +141,6 @@ import { ref, computed } from 'vue'
 import AGCard from '@/components/ui/AGCard.vue'
 import AGButton from '@/components/ui/AGButton.vue'
 import { loadEngineMeta } from '@/lib/engineMeta.js'
-// Issue #5415：阶段顺序与流水线/事件页共用同一常量（仅引用，不改既有高亮逻辑）
-import { STAGE_ORDER } from '@/lib/stage-meta.js'
 
 const G = globalThis
 
@@ -217,12 +215,8 @@ const HUE_VARS = {
   qa: 'var(--pu)',
   sre: 'var(--or)',
 }
-const HUES = {}
-STAGE_ORDER.forEach(function (id) {
-  if (HUE_VARS[id]) HUES[id] = HUE_VARS[id]
-})
 function hueOf(n) {
-  return HUES[n] || 'var(--a)'
+  return HUE_VARS[n] || 'var(--a)'
 }
 
 const meta = computed(function () {

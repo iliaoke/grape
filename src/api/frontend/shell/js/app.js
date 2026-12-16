@@ -166,13 +166,7 @@ window._cfRevealSecretField = function(input, btn) {
 
 const app = (() => {
   const $ = id => document.getElementById(id);
-  // Issue #3395：插件市场前端入口开关——唯一数据源 = 服务端 shell 注入的
-  // window.__FEATURES__（默认开；见 src/api/frontend_flags.py）。
-  const PLUGINS_ENABLED = !(window.__FEATURES__ && window.__FEATURES__.plugins === false);
-  // flag=0：从路由表过滤 'plugins'，刷新/hash 恢复不再进入插件市场。
-  const VIEWS = ['dash','pipe','vod','issue','coding','qa','sre','chat','im-channel','settings','skills','knowledge','runtimes','event','repos','skill','tasks','observability','scene-market','scene-detail','my-feedback','my-feedback-detail','account','plugins','sandbox'].filter(function (view) {
-    return view !== 'plugins' || PLUGINS_ENABLED;
-  });
+  const VIEWS = ['dash','pipe','vod','issue','coding','qa','sre','chat','im-channel','settings','skills','knowledge','runtimes','event','repos','skill','tasks','observability','scene-market','scene-detail','my-feedback','my-feedback-detail','account','sandbox'];
 
   // ── 非仓库视图清单（单一事实源）──
   // 历史上 app.js 内有 4 份内容不一致的拷贝（restore 198 / check 1125 / nav 1458 /
@@ -180,7 +174,7 @@ const app = (() => {
   // 收敛为一份并集常量：合法 VIEWS 之外的历史遗留视图（scene-detail-local /
   // autopilot / autopilot-detail / organizations）一并纳入，多排无害（它们都不
   // 依赖仓库上下文，横幅/守卫跳过它们语义正确）。
-const NO_REPO_VIEWS = ['repos', 'settings', 'tasks', 'runtimes', 'event', 'scene-market', 'scene-detail', 'scene-detail-local', 'my-feedback', 'my-feedback-detail', 'autopilot', 'autopilot-detail', 'observability', 'organizations', 'org-pipeline', 'account', 'plugins', 'sandbox'];
+const NO_REPO_VIEWS = ['repos', 'settings', 'tasks', 'runtimes', 'event', 'scene-market', 'scene-detail', 'scene-detail-local', 'my-feedback', 'my-feedback-detail', 'autopilot', 'autopilot-detail', 'observability', 'organizations', 'org-pipeline', 'account', 'sandbox'];
 
 // Issue #4931：仅这些入口需要「无 currentRepo 时补一个默认仓库」。
 // NO_REPO_VIEWS 是「不依赖仓库即可渲染」的全集（含 #repos 大厅、settings/tasks 等），
@@ -3509,8 +3503,8 @@ function loadEngineMeta() {
   }
 
   function nav(view, param, opts) {
-    // Issue #3395：#plugins 深链（含 popstate 回放）在开关关闭时回退默认视图。
-    if (view === 'plugins' && !PLUGINS_ENABLED) view = 'dash';
+    // 旧版插件市场已下线，#plugins 深链自动收口到技能市场。
+    if (view === 'plugins') view = 'skills';
     // 组织流水线独立页面已下线：旧深链（#org-pipeline/<id>）回落到组织工作台详情。
     if (view === 'org-pipeline') view = 'organizations';
     // Issue #5415: pipeline entry from event detail carries the event's repo/stage.
@@ -3648,7 +3642,7 @@ function loadEngineMeta() {
     if (navEl) navEl.classList.add('act');
     // 场景·技能·插件视图是市场中心的页内页签，自身无侧栏锚点，统一回指高亮市场入口（Issue #6378）
     let marketTab = false;
-    if (!navEl && (view === 'skills' || view === 'skill' || view === 'scene-detail' || view === 'plugins')) {
+    if (!navEl && (view === 'skills' || view === 'skill' || view === 'scene-detail')) {
       const marketNav = $('nav-scene-market');
       if (marketNav) {
         marketNav.classList.add('act');
@@ -3870,10 +3864,10 @@ function loadEngineMeta() {
       if (!repo) { pc.innerHTML = _noRepoPlaceholder(); return; }
       // 同名仓跨平台隔离：带上当前仓库的平台前缀（github:/gitcode:），
       // 否则后端按 repo_key_candidates 合并各平台事件，GitHub 仓会看到 GitCode 的流水线。
-      var _rkQs = (repo.repoKey && String(repo.repoKey).indexOf(':') > 0)
-        ? ('?repo_key=' + encodeURIComponent(repo.repoKey)) : '';
+      var _pipeRk = (repo.repoKey && String(repo.repoKey).indexOf(':') > 0)
+        ? repo.repoKey : (repo.owner + '/' + repo.name);
       var _focusStage = window._pipeFocusStage;
-      API.get('/pipeline/' + repo.owner + '/' + repo.name + _rkQs).then(d => { if (window._currentView !== 'pipe') return; renderPipeline(d, param, _focusStage); }).catch(e => {
+      API.get('/pipeline/flow-runs?repo_key=' + encodeURIComponent(_pipeRk)).then(d => { if (window._currentView !== 'pipe') return; renderPipeline(d, param, _focusStage); }).catch(e => {
         if (e.name === 'AbortError' && e.silent) return;
         if (window._currentView !== 'pipe') return;
         // 403/404 = 仓库不属于当前用户 / 已解绑 / 已改名：清上下文回大厅，
@@ -3956,14 +3950,6 @@ function loadEngineMeta() {
     } else if (view === 'skills') {
       title.textContent = I18N.t('app.current_project');
       renderSkills();
-    } else if (view === 'plugins') {
-      // Issue #3169：插件市场（Vue chunk 自管加载；无仓库上下文可浏览，repo scope 由视图内降级提示）
-      // Issue #5515：plugins 视图透传 param，供「按插件名深链打开详情抽屉」消费。
-      title.textContent = I18N.t('app.current_project');
-      _ensureViewFn('renderPlugins', function () {
-        if (window._currentView !== 'plugins') return;
-        renderPlugins(param);
-      });
     } else if (view === 'knowledge') {
       title.textContent = I18N.t('app.current_project');
       if (typeof _knowledgeVueApp === 'undefined' || !_knowledgeVueApp) {

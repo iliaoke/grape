@@ -23,99 +23,138 @@ export default defineConfig({
     vue(),
     {
       name: 'copy-view-chunks',
-      closeBundle() {
+      writeBundle(_options, bundle) {
         const fs = require('node:fs')
         const path = require('node:path')
-        // 2026-11-12 单一产物：不再把 chunk 拷到 legacy/js/{vue,assets}（那是同一份构建的副本）。
-        // 旧壳 index.html 直接吃 /static-vue/viewjs/*.js，entry 注入 /static-vue/assets/*.css。
         const assetsDir = path.resolve(__dirname, '../static-dist/assets')
-        const dstAssets = assetsDir
-        fs.mkdirSync(path.join(dstAssets, 'viewcss'), { recursive: true })
-        const viewCssMap = {
-          'login-view': /^[lL]ogin-[vV]iew-.*\.css$/,
-          'register-view': /^[rR]egister-[vV]iew-.*\.css$/,
-          'forgot-view': /^[fF]orgot-[vV]iew-.*\.css$/,
-          'my-feedback': /^my-feedback-.*\.css$/,
-          'my-feedback-detail': /^my-feedback-detail-.*\.css$/,
-          'im-channel': /^im-channel-.*\.css$/,
-          organizations: /^organizations-.*\.css$/,
-          pipeline: /^[pP]ipeline-.*\.css$/,
-          'agent-view': /^[aA]gent-[vV]iew-.*\.css$/,
-          'scene-market': /^scene-market-.*\.css$/,
-          'skills-view': /^skills-[vV]iew-.*\.css$/,
-          'chat-view': /^chat-[vV]iew-.*\.css$/,
-          'account-view': /^account-[vV]iew-.*\.css$/,
-          'onboarding-view': /^[oO]nboarding-[vV]iew-.*\.css$/,
-          // 共享组件（跨两个 entry 使用 → Vite 拆成独立 CSS chunk，必须给稳定名让 entry 引）
-          'bind-dialog': /^BindDialog-.*\.css$/,
-          'pat-dialog': /^PatDialog-.*\.css$/,
-          'cred-repo-row': /^CredRepoRow-.*\.css$/,
-          // LLM 凭据弹窗：AccountView(user) 与 SettingsView(repo) 两个 entry 共用 →
-          // Vite 拆成独立 CSS chunk；不进这张表就没有任何 <link> 加载它（entry 自注入已废弃），
-          // 组件样式会整段失效（表单控件落回 UA 默认灰底黑边）。
-          'llm-cred-manager': /^LlmCredManager-.*\.css$/,
-          'event-view': /^event-[vV]iew-.*\.css$/,
-          'issues-view': /^issues-[vV]iew-.*\.css$/,
-          'autopilot-view': /^autopilot-[vV]iew-.*\.css$/,
-          'runtimes-view': /^runtimes-[vV]iew-.*\.css$/,
-          'dashboard-view': /^dashboard-[vV]iew-.*\.css$/,
-          'observability-view': /^observability-[vV]iew-.*\.css$/,
-          'repos-view': /^repos-[vV]iew-.*\.css$/,
-          'knowledge-view': /^knowledge-[vV]iew-.*\.css$/,
-          'feedback-dialog': /^feedback-[dD]ialog-.*\.css$/,
-          'admin-view': /^admin-[vV]iew-.*\.css$/,
-          // Issue #3169：插件市场视图（entry 名 plugins；兼容组件名 PluginMarketView 拆出的独立 CSS chunk）
-          plugins: /^([pP]lugins?|[pP]lugin-[mM]arket-[vV]iew)-.*\.css$/,
-          'sandbox-view': /^sandbox-[vV]iew-.*\.css$/,
+        const viewCssDir = path.join(assetsDir, 'viewcss')
+
+        // 仅保留架构级隔离策略，零组件名/视图名白名单
+        const ISOLATED_ENTRIES = new Set(['index', 'admin-view'])
+        const SKIP_VIEWCSS_ENTRIES = new Set(['index'])
+        const AG_CSS_RE = /^AG[A-Z][A-Za-z0-9]*\.css$/
+        const toKebab = (file) =>
+          path
+            .basename(file, '.css')
+            .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+            .replace(/[_\s]+/g, '-')
+            .toLowerCase()
+
+        // 清空历史 viewcss，杜绝已删/改名产物残留
+        fs.rmSync(viewCssDir, { recursive: true, force: true })
+        fs.mkdirSync(viewCssDir, { recursive: true })
+
+        // BFS 构建 cssFile -> Set<entryName> 归属图（覆盖同步与动态共享 chunk）
+        const cssOwners = new Map()
+        for (const chunk of Object.values(bundle)) {
+          if (chunk.type !== 'chunk' || !chunk.isEntry) continue
+          const entryName = chunk.name
+          const visited = new Set()
+          const queue = [chunk.fileName]
+          while (queue.length) {
+            const curName = queue.shift()
+            if (visited.has(curName)) continue
+            visited.add(curName)
+            const cur = bundle[curName]
+            if (!cur || cur.type !== 'chunk') continue
+            for (const cssFile of cur.viteMetadata?.importedCss || []) {
+              if (!cssOwners.has(cssFile)) cssOwners.set(cssFile, new Set())
+              cssOwners.get(cssFile).add(entryName)
+            }
+            for (const dep of [...(cur.imports || []), ...(cur.dynamicImports || [])]) {
+              if (!visited.has(dep)) queue.push(dep)
+            }
           }
-        for (const [name, re] of Object.entries(viewCssMap)) {
-          const hit = fs.readdirSync(assetsDir).find((f) => re.test(f))
-          if (hit) fs.copyFileSync(path.join(assetsDir, hit), path.join(dstAssets, 'viewcss', name + '.css'))
         }
-        // ag-ui.css = concat of all AG* component css (stable aggregate for shell views)
-        const agCss = fs
-          .readdirSync(assetsDir)
-          .filter((f) => /^AG[A-Za-z]+-.*\.css$/.test(f))
-          .sort()
-          .map((f) => fs.readFileSync(path.join(assetsDir, f), 'utf8'))
+
+        const readBundleCss = (fileName) => {
+          const item = bundle[fileName]
+          if (item && item.type === 'asset' && typeof item.source === 'string') return item.source
+          return fs.readFileSync(path.resolve(__dirname, '../static-dist', fileName), 'utf8')
+        }
+
+        const agChunks = []
+        const sharedByName = new Map()
+        const entryByName = new Map()
+        const bundleSharedNames = new Set()
+        const bundleEntryNames = new Set()
+
+        for (const [fileName, item] of Object.entries(bundle)) {
+          if (item.type !== 'asset' || !fileName.endsWith('.css')) continue
+          const origName = path.basename((item.names && item.names[0]) || item.name || fileName)
+          const cssText = readBundleCss(fileName)
+          if (AG_CSS_RE.test(origName)) {
+            agChunks.push([origName, cssText])
+            continue
+          }
+          const owners = cssOwners.get(fileName) || new Set()
+          if (owners.size === 1) {
+            const [entryName] = owners
+            if (SKIP_VIEWCSS_ENTRIES.has(entryName)) continue
+            if (!entryByName.has(entryName)) entryByName.set(entryName, [])
+            entryByName.get(entryName).push(cssText)
+            if (!ISOLATED_ENTRIES.has(entryName)) bundleEntryNames.add(entryName)
+          } else {
+            const stableName = toKebab(origName)
+            if (!sharedByName.has(stableName)) sharedByName.set(stableName, [])
+            sharedByName.get(stableName).push(cssText)
+            const allIsolated =
+              owners.size > 0
+                ? [...owners].every((e) => ISOLATED_ENTRIES.has(e))
+                : ISOLATED_ENTRIES.has(stableName)
+            if (!allIsolated) bundleSharedNames.add(stableName)
+          }
+        }
+
+        for (const [name, parts] of sharedByName.entries()) {
+          fs.writeFileSync(path.join(viewCssDir, name + '.css'), parts.join('\n'))
+        }
+        for (const [name, parts] of entryByName.entries()) {
+          fs.writeFileSync(path.join(viewCssDir, name + '.css'), parts.join('\n'))
+        }
+
+        const agCss = agChunks
+          .sort((a, b) => a[0].localeCompare(b[0]))
+          .map((x) => x[1])
           .join('\n')
-        fs.writeFileSync(path.join(dstAssets, 'ag-ui.css'), agCss)
-        // bridge tokens (hand-maintained, stable name)
+        fs.writeFileSync(path.join(assetsDir, 'ag-ui.css'), agCss)
+
         fs.copyFileSync(
           path.resolve(__dirname, './src/styles/bridge.css'),
-          path.join(dstAssets, 'bridge.css')
+          path.join(assetsDir, 'bridge.css')
         )
-        // 全站基础样式（原 legacy/css）：单一来源 = app/src/styles/global，产物固定名进 assets/css/
+
+        // 全站基础样式动态扫描 src/styles/global/*.css
         const globalCss = path.resolve(__dirname, './src/styles/global')
-        const dstGlobal = path.join(dstAssets, 'css')
+        const dstGlobal = path.join(assetsDir, 'css')
+        fs.rmSync(dstGlobal, { recursive: true, force: true })
         fs.mkdirSync(dstGlobal, { recursive: true })
-        for (const f of ['tokens.css', 'app.css', 'auth.css']) {
+        for (const f of fs
+          .readdirSync(globalCss)
+          .filter((n) => n.endsWith('.css'))
+          .sort()) {
           fs.copyFileSync(path.join(globalCss, f), path.join(dstGlobal, f))
         }
 
-        // 2026-11-16：view 级 CSS 合并成一份「阻塞式」产物，由 shell 的 <head> 直接引入。
-        // 背景：原来每个 entry 在模块求值时 createElement('link') 注入自己的 css，
-        // 而老壳是同步 mount 的 → 首帧渲染出无样式界面（第二次刷新因缓存命中才正常）。
-        // 现在 CSS 在 <head> 里随 HTML 阻塞加载，首帧就有样式；各 entry 不再各自注入。
-        // view 的 scoped 样式都带 data-v-* 前缀，合并成一份不会互相污染。
-        const viewCssDir = path.join(dstAssets, 'viewcss')
-        // admin-view.css 必须排除：AdminView.vue 的 <style> 是**非 scoped** 的（.ct/.tb/.card 等
-        // 都是全局选择器，最大宽度 980px 就是壳内容区的），只该在 admin.html 里加载。
-        // 一旦并进全站 bundle 会把主壳内容压到 980px（表现为“只显示半屏”）。
-        const viewFiles = fs
-          .readdirSync(viewCssDir)
-          .filter((f) => f.endsWith('.css') && f !== 'admin-view.css' && f !== 'all-views.css')
+        // 确定性层叠顺序：bridge → ag-ui → 共享组件层 → 非隔离视图独占层
+        const sharedBundleParts = [...bundleSharedNames]
           .sort()
-        const bundle = [
-          fs.readFileSync(path.join(dstAssets, 'bridge.css'), 'utf8'),
-          fs.readFileSync(path.join(dstAssets, 'ag-ui.css'), 'utf8'),
-          ...viewFiles.map((f) => fs.readFileSync(path.join(viewCssDir, f), 'utf8')),
+          .map((n) => fs.readFileSync(path.join(viewCssDir, n + '.css'), 'utf8'))
+        const entryBundleParts = [...bundleEntryNames]
+          .sort()
+          .map((n) => fs.readFileSync(path.join(viewCssDir, n + '.css'), 'utf8'))
+        const allViewsCss = [
+          fs.readFileSync(path.join(assetsDir, 'bridge.css'), 'utf8'),
+          agCss,
+          ...sharedBundleParts,
+          ...entryBundleParts,
         ].join('\n')
-        fs.writeFileSync(path.join(viewCssDir, 'all-views.css'), bundle)
-        console.log(`wrote view css bundle -> ${path.join(viewCssDir, 'all-views.css')} (${viewFiles.length} views)`)
-
+        fs.writeFileSync(path.join(viewCssDir, 'all-views.css'), allViewsCss)
+        console.log(
+          `wrote view css bundle -> ${path.join(viewCssDir, 'all-views.css')} (${bundleSharedNames.size} shared + ${bundleEntryNames.size} views)`
+        )
         console.log('wrote global css -> ' + dstGlobal)
-        console.log(`wrote stable view css/assets -> ${dstAssets}`)
+        console.log(`wrote stable view css/assets -> ${assetsDir}`)
       },
     },
   ],
@@ -161,7 +200,6 @@ export default defineConfig({
         'knowledge-view': fileURLToPath(new URL('./src/views/entries/knowledge-view.js', import.meta.url)),
         'feedback-dialog': fileURLToPath(new URL('./src/views/entries/feedback-dialog.js', import.meta.url)),
         'admin-view': fileURLToPath(new URL('./src/views/entries/admin-view.js', import.meta.url)),
-        plugins: fileURLToPath(new URL('./src/views/entries/plugins.js', import.meta.url)),
         'sandbox-view': fileURLToPath(new URL('./src/views/entries/sandbox-view.js', import.meta.url)),
       },
       output: {

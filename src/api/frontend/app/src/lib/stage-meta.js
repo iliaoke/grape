@@ -3,8 +3,6 @@
 // semantics so EventView / Pipeline / AgentView do not drift apart (and stays
 // aligned with #5394 / PR #2877 which previously kept a private copy).
 
-export const STAGE_ORDER = ['vod', 'issue', 'coding', 'qa', 'sre']
-
 export const TAG_COLORS = {
   vod: '#e86aa8',
   issue: '#ff7a70',
@@ -56,7 +54,7 @@ export function normalizeStage(value) {
   const id = String(value == null ? '' : value)
     .toLowerCase()
     .trim()
-  return STAGE_ORDER.indexOf(id) >= 0 ? id : ''
+  return id && id !== 'chat' ? id : ''
 }
 
 export function isPipelineStage(value) {
