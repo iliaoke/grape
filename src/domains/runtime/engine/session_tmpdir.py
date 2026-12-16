@@ -245,7 +245,10 @@ def ensure_session_tmpdir(env: dict, task_id: str, *, root: str | None = None,
     fallback_reason = ""
 
     if declared and not prior_nonpersist:
-        if _sandbox_tmpfs_nonpersistent(declared):
+        if os.name == "nt" and declared.startswith("/") and not declared.startswith("//"):
+            # Server-injected POSIX /tmp path would otherwise create C:\tmp on Windows.
+            fallback_reason = "posix-path-on-windows"
+        elif _sandbox_tmpfs_nonpersistent(declared):
             fallback_reason = "sandbox-tmpfs"
         elif _try_prepare(declared):
             # Issue #6285：写入可写探针后再做「执行前校验」——比对工作区持久化的期望

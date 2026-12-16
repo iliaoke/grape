@@ -110,6 +110,18 @@ def validate_skill_dir(skill_dir: str, expected_files=None, baseline_dir=None,
         version_drift = drift
     return (not missing), missing, extra, version_drift
 
+def _rename_with_retry(src: str, dst: str) -> None:
+    attempts = 5 if os.name == "nt" else 1
+    for i in range(attempts):
+        try:
+            os.rename(src, dst)
+            return
+        except PermissionError:
+            if i + 1 >= attempts:
+                raise
+            time.sleep(0.05 * (i + 1))
+
+
 def _atomic_install(tmp_dir: str, dst_dir: str) -> None:
     parent = os.path.dirname(dst_dir)
     os.makedirs(parent, exist_ok=True)
@@ -117,16 +129,21 @@ def _atomic_install(tmp_dir: str, dst_dir: str) -> None:
     if os.path.isdir(dst_dir):
         backup_dir = f"{dst_dir}.old-{uuid.uuid4().hex[:6]}"
         try:
-            os.rename(dst_dir, backup_dir)
+            _rename_with_retry(dst_dir, backup_dir)
         except OSError:
             _rmtree_safe(dst_dir)
             backup_dir = ""
     try:
-        os.rename(tmp_dir, dst_dir)
+        if os.name == "nt" and os.path.exists(dst_dir):
+            # When a Windows handle keeps dst_dir undeletable, overlay files in place.
+            shutil.copytree(tmp_dir, dst_dir, dirs_exist_ok=True)
+            _rmtree_safe(tmp_dir)
+        else:
+            _rename_with_retry(tmp_dir, dst_dir)
     except Exception:
         if backup_dir and os.path.isdir(backup_dir) and not os.path.exists(dst_dir):
             try:
-                os.rename(backup_dir, dst_dir)
+                _rename_with_retry(backup_dir, dst_dir)
             except OSError:
                 pass
         raise
@@ -946,19 +963,23 @@ def _ensure_skill_md_frontmatter(skill_md_path: str, skill_name: str) -> None:
 
 
 def _rewrite_external_skill_md_paths(skill_md_path: str, skill_name: str, resolved_skill_dir: str) -> None:
-    """当技能物化在工作区外部目录（如 .grape-opencode/<ws>/skills）时，
-    把 SKILL.md 副本里的相对占位 `.skills/<skill_name>/` 替换为实际可执行路径，
-    确保模型直接照抄命令在 Windows PowerShell 与 bash 下都能找到 scripts/run.py。"""
+    """Rewrite relative `.skills/<name>/` references inside an external skill copy
+    to absolute POSIX-slash paths so commands work in both PowerShell and bash."""
     if not skill_md_path or not os.path.isfile(skill_md_path) or not resolved_skill_dir:
         return
-    needle = f".skills/{skill_name}/"
     try:
         with open(skill_md_path, "r", encoding="utf-8", errors="ignore") as f:
             content = f.read()
-        if needle not in content:
+        if ".skills/" not in content and ".skills\\" not in content:
             return
-        resolved_posix = os.path.abspath(resolved_skill_dir).replace("\\", "/").rstrip("/") + "/"
-        _atomic_write_text(skill_md_path, content.replace(needle, resolved_posix))
+        skills_root = os.path.dirname(os.path.abspath(resolved_skill_dir)).replace("\\", "/").rstrip("/")
+        rewritten = re.sub(
+            r"\.skills[/\\]([A-Za-z0-9._-]+)[/\\]",
+            lambda m: f"{skills_root}/{m.group(1)}/",
+            content,
+        )
+        if rewritten != content:
+            _atomic_write_text(skill_md_path, rewritten)
     except Exception as exc:
         _log.debug(f"[skill] rewrite external skill paths skipped ({skill_md_path}): {exc}")
 

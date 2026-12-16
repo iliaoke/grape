@@ -76,11 +76,26 @@ class SkillMaterializer:
                 await self._progress(MaterializeStage.SKILL_UPLOAD_FAIL, f"err={e}")
 
         # ② 始终物化非 __obs_key__ 的内联 skill_files（既作为 OBS 失败降级，也确保多选 Flow 能力技能随主技能一并落盘）
+        _engine_name = str(
+            task.get("engine") or task.get("backend") or self._env.get("GRAPE_ENGINE") or ""
+        ).strip().lower()
+        _repo_dir = str(getattr(self._sink, "repo_dir", "") or "").rstrip("/")
+        _native_dirs: list[str] = []
+        if _engine_name == "opencode":
+            _oc_cfg = "/tmp/.grape-opencode"
+            _native_dirs.append(f"{_oc_cfg}/skills")
+            self._env.setdefault("OPENCODE_CONFIG_DIR", _oc_cfg)
+        elif _engine_name in ("codex", "hwcloud") and _repo_dir:
+            _native_dirs.append(f"{_repo_dir}/.agents/skills")
+        elif _engine_name == "dsh" and _repo_dir:
+            _native_dirs.append(f"{_repo_dir}/.dsh/skills")
+            _native_dirs.append(f"{_repo_dir}/.agents/skills")
+
         if _has_skill_files:
             try:
                 _skill_dir = self._sink.skill_dir
                 if not _skill_dir:
-                    _skill_dir = f"{self._sink.repo_dir}/.skills"
+                    _skill_dir = f"{_repo_dir}/.skills" if _repo_dir else "/home/user/repo/.skills"
                 _count = 0
                 for _sn, files in _inline_sf.items():
                     _sn_written = 0
@@ -91,6 +106,16 @@ class SkillMaterializer:
                             )
                             _count += 1
                             _sn_written += 1
+                            for _ndir in _native_dirs:
+                                try:
+                                    await asyncio.to_thread(
+                                        self._sink.write_file, _ndir, f"{_sn}/{rel}", content
+                                    )
+                                except Exception as _ne:
+                                    log.debug(
+                                        f"{self._log_tag}native skill mirror skipped "
+                                        f"dir={_ndir} rel={rel}: {_ne}"
+                                    )
                         except Exception as e:
                             log.warning(f"{self._log_tag}skill write_file failed: rel={rel}, err={e}")
                     if _sn_written > 0 and _sn not in _materialized_names:
@@ -115,7 +140,6 @@ class SkillMaterializer:
             )
 
         prompt = self._replace_skill_dir(prompt)
-        # 云端沙盒未做本地项目级原生技能目录镜像：追加极简索引兜底（每技能一行），确保沙盒内 Agent 能发现全部已挂载技能
         if _materialized_names and "<available_skills>" not in prompt:
             _lines = [f"- `{_sn}` → `.skills/{_sn}/SKILL.md`" for _sn in _materialized_names]
             prompt = (
@@ -126,5 +150,6 @@ class SkillMaterializer:
         return prompt
 
     def _replace_skill_dir(self, prompt: str) -> str:
-        _skill_dir = self._sink.skill_dir or '/home/user/repo/.skills'
+        _repo_dir = str(getattr(self._sink, "repo_dir", "") or "").rstrip("/")
+        _skill_dir = self._sink.skill_dir or (f"{_repo_dir}/.skills" if _repo_dir else "/home/user/repo/.skills")
         return prompt.replace("{{SKILL_DIR}}", _skill_dir)
