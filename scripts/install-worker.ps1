@@ -1,4 +1,4 @@
-# Grape Worker PowerShell 一键安装脚本（Windows 等价 install-worker.sh）
+﻿# Grape Worker PowerShell 一键安装脚本（Windows 等价 install-worker.sh）
 #
 # 用法（凭据申请页生成，token 即 rta_ 凭据）：
 #   irm https://<grape主控>/api/runtime/install.ps1 | iex

@@ -1,4 +1,4 @@
-# Grape Worker 启动脚本（Windows，支持崩溃自动重启 daemon 保护）
+﻿# Grape Worker 启动脚本（Windows，支持崩溃自动重启 daemon 保护）
 # 等价 start-worker.sh，Windows 版用 Start-Process + WaitForExit 实现 daemon 循环。
 param([switch]$NoDaemon)
 

@@ -1,4 +1,4 @@
-# Grape Windows PowerShell 一键启动脚本
+﻿# Grape Windows PowerShell 一键启动脚本
 #
 # 功能：
 #   1. 检查 Python 版本 (>= 3.9)
