@@ -12918,91 +12918,13 @@ register_migration(
 
 
 def _fn_table_ownership_copy_audit() -> None:
-    """审计本库里「归别域、却是 BASE TABLE」的表副本（2026-11-21）。
-
-    背景：契约层单点（跨域读只走 owner 域 public），但 DDL 层带历史副本 ——
-    非 owner 库里的同名 BASE TABLE 查起来成功返回 0 行、不报错，会被当成
-    「没配置/数据丢了」（本仓已误判两次）。这里把副本变成可观测。
-
-    默认**只告警不删**：
-      · 非 0 行副本可能是该部署的真源（实测 227：rc 基表在 runtime，清单却声明
-        owner=insight），自动删会直接丢数据；
-      · 0 行副本虽然安全，清理仍是运维动作，不该在启动里静默发生。
-    需要清理时显式开 `GRAPE_TABLE_COPY_CLEANUP=1`，且只删 0 行的那部分。
-    """
-    from src.kernel import table_ownership as _own
-
-    try:
-        row = db.execute("SELECT DATABASE()").fetchone()
-        dbname = str((row[0] if row else "") or "")
-    except Exception as e:  # noqa: BLE001 - 审计失败不阻断启动（本迁移不盖章也无害）
-        log.debug(f"[TABLE_OWNERSHIP_AUDIT] skip: {e}")
-        return
-    dom = _own._domain_from(dbname)
-    if not dom:
-        # 判不出域 = 单库部署 / 库名不含域标识 → 不做跨域副本审计（debug 说明，不让空结果冒充干净）
-        log.debug(f"[TABLE_OWNERSHIP_AUDIT] skip {dbname or '?'}: 判不出域，不做跨域副本审计")
-        return
-    try:
-        # strict=True：information_schema 不可用 → 抛错而不是返回空表。
-        # 空结果只代表「没有任何别域副本」，不能代表「没审计」。
-        items = _own.audit_foreign_copies(db, dbname, strict=True)
-    except Exception as e:  # noqa: BLE001
-        log.warning(f"[TABLE_OWNERSHIP_AUDIT] 无法审计 {dbname}（不等于干净）: {e}")
-        raise  # 不盖章，下次启动重试
-    if not items:
-        # 与上面的 skip 区分：这里是**审过了且干净**，不是没审
-        log.info(f"[TABLE_OWNERSHIP_AUDIT] {dbname} (owner={dom}): clean")
-        return
-    empty = [i for i in items if i["kind"] == "empty_copy"]
-    diverge = [i for i in items if i["kind"] == "divergent_copy"]
-    unknown = [i for i in items if i["kind"] == "unknown_rows"]
-    log.warning(
-        f"[TABLE_OWNERSHIP_AUDIT] {dbname}: 别域副本 {len(items)} 张 "
-        f"(空 {len(empty)} / 非空 {len(diverge)} / 行数未知 {len(unknown)})；"
-        f"裸 SQL 会读到空表或旧数据且不报错，断言数据面请走 owner 域 public 原语")
-    for i in diverge:
-        log.warning(
-            f"[TABLE_OWNERSHIP_AUDIT] `{i['table']}` owner={i['owner']} 本库 {i['rows']} 行 "
-            f"→ 非空副本，可能该部署真源在此，需人工裁决后再迁，禁止自动删")
-    for i in unknown:
-        # 没数过 ≠ 空：不得进入 empty 清理队列（QA B2）
-        log.warning(
-            f"[TABLE_OWNERSHIP_AUDIT] `{i['table']}` owner={i['owner']} 行数未知 "
-            f"→ 不做任何自动处理（先人工确认）")
-    if os.environ.get("GRAPE_TABLE_COPY_CLEANUP", "").strip().lower() in ("1", "true", "on"):
-        # QA C3：清理前先过破坏性 DDL 门槛一次。门槛未过 → raise，让本迁移不盖章、
-        # 下次启动重试（不能在 try/except 里吞掉，否则会带着「已清理」的假象盖章）。
-        if not _cleanup_gate_passed():
-            raise RuntimeError(
-                "cleanup gate 未过（本实例版本低于 meta.min_code_version），"
-                "本次不清理副本，跳过不盖章")
-        _failed: list[str] = []
-        for i in empty:
-            _detail = {
-                "migration": "202611210005",
-                "table": i["table"],
-                "owner": i["owner"],
-                "rows": i["rows"],
-                "db": dbname,
-                "role": os.environ.get("GRAPE_PROCESS_ROLE", ""),
-            }
-            try:
-                # QA C3：DROP 走 _destructive_ddl（门槛 + MDL），前后各留一条审计；
-                # 门槛拦截时 drop_empty_copy 抛错 → 本迁移不盖章、下次启动重试。
-                _audit_ops_event("table_copy_cleanup", {**_detail, "phase": "before"})
-                _own.drop_empty_copy(
-                    db, i["table"],
-                    execute_ddl=lambda ddl: _destructive_ddl(db, ddl, kind_hint="cleanup"))
-                _audit_ops_event("table_copy_cleanup", {**_detail, "phase": "after"})
-                log.warning(f"[TABLE_COPY_CLEANUP] dropped empty copy `{i['table']}` (owner={i['owner']})")
-            except Exception as e:  # noqa: BLE001
-                _failed.append(f"{i['table']}: {e}")
-                log.warning(f"[TABLE_COPY_CLEANUP] skip `{i['table']}`: {e}")
-        if _failed:
-            # 有副本没删掉却照常返回 = 带着「已清理」的假象盖章（QA 第 6 轮
-            # Informational 5）。这里显式失败 → 不盖章，下次启动重试。
-            raise RuntimeError("table copy cleanup incomplete: " + "; ".join(_failed))
+    from src.api.db_ownership_audit import run_table_ownership_copy_audit
+    run_table_ownership_copy_audit(
+        db=db,
+        cleanup_gate_fn=_cleanup_gate_passed,
+        audit_ops_fn=_audit_ops_event,
+        destructive_ddl_fn=_destructive_ddl,
+    )
 
 
 register_migration(
