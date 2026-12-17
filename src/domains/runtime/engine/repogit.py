@@ -10889,78 +10889,32 @@ _BUNDLE_CREATE_TIMEOUT = 1800
 _BUNDLE_FETCH_TIMEOUT = 600
 
 
+from src.domains.runtime.engine.git_bundle_ops import (  # noqa: E402
+    bundle_create as _bundle_create_impl,
+    bundle_verify as _bundle_verify_impl,
+    fetch_from_bundle as _fetch_from_bundle_impl,
+    latest_archived_bundle as _latest_archived_bundle_impl,
+)
+
+
 def bundle_create(wt_dir: str, bundle_path: str, token: str = "") -> tuple:
-    """Issue #2041：`git bundle create <path> HEAD` 封装（提交链归档）。
-
-    只打包 HEAD 可达提交：linked worktree 与主仓共享 refs，`--all` 会把其它 issue
-    分支与基线一并打包（归档体积≈整仓、sweeper 长时间阻塞），而恢复路径只需要
-    `git fetch <bundle> && git reset --hard FETCH_HEAD` 对应的 HEAD 链。
-
-    返回 (ok, err)；token 经 `-c http.extraheader` 内联注入（不落盘、不进日志）。
-    """
-    r = _run_git(["-C", wt_dir, "bundle", "create", bundle_path, "HEAD"],
-                 token=token, timeout=_BUNDLE_CREATE_TIMEOUT)
-    if r is None:
-        return False, "git exec failed"
-    if r.returncode != 0:
-        return False, (r.stderr or "")[:300]
-    return True, ""
+    return _bundle_create_impl(
+        wt_dir, bundle_path, token=token, run_git=_run_git, timeout=_BUNDLE_CREATE_TIMEOUT
+    )
 
 
 def bundle_verify(wt_dir: str, bundle_path: str, token: str = "") -> bool:
-    """Issue #2041：`git bundle verify` 封装——在 worktree 上下文校验 bundle
-    可用（含 prerequisites 满足），归档成功与否以此为准。"""
-    r = _run_git(["-C", wt_dir, "bundle", "verify", bundle_path], token=token)
-    return r is not None and r.returncode == 0
+    return _bundle_verify_impl(wt_dir, bundle_path, token=token, run_git=_run_git)
 
 
 def fetch_from_bundle(wt_dir: str, bundle_path: str, token: str = "") -> tuple:
-    """Issue #2041：从 bundle 恢复——`git fetch <bundle>`（FETCH_HEAD 指向 bundle
-    的 HEAD，随后可 `git reset --hard FETCH_HEAD` 还原提交内容）。"""
-    r = _run_git(["-C", wt_dir, "fetch", bundle_path], token=token,
-                 timeout=_BUNDLE_FETCH_TIMEOUT)
-    if r is None:
-        return False, "git exec failed"
-    if r.returncode != 0:
-        return False, (r.stderr or "")[:300]
-    return True, ""
+    return _fetch_from_bundle_impl(
+        wt_dir, bundle_path, token=token, run_git=_run_git, timeout=_BUNDLE_FETCH_TIMEOUT
+    )
 
-
-# Issue #2281：重建找回（ensure_issue_worktree → bundle fetch+reset）。以下两个
-# 辅助函数只服务于「worktree 已删除/重置后，新回合把上一轮未推送 commit 找回来」：
-# 归档由 cleanup_issue_worktree / worktree_guard.archive_worktree_before_reset 完成，
-# 本段只负责选择最近 bundle 并恢复，不新增删除判据（清理判据仍与
-# remove_issue_worktree_if_pushed「宁可残留、不可误删」一致）。
 
 def latest_archived_bundle(repo_key: str, issue_num, agent_type: str = "") -> str:
-    """该 (repo, issue, agent) 最近一次归档的 bundle 路径；无归档返回 ""。
-
-    优先读机器可读重置记录（worktree_guard.reset_record_path）的 bundle_path；
-    记录缺失/已消费/路径被清理时，回退扫描 archive/{issue}/*/worktree.bundle，
-    取 mtime 最新者（归档目录命名带时间戳，扫描兜底兼容记录被删的情况）。
-    读取失败一律返回 ""（调用方继续按基线重建，不阻断建树）。
-    """
-    try:
-        from src.domains.runtime.engine.worktree_guard import (
-            BUNDLE_NAME, load_reset_record, reset_archive_root)
-        cands = []
-        rec = load_reset_record(repo_key, issue_num, agent_type) if agent_type else None
-        if rec and rec.get("bundle_path"):
-            p = rec["bundle_path"]
-            if os.path.isfile(p):
-                cands.append((os.path.getmtime(p), p))
-        if agent_type:
-            root = os.path.join(reset_archive_root(repo_key), str(issue_num or "0"))
-            if os.path.isdir(root):
-                for name in os.listdir(root):
-                    p = os.path.join(root, name, BUNDLE_NAME)
-                    if os.path.isfile(p):
-                        cands.append((os.path.getmtime(p), p))
-        return max(cands)[1] if cands else ""
-    except Exception as e:
-        log.warning(f"repogit: latest archived bundle lookup failed "
-                    f"{repo_key} issue={issue_num} agent={agent_type}: {e}")
-        return ""
+    return _latest_archived_bundle_impl(repo_key, issue_num, agent_type=agent_type, log=log)
 
 
 def _mark_auto_restored(repo_key: str, issue_num, agent_type: str,
