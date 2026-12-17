@@ -151,7 +151,8 @@ def get_unified_flow_runs(
     # 只读派生实时状态：GET 接口保持幂等无写库副作用
     if task_id and flow_runs and _task_status != "cancelled":
         _latest_st = flow_status_to_issue_status(str(flow_runs[0].get("status") or ""))
-        if _latest_st and _latest_st != _task_status and not (_task_status == "pending_review" and _latest_st == "completed"):
+        _reopened_guard = _task_status == "processing" and not _task_stage and _latest_st == "completed"
+        if _latest_st and _latest_st != _task_status and not (_task_status == "pending_review" and _latest_st == "completed") and not _reopened_guard:
             _task_status = _latest_st
 
     review_status = "pending_review" if _task_status == "pending_review" or _task_stage == "pending_review" else ""

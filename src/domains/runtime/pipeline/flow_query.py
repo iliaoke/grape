@@ -759,8 +759,9 @@ def sync_live_flow_runs_to_issues(
                         "UPDATE issue SET status=? "
                         "WHERE repo_key=? AND issue_number=? "
                         "AND status NOT IN ('cancelled', ?) "
-                        "AND NOT (status='pending_review' AND ?='completed')",
-                        (mapped_st, norm_rk, inum, mapped_st, mapped_st),
+                        "AND NOT (status='pending_review' AND ?='completed') "
+                        "AND NOT (status='processing' AND (stage IS NULL OR stage='') AND ?='completed')",
+                        (mapped_st, norm_rk, inum, mapped_st, mapped_st, mapped_st),
                     )
                 db.commit()
         except Exception as _sync_err:
