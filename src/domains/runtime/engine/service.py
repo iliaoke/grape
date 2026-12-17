@@ -1453,61 +1453,21 @@ from src.kernel.config import get_task_recover_stale_seconds as _get_recover_sta
 _TASK_RECOVER_STALE_SECONDS = _get_recover_stale_cfg()
 
 
-def _parse_reap_task_env(raw, task_id: str = "") -> dict | None:
-    """回读 agent_tasks.env_extra 供回收阈值使用（enc:v1 信封）。
-
-    Issue #2423 起该列以加密信封落库，直接 json.loads 必失败；#5165 C-1 的
-    任务级档位对现网行就永远不可见。这里走统一解密入口（与 get_task 同口径）：
-    明文脏值只告警不回写（回收循环持有写事务，嵌套自愈会放大锁），解不开回
-    None，由调用方退回 agent_type 口径。
-    """
-    if isinstance(raw, dict):
-        return raw or None
-    if not raw or not isinstance(raw, str):
-        return None
-    try:
-        from src.domains.runtime.engine.env_extra_security import decrypt_env_extra
-        env = decrypt_env_extra(raw, task_id=task_id, plaintext_policy="report")
-        return env if isinstance(env, dict) and env else None
-    except Exception as e:
-        log.warning(f"reap_stale_runtimes: decrypt env_extra failed "
-                    f"task={task_id}: {e}")
-        return None
+from src.domains.runtime.engine.task_reaper import (  # noqa: E402
+    parse_reap_task_env as _parse_reap_task_env,
+    recover_cutoff_for_agent as _recover_cutoff_impl,
+    remote_runtime_ready as _remote_runtime_ready_impl,
+)
 
 
 def _recover_cutoff_for_agent(agent_type: str,
                               task_env: dict | None = None) -> str:
-    """Issue #516 M1 / #5165：running 任务回收阈值与 worker 档位看门狗同源。
-
-    worker 侧任务超时已由 ``timeout_policy.resolve_policy`` 按 skill 档位派生
-    （standard/long/xlong/max），服务端若仍用固定阈值或旧的 agent_type 口径回收
-    running 任务，会在 worker 本地仍在执行时重派 → 双跑，也会与档位割裂。
-    此处以同一 ``resolve_policy`` 解析该 agent 的超时上限，再加固定余量
-    （对齐旧部署约定 TASK_RECOVER_STALE_SECONDS >= worker 超时）。
-    ``task_env`` 传任务自身的 env（agent_tasks.env_extra）：autopilot 等任务级
-    注入（如 RUNTIME_TIMEOUT_TIER=max）在 worker 侧生效，回收侧必须看到同一
-    份 env 才能算出同一阈值，否则 max 任务在 3600s 被回炉、本地却跑到 7200s。
-    解析失败回退旧固定阈值（行为不回退）。
-    """
-    _grace = max(_TASK_RECOVER_STALE_SECONDS - _WORKER_TASK_TIMEOUT_DEFAULT, 0)
-    try:
-        from src.domains.runtime.engine.timeout_policy import resolve_policy
-        _at = (agent_type or "").strip().lower()
-        # agent_type 与 skill 同名字段在本链路等价（claim/看门狗同样按 skill 档位）；
-        # 同时保留 agent_type 供 timeout_task_type 等归因使用。
-        # Issue #5165（QA 五轮 S3）：env=None 与 worker 看门狗同口径——worker 的
-        # resolve_policy 以 os.environ 为底并叠加任务 env；此处若硬传 {} 会忽略部署级
-        # RUNTIME_TASK_TIMEOUT，导致部署调大看门狗后回收阈值仍停在档位基准值，
-        # 旧 worker 无心跳兜底时出现「回收重派 vs 本地仍在跑」双跑窗口。
-        _task: dict = {"agent_type": _at, "skill": _at}
-        if isinstance(task_env, dict) and task_env:
-            _task["env"] = {str(k): str(v) for k, v in task_env.items()
-                            if v is not None}
-        _policy = resolve_policy(task=_task)
-        _to = float(_policy["task_timeout"])
-        return (datetime.now(timezone.utc) - timedelta(seconds=_to + _grace)).isoformat()
-    except Exception:
-        return (datetime.now(timezone.utc) - timedelta(seconds=_TASK_RECOVER_STALE_SECONDS)).isoformat()
+    return _recover_cutoff_impl(
+        agent_type,
+        task_env,
+        recover_stale_seconds=_TASK_RECOVER_STALE_SECONDS,
+        worker_task_timeout_default=_WORKER_TASK_TIMEOUT_DEFAULT,
+    )
 
 # Issue #259 Optional：启动期配置耦合告警——防双跑前提是 TASK_RECOVER_STALE_SECONDS >= worker RUNTIME_TASK_TIMEOUT。
 # 二者默认均 3600s（安全），但部署侧单边调大 RUNTIME_TASK_TIMEOUT 而不调 TASK_RECOVER_STALE_SECONDS
@@ -1537,36 +1497,12 @@ def _runtime_timeout_env_kv() -> dict:
 
 
 def _remote_runtime_ready(runtime_id: int) -> bool:
-    """远端引擎是否可用：引擎 status=online、last_seen 新鲜、凭据未吊销。
-
-    心跳间隔 15s，失联 > _RUNTIME_STALE_SECONDS 视为不可用（防 auto 模式任务卡 queued）。
-    """
-    try:
-        from src.domains.runtime.engine.health import parse_dt
-        now = time.time()
-        with db_lock:
-            c = _rt_db.cursor()
-            c.execute("SELECT status, last_seen_at, credential_id FROM agent_runtimes WHERE id=?", (runtime_id,))
-            row = c.fetchone()
-        if not row:
-            return False
-        engine_status, last_seen_at, cid = row
-        if (engine_status or "") != "online":
-            return False
-        ts = parse_dt(last_seen_at)
-        if ts is not None and now - ts > _RUNTIME_STALE_SECONDS:
-            return False
-        if cid:
-            with db_lock:
-                c = _rt_db.cursor()
-                c.execute("SELECT status FROM runtime_credentials WHERE id=?", (cid,))
-                cred = c.fetchone()
-            if cred and cred[0] != "active":
-                return False
-        return True
-    except Exception as e:
-        log.warning(f"runtime_execution_kind: health check failed: {e}")
-        return False
+    return _remote_runtime_ready_impl(
+        runtime_id,
+        db=_rt_db,
+        db_lock=db_lock,
+        runtime_stale_seconds=_RUNTIME_STALE_SECONDS,
+    )
 
 
 def _runtime_claimable_reason_locked(c, runtime_id: int) -> str:
