@@ -195,56 +195,101 @@ async def stream_task_messages(task_id: str, request: Request,
     _TERMINAL_STATUSES = {"completed", "failed", "cancelled", "stopped"}
 
     async def gen():
+        import json as _json
+
         last_seq = since
-        try:
-            initial = list_task_messages(task_id, since=since)
-            for m in initial:
-                yield sse_frame(m)
-            if initial:
-                last_seq = initial[-1].get("seq", last_seq)
-        except Exception as e:
-            log.warning(f"task-log stream: catch-up failed: {e}")
-        # 任务已处于终态：发完存量消息后立即收流，不再永久挂起连接占用浏览器并发槽位
-        if str((_task_init or {}).get("status") or "").lower() in _TERMINAL_STATUSES:
+        init_status = str((_task_init or {}).get("status") or "").lower()
+        if init_status in _TERMINAL_STATUSES:
+            try:
+                initial = await asyncio.to_thread(list_task_messages, task_id, since=since)
+                for m in initial:
+                    yield sse_frame(m)
+                    _sq = m.get("seq")
+                    if isinstance(_sq, int) and _sq > last_seq:
+                        last_seq = _sq
+            except Exception as e:
+                log.warning(f"task-log stream: catch-up failed: {e}")
+            yield f"event: done\ndata: {_json.dumps({'status': init_status, 'last_seq': last_seq})}\n\n"
             return
+
+        # Subscribe before DB catch-up so messages published during catch-up are never lost;
+        # monotonic seq filtering below eliminates duplicates across both channels.
         q = await subscribe(task_id)
         idle = 0.0
+        status_idle = 0.0
+        poll_s = _TAIL_POLL_S
+        max_poll_s = max(_TAIL_POLL_S, 5.0)
         try:
+            try:
+                initial = await asyncio.to_thread(list_task_messages, task_id, since=since)
+                for m in initial:
+                    yield sse_frame(m)
+                    _sq = m.get("seq")
+                    if isinstance(_sq, int) and _sq > last_seq:
+                        last_seq = _sq
+            except Exception as e:
+                log.warning(f"task-log stream: catch-up failed: {e}")
+
             while True:
                 if await request.is_disconnected():
                     break
                 try:
-                    payload = await asyncio.wait_for(q.get(), timeout=_TAIL_POLL_S)
-                    yield sse_frame(payload)
+                    payload = await asyncio.wait_for(q.get(), timeout=poll_s)
                     _sq = payload.get("seq")
+                    if isinstance(_sq, int) and _sq <= last_seq:
+                        continue
+                    yield sse_frame(payload)
                     if isinstance(_sq, int) and _sq > last_seq:
                         last_seq = _sq
                     idle = 0.0
+                    status_idle = 0.0
+                    poll_s = _TAIL_POLL_S
                 except asyncio.TimeoutError:
                     try:
-                        tailed = list_task_messages(task_id, since=last_seq)
+                        tailed = await asyncio.to_thread(list_task_messages, task_id, since=last_seq)
+                        emitted = False
                         for m in tailed:
-                            yield sse_frame(m)
                             _sq = m.get("seq")
+                            if isinstance(_sq, int) and _sq <= last_seq:
+                                continue
+                            yield sse_frame(m)
+                            emitted = True
                             if isinstance(_sq, int) and _sq > last_seq:
                                 last_seq = _sq
-                        if tailed:
+                        if emitted:
                             idle = 0.0
+                            status_idle = 0.0
+                            poll_s = _TAIL_POLL_S
                         else:
-                            idle += _TAIL_POLL_S
-                            # 无新消息时检查任务是否已终态；若是，补刷一次尾部消息后干净关闭 SSE
-                            try:
-                                _cur_t = _get_task_status(task_id)
-                                if str((_cur_t or {}).get("status") or "").lower() in _TERMINAL_STATUSES:
-                                    final_tail = list_task_messages(task_id, since=last_seq)
-                                    for m in final_tail:
-                                        yield sse_frame(m)
-                                    break
-                            except Exception:
-                                pass
+                            idle += poll_s
+                            status_idle += poll_s
+                            poll_s = min(max_poll_s, poll_s * 1.5)
+                            if status_idle >= 5.0:
+                                status_idle = 0.0
+                                try:
+                                    _cur_t = await asyncio.to_thread(_get_task_status, task_id)
+                                    _cur_st = str((_cur_t or {}).get("status") or "").lower()
+                                    if _cur_st in _TERMINAL_STATUSES:
+                                        final_tail = await asyncio.to_thread(
+                                            list_task_messages, task_id, since=last_seq
+                                        )
+                                        for m in final_tail:
+                                            _sq = m.get("seq")
+                                            if isinstance(_sq, int) and _sq <= last_seq:
+                                                continue
+                                            yield sse_frame(m)
+                                            if isinstance(_sq, int) and _sq > last_seq:
+                                                last_seq = _sq
+                                        yield (
+                                            f"event: done\n"
+                                            f"data: {_json.dumps({'status': _cur_st, 'last_seq': last_seq})}\n\n"
+                                        )
+                                        break
+                                except Exception:
+                                    pass
                     except Exception as e:
                         log.warning(f"task-log stream: tail query failed: {e}")
-                        idle += _TAIL_POLL_S
+                        idle += poll_s
                     if idle >= _HEARTBEAT_S:
                         yield ": keepalive\n\n"
                         idle = 0.0

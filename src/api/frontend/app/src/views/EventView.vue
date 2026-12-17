@@ -3753,6 +3753,8 @@ async function taskLogStream() {
       const reader = resp.body.getReader()
       const dec = new TextDecoder()
       let buf = ''
+      let streamDoneReceived = false
+      let serverDoneLastSeq = 0
       function read() {
         return reader.read().then(function (_a2) {
           const done = _a2.done,
@@ -3760,28 +3762,44 @@ async function taskLogStream() {
           if (done) {
             tlStatus(t('status_stream_end'), 'var(--t3)')
             killBtnVisible.value = false
-            // 流正常结束时按 since 增量补齐尾部消息（绝不清空已收到的日志），再兜底事件级诊断
             const finishTaskId = taskLog.taskId
-            loadTaskMessagesSnapshot(finishTaskId, taskLog.seq)
-              .catch(function () {})
-              .finally(function () {
-                if (taskLog.taskId !== finishTaskId) return
-                if (!taskLog.items.length && data.value) {
-                  const fb = hydrateFallbackLogDiagnostics(data.value)
-                  if (fb.length) taskLog.items.push(...fb)
-                }
-              })
+            const needTailFetch = !streamDoneReceived || serverDoneLastSeq > taskLog.seq
+            const tailPromise = needTailFetch
+              ? loadTaskMessagesSnapshot(finishTaskId, taskLog.seq).catch(function () {})
+              : Promise.resolve()
+            tailPromise.finally(function () {
+              if (taskLog.taskId !== finishTaskId) return
+              if (!taskLog.items.length && data.value) {
+                const fb = hydrateFallbackLogDiagnostics(data.value)
+                if (fb.length) taskLog.items.push(...fb)
+              }
+            })
             return
           }
           buf += dec.decode(value, { stream: true })
-          const parts = buf.split('\n\n')
+          const parts = buf.split(/\r?\n\r?\n/)
           buf = parts.pop()
           for (const part of parts) {
-            if (!part.startsWith('data: ')) continue
+            let evtName = ''
+            const dataLines = []
+            for (const rawLine of part.split(/\r?\n/)) {
+              if (!rawLine || rawLine.startsWith(':')) continue
+              if (rawLine.startsWith('event:')) {
+                evtName = rawLine.slice(6).trim()
+              } else if (rawLine.startsWith('data:')) {
+                dataLines.push(rawLine.slice(5).trimStart())
+              }
+            }
+            if (!dataLines.length) continue
             let evt
             try {
-              evt = JSON.parse(part.slice(6))
+              evt = JSON.parse(dataLines.join('\n'))
             } catch (e) {
+              continue
+            }
+            if (evtName === 'done') {
+              streamDoneReceived = true
+              if (evt && typeof evt.last_seq === 'number') serverDoneLastSeq = evt.last_seq
               continue
             }
             if (typeof evt.seq === 'number' && evt.seq <= taskLog.seq) continue

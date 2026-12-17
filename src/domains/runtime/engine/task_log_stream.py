@@ -28,6 +28,18 @@ async def unsubscribe(task_id: str, q: asyncio.Queue):
                 _subscribers.pop(task_id, None)
 
 
+def _enqueue_drop_oldest(q: asyncio.Queue, payload: dict) -> None:
+    if q.full():
+        try:
+            q.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+    try:
+        q.put_nowait(payload)
+    except asyncio.QueueFull:
+        pass
+
+
 def fanout(task_id: str, messages: list):
     s = _subscribers.get(task_id)
     if not s:
@@ -39,18 +51,10 @@ def fanout(task_id: str, messages: list):
         if payload is None:
             continue
         for q, loop in list(s):
-            if q.full():
-                try:
-                    q.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
             if loop.is_running():
-                loop.call_soon_threadsafe(q.put_nowait, payload)
+                loop.call_soon_threadsafe(_enqueue_drop_oldest, q, payload)
             else:
-                try:
-                    q.put_nowait(payload)
-                except asyncio.QueueFull:
-                    pass
+                _enqueue_drop_oldest(q, payload)
 
 
 def build_skill_source_message(bound: str, actual: str, source: str,
