@@ -161,6 +161,77 @@ def mark_flow_run_stopped(
     )
 
 
+def _reachable_steps_from(flow_graph: dict | None, start_step_id: str) -> list[str]:
+    start = str(start_step_id or "").strip()
+    if not start:
+        return []
+    adj: dict[str, list[str]] = {}
+    for ed in ((flow_graph or {}).get("edges") or []):
+        if not isinstance(ed, dict):
+            continue
+        src = str(ed.get("from") or "").strip()
+        dst = str(ed.get("to") or "").strip()
+        if src and dst:
+            adj.setdefault(src, []).append(dst)
+    visited: list[str] = []
+    seen: set[str] = set()
+    queue = [start]
+    while queue:
+        cur = queue.pop(0)
+        if cur in seen:
+            continue
+        seen.add(cur)
+        visited.append(cur)
+        for nxt in adj.get(cur, ()):
+            if nxt not in seen:
+                queue.append(nxt)
+    return visited
+
+
+def reset_flow_run_for_resume(
+    run_id: str,
+    step_id: str,
+    flow_graph: dict | None = None,
+    *,
+    reopen_stopped: bool = False,
+    db=None,
+    db_lock=None,
+) -> list[str]:
+    """Clear stale claims and outputs for `step_id` and its downstream nodes on retry,
+    preserving completed upstream outputs. Optionally reopens a stopped run."""
+    rid = str(run_id or "").strip()
+    if not rid:
+        return []
+    cleared_steps = _reachable_steps_from(flow_graph, step_id)
+    try:
+        if db is None or db_lock is None:
+            db, db_lock = get_runtime_db()
+        ensure_flow_state_tables(db=db, db_lock=db_lock)
+        with runtime_cursor(db=db, db_lock=db_lock, commit=True) as c:
+            if reopen_stopped:
+                c.execute(
+                    "UPDATE flow_runs SET status='running', stopped_by='', stopped_at='', updated_at=? "
+                    "WHERE run_id=? AND status IN ('stopped', 'cancelled', 'failed')",
+                    (flow_now_iso(), rid),
+                )
+            if cleared_steps:
+                ph = ",".join("?" * len(cleared_steps))
+                c.execute(
+                    f"DELETE FROM flow_step_executions WHERE run_id=? AND step_id IN ({ph})",
+                    (rid, *cleared_steps),
+                )
+                try:
+                    c.execute(
+                        f"DELETE FROM flow_run_context WHERE run_id=? AND step_id IN ({ph})",
+                        (rid, *cleared_steps),
+                    )
+                except Exception:
+                    pass
+    except Exception as exc:
+        log.warning(f"reset_flow_run_for_resume failed run={rid} step={step_id}: {exc}")
+    return cleared_steps
+
+
 def is_run_stopped_in_db(run_id: str, *, db=None, db_lock=None) -> bool:
     rid = str(run_id or "").strip()
     if not rid:

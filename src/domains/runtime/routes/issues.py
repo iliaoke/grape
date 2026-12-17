@@ -2604,8 +2604,11 @@ async def resume_issue(issue_id: int, user: dict = Depends(require_no_session_to
         _last_flow_run_id = ""
         _last_flow_step_id = ""
         _last_failed_step_id = ""
+        _last_failed_seq = 0
         _last_completed_step_id = ""
-        for _e in reversed(_events):
+        # get_events returns newest-first (ORDER BY seq DESC); walk in order to pick the
+        # latest flow_run_id and only inspect steps belonging to that latest run.
+        for _e in _events:
             _ev_status = str(_e.get("status") or "").strip().lower()
             if not _last_completed_agent and _ev_status == "completed" and _e.get("agent_type"):
                 _last_completed_agent = _e["agent_type"]
@@ -2624,11 +2627,14 @@ async def resume_issue(issue_id: int, user: dict = Depends(require_no_session_to
             _fsid = str(_pl.get("flow_step_id") or "").strip()
             if _frid and not _last_flow_run_id:
                 _last_flow_run_id = _frid
+            if _last_flow_run_id and _frid and _frid != _last_flow_run_id:
+                continue
             if _fsid:
                 if not _last_flow_step_id:
                     _last_flow_step_id = _fsid
                 if not _last_failed_step_id and _ev_status in ("failed", "cancelled", "stopped", "error", "timeout"):
                     _last_failed_step_id = _fsid
+                    _last_failed_seq = int(_e.get("seq") or 0)
                 if not _last_completed_step_id and _ev_status == "completed":
                     _last_completed_step_id = _fsid
         from src.api.pipeline_config import get_pipeline_config
@@ -2662,6 +2668,7 @@ async def resume_issue(issue_id: int, user: dict = Depends(require_no_session_to
 
         if _target_flow_step:
             set_issue_stage(repo_key, _issue_id, _target_flow_step, "resume")
+            _flow_err = ""
             try:
                 from src.domains.runtime.pipeline.flow_orchestrator import resume_flow_from_step
                 _repo_slug = repo_key.split(":", 1)[1] if ":" in (repo_key or "") else (repo_key or "")
@@ -2673,12 +2680,32 @@ async def resume_issue(issue_id: int, user: dict = Depends(require_no_session_to
                     issue_id=_issue_id,
                     issue_num=str(issue_number),
                     actor=user.get("username") or "",
+                    ref_seq=_last_failed_seq,
                     repository=_repo_slug,
                     flow_run_id=_last_flow_run_id,
+                    allow_stopped=True,
                 )
                 log.info(f"Issue #{issue_id} resumed via Flow → step={_target_flow_step} res={_flow_res}")
+                if not (isinstance(_flow_res, dict) and _flow_res.get("ok")):
+                    _flow_err = str((_flow_res or {}).get("error") or "Flow 断点续跑失败")
             except Exception as _fe:
                 log.warning(f"Issue #{issue_id} Flow resume failed: {_fe}")
+                _flow_err = str(_fe)
+            if _flow_err:
+                with db_lock:
+                    c = _rt_db.cursor()
+                    if repo_key and issue_number:
+                        c.execute(
+                            "UPDATE issue SET status=? WHERE repo_key=? AND issue_number=? AND status='processing'",
+                            (status, repo_key, issue_number),
+                        )
+                    else:
+                        c.execute(
+                            "UPDATE issue SET status=? WHERE id=? AND status='processing'",
+                            (status, issue_id),
+                        )
+                    _rt_db.commit()
+                raise HTTPException(status_code=409, detail={"code": 409, "message": _flow_err})
             try:
                 from src.domains.runtime.engine.terminal_replay import replay_terminal_comments
                 _replay = replay_terminal_comments(repo_key, _issue_id, _target_flow_step, _scene_id)

@@ -58,6 +58,7 @@ from src.domains.runtime.pipeline.flow_state import (
     load_flow_run_steps_batch as _load_flow_run_steps_batch,
     mark_flow_run_stopped,
     record_flow_run_meta,
+    reset_flow_run_for_resume,
     sweep_pending_flow_dispatches,
 )
 
@@ -270,6 +271,14 @@ def resume_flow_from_step(
     clean_num = str(issue_num or issue_id or "").lstrip("#PRpr")
     if target.get("kind") != "agent_step":
         return {"ok": False, "error": f"cannot resume from node kind '{target.get('kind')}'"}
+
+    if _resume_run_id:
+        reset_flow_run_for_resume(
+            _resume_run_id,
+            step_id,
+            fg,
+            reopen_stopped=bool(allow_stopped),
+        )
 
     incoming_edge = next((e for e in (fg.get("edges") or []) if e.get("to") == step_id), None)
     direct_ctx = build_direct_flow_context(

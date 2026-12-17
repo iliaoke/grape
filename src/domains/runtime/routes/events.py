@@ -2637,6 +2637,8 @@ def _redispatch_event(*, seq: int, local_only: bool = False, user: dict,
                 actor=str((user or {}).get("username") or evt.get("actor") or ""),
                 ref_seq=seq,
                 repository=_tko_repo_key,
+                flow_run_id=str((_fl_pl or {}).get("flow_run_id") or ""),
+                allow_stopped=True,
             )
             if _res_fl.get("ok"):
                 try:
@@ -3722,6 +3724,7 @@ async def a2a_redo_event(seq: int, body: A2ARedoBody, user: dict = Depends(requi
         ref_seq=int(seq or 0),
         repository=repository,
         flow_run_id=(body.flow_run_id or "").strip(),
+        allow_stopped=True,
     )
     set_meta_value(_mk, str(_time.time()))
     log.info(f"[a2a-redo] flow seq={seq} → step={step_id} by={user.get('username', '')}: {_res}")
