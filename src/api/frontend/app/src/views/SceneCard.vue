@@ -25,7 +25,10 @@
       <div class="scn-card-desc" :title="descFull || defaultDesc">
         {{ descText }}
       </div>
-      <div v-if="catPath" class="scn-cat">{{ catPath }}</div>
+      <div v-if="catPath || flowStepCount > 0" class="scn-cat">
+        <span v-if="catPath">{{ catPath }}</span>
+        <span v-if="flowStepCount > 0" class="scn-flow-pill">⚡ {{ flowStepCount }} 步 Flow</span>
+      </div>
       <div v-if="tags.length" class="scn-chips">
         <span v-for="(t, i) in tags" :key="'t' + i" class="scn-chip">{{ t.name }}</span>
       </div>
@@ -88,6 +91,11 @@ const healthTitle = computed(() => {
   return DEFAULTS.health_degraded
 })
 const tags = computed(() => (props.s.tags || []).slice(0, 3))
+const flowStepCount = computed(() => {
+  const n = Number(props.s.flow_step_count || 0)
+  if (n > 0) return n
+  return Array.isArray(props.s.skills) ? props.s.skills.length : 0
+})
 const catPath = computed(() => {
   const c = props.s.category || {}
   const l1 = c.l1 && c.l1.name
@@ -149,6 +157,19 @@ function onIconErr(e) {
   font-size: 10px;
   color: var(--t3);
   margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.scn-flow-pill {
+  font-size: 10px;
+  line-height: 1.2;
+  padding: 1px 6px;
+  border-radius: 999px;
+  color: var(--a, #3b82f6);
+  background: color-mix(in srgb, var(--a, #3b82f6) 10%, transparent);
+  font-weight: 500;
 }
 .scn-chips {
   display: flex;

@@ -44,11 +44,6 @@
               <div class="sk__title-wrap">
                 <span class="feat-name" :title="titleOf(s)">{{ titleOf(s) }}</span>
               </div>
-              <span
-                v-if="agentMeta(s).label"
-                :class="['tg', tagClass(s), 'sk__agent-chip', 'sk__agent-chip--feat']"
-                >{{ agentMeta(s).label }}</span
-              >
             </div>
             <div class="feat-desc sk__summary" :title="skillSummary(s)">{{ skillSummary(s) }}</div>
             <div class="sk__meta-row sk__meta-row--feat">
@@ -119,27 +114,8 @@
           {{ tt2('empty.no_repo_selected') }}
         </div>
 
-        <!-- 左右分栏：Agent 筛选 + 右侧内容 -->
-        <div v-else class="sk__cols">
-          <!-- 左侧 Agent 筛选栏 -->
-          <div class="sk__agents">
-            <a
-              v-for="(at, i) in agentList"
-              :key="at"
-              :class="['skill-agent-item', { ac: activeAgent === i }]"
-              href="javascript:void(0)"
-              @click="switchAgent(i)"
-            >
-              <span v-if="agentMetaOf(at).icon" class="sk__agent-ic">{{
-                agentMetaOf(at).icon
-              }}</span>
-              {{ (agentMetaOf(at).label || at) + ' Agent' }}
-              <span v-if="(agentStats[at] || 0) > 0" class="sk__agent-count">{{
-                agentStats[at]
-              }}</span>
-            </a>
-          </div>
-          <!-- 右侧：标签筛选 + 技能网格 + 分页 -->
+        <!-- 全宽 Flow 能力分类筛选 + 技能网格 + 分页 -->
+        <div v-else class="sk__cols sk__cols--flow">
           <div class="sk__main">
             <div class="sk__tags">
               <a
@@ -201,11 +177,6 @@
                       <div class="sk__title-wrap">
                         <span class="rn" :title="titleOf(s)">{{ titleOf(s) }}</span>
                       </div>
-                      <span
-                        v-if="agentMeta(s).label"
-                        :class="['tg', tagClass(s), 'sk__agent-chip']"
-                        >{{ agentMeta(s).label }}</span
-                      >
                     </div>
                     <div class="rd sk__summary" :title="skillSummary(s)">{{ skillSummary(s) }}</div>
                     <div class="rf">
@@ -220,16 +191,8 @@
                       <div class="sk__title-wrap">
                         <span class="rn" :title="titleOf(s)">{{ titleOf(s) }}</span>
                       </div>
-                      <span
-                        v-if="agentMeta(s).label"
-                        :class="['tg', tagClass(s), 'sk__agent-chip']"
-                        >{{ agentMeta(s).label }}</span
-                      >
                     </div>
                     <div class="rd sk__summary" :title="skillSummary(s)">{{ skillSummary(s) }}</div>
-                    <div v-if="s.source_plugin" class="sk__plugin-badge">
-                      🧩 {{ tt('from_plugin', { name: s.source_plugin }) }}
-                    </div>
                     <div class="sk__meta-row">
                       <div class="sk__user-tags">
                         <span

@@ -1328,6 +1328,62 @@ def list_scene_categories(user: dict = Depends(get_current_user_or_api_key)):
     from src.domains.mgmt.user.db import list_category_tree
     return {"categories": _list_cats(), "tree": list_category_tree("scene")}
 
+def _market_nodes_to_flow_graph(nodes: list, raw_flow_graph=None) -> dict:
+    """Convert market scene nodes (or existing flow_graph) into a normalized Flow graph."""
+    from src.domains.runtime.pipeline.flow_graph import normalize_flow_graph
+
+    if isinstance(raw_flow_graph, str) and raw_flow_graph.strip().startswith("{"):
+        try:
+            raw_flow_graph = json.loads(raw_flow_graph)
+        except Exception:
+            raw_flow_graph = None
+    if isinstance(raw_flow_graph, dict) and raw_flow_graph.get("nodes"):
+        return normalize_flow_graph(raw_flow_graph)
+
+    fg_nodes: list[dict] = [
+        {
+            "id": "trig_issue_opened",
+            "kind": "trigger",
+            "event_type": "issue_opened",
+            "label": "收到 Issue",
+            "enabled": True,
+        }
+    ]
+    fg_edges: list[dict] = []
+    prev_id = "trig_issue_opened"
+    for idx, n in enumerate(nodes or [], 1):
+        if not isinstance(n, dict):
+            continue
+        if n.get("enabled") is False:
+            continue
+        sk = str(n.get("skill") or "").strip()
+        try:
+            sk_id = int(n.get("skill_id") or 0)
+        except (TypeError, ValueError):
+            sk_id = 0
+        raw_id = str(n.get("id") or n.get("tag") or f"step_{idx}").strip()
+        step_id = f"step_{raw_id}" if not raw_id.startswith("step_") else raw_id
+        label = str(n.get("label") or n.get("name") or sk or raw_id).strip()
+        fg_nodes.append({
+            "id": step_id,
+            "kind": "agent_step",
+            "label": label,
+            "skill": sk,
+            "skill_id": sk_id,
+            "skills": [sk] if sk else [],
+            "capabilities": list(n.get("capabilities") or []),
+            "enabled": True,
+        })
+        fg_edges.append({
+            "id": f"e_{prev_id}_{step_id}",
+            "from": prev_id,
+            "to": step_id,
+            "route_mode": "always",
+        })
+        prev_id = step_id
+    return normalize_flow_graph({"nodes": fg_nodes, "edges": fg_edges})
+
+
 @router.get("/market", operation_id="scenes_market_list", summary="List scene market", description="Scene market list with search/category/sort/featured/paging/scope filters. limit>0 skips paging.")
 def list_scenes_market(user: dict = Depends(get_current_user_or_api_key),
                        q: str = "", category_id: int = 0, sort: str = "latest",
@@ -1399,6 +1455,12 @@ def list_scenes_market(user: dict = Depends(get_current_user_or_api_key),
                 }
             except Exception as _he:  # noqa: BLE001 - 健康标记失败不阻断列表
                 log.debug(f"scene-market health probe failed scene={s.get('id')}: {_he}")
+        _fg_preview = _market_nodes_to_flow_graph(_nodes, s.get("flow_graph_json") or s.get("flow_graph"))
+        _fg_steps = [
+            str(n.get("label") or n.get("skill") or n.get("id") or "")
+            for n in (_fg_preview.get("nodes") or [])
+            if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("enabled") is not False
+        ]
         result.append({
             "id": s["id"],
             "name": s["name"],
@@ -1417,6 +1479,8 @@ def list_scenes_market(user: dict = Depends(get_current_user_or_api_key),
             "like_count": s["like_count"],
             "liked_by_me": liked_map.get(s["id"], False),
             "skills": _parse_scene_skills(s["nodes_json"]),
+            "flow_step_count": len(_fg_steps),
+            "flow_steps": _fg_steps,
             "recommended_template": s["recommended_template"],
             "repo_count": repo_count_map.get(s["id"], 0),
             "scope": s.get("scope", "official"),
@@ -1773,6 +1837,7 @@ def get_scene_market_detail(market_id: str, user: dict = Depends(get_current_use
         "repo_count": get_scene_repo_count(market_id),
         "liked_by_me": is_scene_liked(user.get("id", 0), market_id),
         "skills": skills_detail,
+        "flow_graph": _market_nodes_to_flow_graph(nodes, scene.get("flow_graph_json") or scene.get("flow_graph")),
         "template": template_info,
         "repos": repos,
         "recommended_template": scene["recommended_template"],
@@ -1935,11 +2000,15 @@ def apply_market_scene(market_id: int, user: dict = Depends(require_no_session_t
     # Issue #3789：按目标 repo_key 解析并固化节点 skill_id（模板可能无 id / 带模板属仓 id），
     # 落库后派发以 id 为权威，不再回退名字降级。
     _persist_scene_skill_ids(nodes, repo_key, new_scene_id)
+    _applied_flow_graph = _market_nodes_to_flow_graph(
+        nodes, scene.get("flow_graph_json") or scene.get("flow_graph")
+    )
     db_id = create_custom_scene(
         scene_id=new_scene_id, name=display_name or new_scene_id,
         description=scene["description"] or "",
         repo_key=repo_key, nodes=nodes, onboarding=scene["onboarding"] or "repo-onboarding",
-        created_by=user.get("username", ""), user_id=user.get("id") or 0)
+        created_by=user.get("username", ""), user_id=user.get("id") or 0,
+        flow_graph=_applied_flow_graph)
     scene_id = new_scene_id
     # 回写 market_scene_id 关联（仅来源标记，不再参与幂等判断）
     try:
