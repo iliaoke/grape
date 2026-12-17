@@ -98,10 +98,15 @@ def sanitize_engine_env(env: dict) -> dict:
         try:
             from src.domains.runtime.engine.os_adapter import (
                 augment_windows_tool_path,
+                discover_windows_git_bash,
                 ensure_windows_utf8_console,
             )
             ensure_windows_utf8_console()
             augment_windows_tool_path(env)
+            git_bash = discover_windows_git_bash()
+            if git_bash:
+                env.setdefault("SHELL", git_bash)
+                env.setdefault("CLAUDE_CODE_GIT_BASH_PATH", git_bash)
         except Exception:
             pass
     return env

@@ -541,6 +541,207 @@ def supports_process_group() -> bool:
 
 _WINDOWS_CONSOLE_UTF8_DONE = False
 _WINDOWS_EXTRA_TOOL_DIRS_CACHE: list[str] | None = None
+_WINDOWS_GIT_BASH_CACHE: str | None = None
+_WINDOWS_RG_SHIM_VERSION = "# grape-rg-shim-v1"
+
+_RG_SHIM_PY = f"""{_WINDOWS_RG_SHIM_VERSION}
+import fnmatch, os, re, sys
+
+SKIP_DIRS = {{".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", "dist", "build", ".next"}}
+
+def main():
+    args = sys.argv[1:]
+    ignore_case = False
+    smart_case = False
+    fixed = False
+    files_only = False
+    list_files = False
+    count_only = False
+    show_line_num = True
+    globs = []
+    positional = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            positional.extend(args[i + 1:])
+            break
+        if a in ("-i", "--ignore-case"):
+            ignore_case = True
+        elif a in ("-S", "--smart-case"):
+            smart_case = True
+        elif a in ("-F", "--fixed-strings"):
+            fixed = True
+        elif a in ("-l", "--files-with-matches"):
+            files_only = True
+        elif a == "--files":
+            list_files = True
+        elif a in ("-c", "--count"):
+            count_only = True
+        elif a in ("-n", "--line-number"):
+            show_line_num = True
+        elif a in ("-N", "--no-line-number"):
+            show_line_num = False
+        elif a in ("-g", "--glob") and i + 1 < len(args):
+            i += 1
+            globs.append(args[i])
+        elif a.startswith("--glob="):
+            globs.append(a.split("=", 1)[1])
+        elif a in ("-A", "-B", "-C", "-m", "--max-count", "-t", "--type", "--type-not", "--color", "-e", "--regexp") and i + 1 < len(args):
+            if a in ("-e", "--regexp"):
+                positional.insert(0, args[i + 1])
+            i += 1
+        elif a.startswith("-"):
+            pass
+        else:
+            positional.append(a)
+        i += 1
+
+    if list_files:
+        roots = positional or ["."]
+        for root in roots:
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+                for fn in filenames:
+                    p = os.path.join(dirpath, fn)
+                    if p.startswith("." + os.sep):
+                        p = p[2:]
+                    sys.stdout.write(p.replace("\\\\", "/") + "\\n")
+        return 0
+
+    if not positional:
+        return 2
+    pattern = positional[0]
+    roots = positional[1:] or ["."]
+    if smart_case and not ignore_case and pattern == pattern.lower():
+        ignore_case = True
+    flags = re.IGNORECASE if ignore_case else 0
+    rx = re.compile(re.escape(pattern) if fixed else pattern, flags)
+
+    def _match_globs(rel_posix):
+        if not globs:
+            return True
+        inc = [g for g in globs if not g.startswith("!")]
+        exc = [g[1:] for g in globs if g.startswith("!")]
+        base = os.path.basename(rel_posix)
+        if any(fnmatch.fnmatch(rel_posix, g) or fnmatch.fnmatch(base, g) for g in exc):
+            return False
+        if inc:
+            return any(fnmatch.fnmatch(rel_posix, g) or fnmatch.fnmatch(base, g) for g in inc)
+        return True
+
+    def _iter_files():
+        for root in roots:
+            if os.path.isfile(root):
+                yield root
+                continue
+            for dirpath, dirnames, filenames in os.walk(root):
+                dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+                for fn in filenames:
+                    yield os.path.join(dirpath, fn)
+
+    matched_any = False
+    for path in _iter_files():
+        rel = path[2:] if path.startswith("." + os.sep) else path
+        rel_posix = rel.replace("\\\\", "/")
+        if not _match_globs(rel_posix):
+            continue
+        try:
+            with open(path, "rb") as fb:
+                head = fb.read(4096)
+                if b"\\x00" in head:
+                    continue
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                hits = 0
+                for lineno, line in enumerate(f, 1):
+                    if rx.search(line):
+                        matched_any = True
+                        hits += 1
+                        if files_only:
+                            sys.stdout.write(rel_posix + "\\n")
+                            break
+                        if not count_only:
+                            text = line.rstrip("\\r\\n")
+                            if show_line_num:
+                                sys.stdout.write(f"{{rel_posix}}:{{lineno}}:{{text}}\\n")
+                            else:
+                                sys.stdout.write(f"{{rel_posix}}:{{text}}\\n")
+                if count_only and hits:
+                    sys.stdout.write(f"{{rel_posix}}:{{hits}}\\n")
+        except OSError:
+            continue
+    return 0 if matched_any else 1
+
+if __name__ == "__main__":
+    sys.exit(main())
+"""
+
+
+def discover_windows_git_bash() -> str:
+    """Locate Git for Windows bash.exe so agent bash tools run in UTF-8 Git Bash
+    instead of Windows PowerShell 5.1 (which emits CP936/GBK on redirected pipes)."""
+    global _WINDOWS_GIT_BASH_CACHE
+    if _WINDOWS_GIT_BASH_CACHE is not None:
+        return _WINDOWS_GIT_BASH_CACHE
+    if not _IS_WINDOWS:
+        _WINDOWS_GIT_BASH_CACHE = ""
+        return ""
+    candidates: list[str] = []
+    git_exe = shutil.which("git")
+    if git_exe:
+        git_dir = os.path.dirname(os.path.dirname(os.path.abspath(git_exe)))
+        candidates.append(os.path.join(git_dir, "bin", "bash.exe"))
+        candidates.append(os.path.join(git_dir, "usr", "bin", "bash.exe"))
+    for base in (
+        os.environ.get("ProgramFiles", ""),
+        os.environ.get("ProgramFiles(x86)", ""),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs"),
+    ):
+        if base:
+            candidates.append(os.path.join(base, "Git", "bin", "bash.exe"))
+    for p in candidates:
+        if p and os.path.isfile(p):
+            _WINDOWS_GIT_BASH_CACHE = p
+            return p
+    _WINDOWS_GIT_BASH_CACHE = ""
+    return ""
+
+
+def _ensure_windows_rg_shim_dir() -> str:
+    """Create a UTF-8 Python-backed `rg` shim under <config_dir>/bin when real
+    ripgrep is not installed on Windows."""
+    if not _IS_WINDOWS:
+        return ""
+    try:
+        bin_dir = os.path.join(config_dir(), "bin")
+        os.makedirs(bin_dir, exist_ok=True)
+        py_path = os.path.join(bin_dir, "rg_shim.py")
+        cmd_path = os.path.join(bin_dir, "rg.cmd")
+        sh_path = os.path.join(bin_dir, "rg")
+        py_exe = sys.executable or "python"
+
+        need_write = True
+        if os.path.isfile(py_path):
+            try:
+                with open(py_path, "r", encoding="utf-8", errors="ignore") as f:
+                    if f.readline().strip() == _WINDOWS_RG_SHIM_VERSION:
+                        need_write = False
+            except OSError:
+                pass
+        if need_write:
+            with open(py_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(_RG_SHIM_PY)
+        if need_write or not os.path.isfile(cmd_path):
+            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as f:
+                f.write(f'@echo off\r\n"{py_exe}" "{py_path}" %*\r\n')
+        if need_write or not os.path.isfile(sh_path):
+            py_posix = py_exe.replace("\\", "/")
+            shim_posix = py_path.replace("\\", "/")
+            with open(sh_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(f'#!/usr/bin/env sh\nexec "{py_posix}" "{shim_posix}" "$@"\n')
+        return bin_dir
+    except Exception:
+        return ""
 
 
 def ensure_windows_utf8_console() -> None:
@@ -614,12 +815,16 @@ def _discover_windows_rg_dirs() -> list[str]:
 
 
 def augment_windows_tool_path(env: dict) -> None:
-    """Append discovered ripgrep directories to PATH on Windows when `rg` is missing."""
+    """Append discovered ripgrep directories (or fallback rg shim) to PATH on Windows."""
     if not _IS_WINDOWS or not isinstance(env, dict):
         return
     if shutil.which("rg", path=env.get("PATH")):
         return
-    extra = _discover_windows_rg_dirs()
+    extra = list(_discover_windows_rg_dirs())
+    if not extra:
+        shim_dir = _ensure_windows_rg_shim_dir()
+        if shim_dir:
+            extra.append(shim_dir)
     if not extra:
         return
     cur = env.get("PATH") or os.environ.get("PATH") or ""
