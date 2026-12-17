@@ -534,6 +534,7 @@ def run_flow_post_completion(
     # 若该 Flow Run 已被人工终止，立即中止收尾，不再执行后置动作或扇出下游节点
     _early_run_id = ""
     _early_pl: dict = {}
+    _early_actor = ""
     if event_seq and repo_key:
         try:
             from src.api.event_store import find_event_by_seq as _find_ev_early
@@ -541,8 +542,11 @@ def run_flow_post_completion(
             if _ev_early:
                 _early_pl = _parse_ev_payload(_ev_early.get("payload"))
                 _early_run_id = str(_early_pl.get("flow_run_id") or "").strip()
+                _early_actor = str(_ev_early.get("actor") or "").strip()
         except Exception:
             pass
+    if not account:
+        account = str(_early_pl.get("account") or _early_actor or "").strip()
     if is_flow_run_stopped(_early_run_id, event_seq=int(event_seq or 0), repo_key=repo_key):
         log.info(
             f"{source_tag} flow post-completion skipped (stopped): "
@@ -702,6 +706,8 @@ def run_flow_post_completion(
                 "flow_capabilities": list(dst_step.get("capabilities") or []),
                 "flow_routing_mode": "agent_decide" if _dst_has_decide else "auto",
             }
+            if account:
+                fan_payload["account"] = account
             if _parent_run_id:
                 fan_payload["flow_run_id"] = _parent_run_id
             if isinstance(flow_graph, dict) and flow_graph.get("nodes"):

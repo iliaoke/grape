@@ -4093,7 +4093,7 @@ def active_account_id_by_username(username: str) -> str:
     语义与原 0 哨兵等价。
     """
     with db_registry.cursor("mgmt") as c:
-        c.execute("SELECT id FROM grape_accounts WHERE username=%s AND status=1 LIMIT 1", (username,))
+        c.execute("SELECT id FROM grape_accounts WHERE username=? AND status=1 LIMIT 1", (username,))
         row = c.fetchone()
         _id = (row or [None])[0]
         return str(_id) if _id not in (None, "") else ""
@@ -4103,7 +4103,7 @@ def sandbox_provider_owned_by(provider_id: str, credential_id: int) -> bool:
     """provider 是否属于该凭据（worker 上报越权校验）。"""
     with db_registry.cursor("mgmt") as c:
         c.execute("SELECT 1 FROM grape_t_sandbox_provider_config "
-                  "WHERE id=%s AND runtime_credential_id=%s", (provider_id, credential_id))
+                  "WHERE id=? AND runtime_credential_id=?", (provider_id, credential_id))
         return c.fetchone() is not None
 
 
