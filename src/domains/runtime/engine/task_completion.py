@@ -584,53 +584,27 @@ def complete_task(task_id, result_text, exit_code=0, usage=None,
                 event_payload=_evt_pl_obj,
             )
             if _flow_graph_obj and not _asb_reason:
-                try:
-                    run_flow_post_completion(
-                        _flow_graph_obj,
-                        _flow_scene_id,
-                        _flow_step_id,
-                        repo_key=_repo_key or "",
-                        repository=_repo or _repo_key or "",
-                        issue_id=_issue_id or "",
-                        issue_num=_issue_num or "",
-                        pr_num=task.get("pr_number") or "",
-                        title=str(task.get("title") or ""),
-                        account=task.get("account") or "",
-                        agent_type=_agent_type or "",
-                        task_id=task_id or "",
-                        event_seq=int(task.get("event_seq") or 0),
-                        result_text=_result_text or _post_text or "",
-                        summary_text=_post_text or _result_text or "",
-                        token=_token or "",
-                        source_tag="complete_task",
-                    )
-                except Exception as _fa_err:
-                    log.warning(f"complete_task flow downstream actions failed: {_fa_err}")
-                    try:
-                        from src.domains.runtime.pipeline.flow_orchestrator import enqueue_flow_pending_dispatch
-                        enqueue_flow_pending_dispatch(
-                            flow_run_id=str(_evt_pl_obj.get("flow_run_id") or (f"run_{_ev_seq_int}" if _ev_seq_int else "")),
-                            repo_key=_repo_key or "",
-                            scene_id=_flow_scene_id or "",
-                            step_id=_flow_step_id or "",
-                            event_seq=_ev_seq_int,
-                            payload={
-                                "_outbox_kind": "post_completion",
-                                "issue_id": _issue_id or "",
-                                "issue_num": str(_issue_num or ""),
-                                "pr_num": str(task.get("pr_number") or ""),
-                                "title": str(task.get("title") or ""),
-                                "account": task.get("account") or "",
-                                "repository": _repo or _repo_key or "",
-                                "agent_type": _agent_type or "",
-                                "task_id": task_id or "",
-                                "result_text": (_result_text or _post_text or "")[:12000],
-                                "summary_text": (_post_text or _result_text or "")[:4000],
-                            },
-                            error=str(_fa_err),
-                        )
-                    except Exception as _ob_err:
-                        log.debug(f"complete_task flow outbox enqueue failed seq={_ev_seq_int}: {_ob_err}")
+                from src.domains.runtime.engine.task_runner import TaskRunner
+                TaskRunner.finalize_flow_completion(
+                    _flow_graph_obj,
+                    _flow_scene_id,
+                    _flow_step_id,
+                    repo_key=_repo_key or "",
+                    repository=_repo or _repo_key or "",
+                    issue_id=_issue_id or "",
+                    issue_num=_issue_num or "",
+                    pr_num=task.get("pr_number") or "",
+                    title=str(task.get("title") or ""),
+                    account=task.get("account") or "",
+                    agent_type=_agent_type or "",
+                    task_id=task_id or "",
+                    event_seq=_ev_seq_int,
+                    result_text=_result_text or _post_text or "",
+                    summary_text=_post_text or _result_text or "",
+                    token=_token or "",
+                    flow_run_id=str(_evt_pl_obj.get("flow_run_id") or ""),
+                    source_tag="complete_task",
+                )
             if _issue_num and _result_text:
                 try:
                     from src.kernel.session_manager import db as _db, db_lock as _dl, add_message as _am

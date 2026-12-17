@@ -3427,75 +3427,13 @@ def _materialize_worker_skill(task: dict, env: dict, prompt: str, skill_dir: str
         供 .skills/*/scripts/run.py 直接读取（soul-only 节点与普通技能节点均需注入）。"""
         try:
             _rk = str(task.get("repo_key") or "").strip()
-            if _rk:
-                env.setdefault("GRAPE_REPO_KEY", _rk)
-            _inum = str(task.get("issue_id") or "").lstrip("#").strip()
-            if _inum.isdigit() and _inum != "0":
-                env.setdefault("GRAPE_ISSUE_NUMBER", _inum)
-            from src.kernel.pr_scope import pr_number_from_env_extra, normalize_pr_number
-            _pnum = (
-                normalize_pr_number(task.get("pr_number"))
-                or pr_number_from_env_extra(env)
-                or pr_number_from_env_extra(task.get("env_extra"))
+            from src.domains.runtime.engine.task_runner import TaskRunner
+            TaskRunner.prepare_task_env(
+                env,
+                mode="remote",
+                task=task,
+                load_local_secrets=True,
             )
-            if _pnum:
-                env.setdefault("GRAPE_PR_NUMBER", _pnum)
-            _ev_type = str(task.get("event_type") or env.get("DEVOPS_EVENT_TYPE") or "").strip().lower()
-            if (
-                "pull_request" in _ev_type
-                or "merge_request" in _ev_type
-                or _ev_type.startswith("pr")
-                or "_pr_" in _ev_type
-                or (_pnum and not (_inum.isdigit() and _inum != "0"))
-            ):
-                env.setdefault("GRAPE_TARGET_TYPE", "pr")
-            elif _inum.isdigit() and _inum != "0":
-                env.setdefault("GRAPE_TARGET_TYPE", "issue")
-            _tok = str(task.get("repo_gitcode_token") or task.get("user_gitcode_token") or "").strip()
-            if _tok:
-                env.setdefault("GRAPE_VCS_TOKEN", _tok)
-            _srv = str(
-                task.get("server_url")
-                or env.get("GRAPE_SERVER_URL")
-                or os.environ.get("RUNTIME_SERVER_URL")
-                or ""
-            ).strip()
-            if _srv:
-                env.setdefault("GRAPE_SERVER_URL", _srv)
-            _tid = str(task.get("id") or "").strip()
-            if _tid:
-                env.setdefault("GRAPE_TASK_ID", _tid)
-            _eseq = str(task.get("event_seq") or "").strip()
-            if _eseq and _eseq != "0":
-                env.setdefault("GRAPE_EVENT_SEQ", _eseq)
-            _ee_obj = task.get("env_extra")
-            if isinstance(_ee_obj, str) and _ee_obj.strip().startswith("{"):
-                try:
-                    _ee_obj = json.loads(_ee_obj)
-                except Exception:
-                    _ee_obj = {}
-            if not isinstance(_ee_obj, dict):
-                _ee_obj = {}
-            for _fk, _ek in (
-                ("flow_run_id", "GRAPE_FLOW_RUN_ID"),
-                ("flow_step_id", "GRAPE_FLOW_STEP_ID"),
-                ("scene_id", "GRAPE_SCENE_ID"),
-                ("a2a_correlation_id", "GRAPE_A2A_CORRELATION_ID"),
-                ("a2a_hop_count", "GRAPE_A2A_HOP_COUNT"),
-                ("a2a_task_id", "GRAPE_A2A_TASK_ID"),
-                ("a2a_source_repo", "GRAPE_A2A_SOURCE_REPO"),
-            ):
-                _fv = str(task.get(_fk) or _ee_obj.get(_ek) or env.get(_ek) or "").strip()
-                if _fv:
-                    env.setdefault(_ek, _fv)
-            if _rk:
-                try:
-                    from src.domains.mgmt.routes.settings import load_repo_secrets as _load_secrets
-                    for _sk, _sv in (_load_secrets(_rk) or {}).items():
-                        if _sk and _sv:
-                            env.setdefault(_sk, _sv)
-                except Exception:
-                    pass
         except Exception:
             pass
 

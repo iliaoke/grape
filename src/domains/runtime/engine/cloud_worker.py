@@ -1131,6 +1131,14 @@ async def _cloud_execute_task(client, task, engine_name: str = ""):
     if task.get("skill_obs_url"):
         env["SKILL_OBS_URL"] = task["skill_obs_url"]
 
+    from src.domains.runtime.engine.task_runner import TaskRunner
+    TaskRunner.prepare_task_env(
+        env,
+        mode="cloud",
+        task=task,
+        load_local_secrets=False,
+    )
+
     # GRAPE_SERVER_URL
     # [E-02 沙箱回环修复 2026-11-13] 任务行的 server_url 是建单进程视角的本机地址
     # （127.0.0.1:8081/8083）——对云沙箱无意义（沙箱内的 127.0.0.1 是沙箱自身，

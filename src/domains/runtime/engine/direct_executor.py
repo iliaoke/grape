@@ -1008,85 +1008,23 @@ if (_delivery_ctx or _pr_num) else "",
         return
     _emit_stage_log("✅ 技能与上下文物化完成，正在校验运行环境...")
 
-    # 全 Skill 化：direct 本地直连执行端与 worker 端同口径注入 .skills/*/scripts/run.py 所需环境变量
-    # （GRAPE_REPO_KEY / GRAPE_ISSUE_NUMBER / GRAPE_PR_NUMBER / GRAPE_TARGET_TYPE / GRAPE_VCS_TOKEN /
-    #  GRAPE_SERVER_URL / GRAPE_TASK_ID / GRAPE_EVENT_SEQ / GRAPE_FLOW_* / DEVOPS_SKILLS_DIR + 仓库 Secrets）
     try:
-        from src.domains.runtime.engine.skill_materialize import (
-            _normalize_engine_key,
-            resolve_external_opencode_config_dir,
-            resolve_workspace_skill_dir,
+        from src.domains.runtime.engine.task_runner import TaskRunner
+        TaskRunner.prepare_task_env(
+            env_extra,
+            mode="direct",
+            workspace=ws,
+            engine_name=str(backend or ""),
+            repo_key=repo_key or "",
+            issue_id=issue_id or "",
+            pr_number=_pr_num or "",
+            vcs_token=repo_gitcode_token or "",
+            server_url=os.environ.get("GRAPE_SERVER_URL") or os.environ.get("RUNTIME_SERVER_URL") or "",
+            task_id=str(task_id or ""),
+            event_seq=seq or 0,
+            evt=evt,
+            load_local_secrets=True,
         )
-        _eng_name_d = str(backend or "").strip()
-        _skill_dir_d = resolve_workspace_skill_dir(ws, _eng_name_d)
-        if not os.path.isdir(_skill_dir_d):
-            _fallback_sd = os.path.join(ws, ".skills")
-            if os.path.isdir(_fallback_sd):
-                _skill_dir_d = _fallback_sd
-        if os.path.isdir(_skill_dir_d):
-            env_extra.setdefault("DEVOPS_SKILLS_DIR", _skill_dir_d)
-        if _normalize_engine_key(_eng_name_d) == "opencode":
-            _ext_oc_dir = resolve_external_opencode_config_dir(ws)
-            if _ext_oc_dir and os.path.isdir(_ext_oc_dir):
-                env_extra["OPENCODE_CONFIG_DIR"] = _ext_oc_dir
-        _rk_d = str(repo_key or "").strip()
-        if _rk_d:
-            env_extra.setdefault("GRAPE_REPO_KEY", _rk_d)
-        _inum_d = str(issue_id or "").lstrip("#").strip()
-        if _inum_d.isdigit() and _inum_d != "0":
-            env_extra.setdefault("GRAPE_ISSUE_NUMBER", _inum_d)
-        _pnum_d = str(_pr_num or "").lstrip("#").strip()
-        if _pnum_d.isdigit() and _pnum_d != "0":
-            env_extra.setdefault("GRAPE_PR_NUMBER", _pnum_d)
-        _ev_type_d = str((evt or {}).get("type") or env_extra.get("DEVOPS_EVENT_TYPE") or "").strip().lower()
-        if (
-            "pull_request" in _ev_type_d
-            or "merge_request" in _ev_type_d
-            or _ev_type_d.startswith("pr")
-            or "_pr_" in _ev_type_d
-            or (_pnum_d.isdigit() and _pnum_d != "0" and not (_inum_d.isdigit() and _inum_d != "0"))
-        ):
-            env_extra.setdefault("GRAPE_TARGET_TYPE", "pr")
-        elif _inum_d.isdigit() and _inum_d != "0":
-            env_extra.setdefault("GRAPE_TARGET_TYPE", "issue")
-        _tok_d = str(repo_gitcode_token or "").strip()
-        if _tok_d:
-            env_extra.setdefault("GRAPE_VCS_TOKEN", _tok_d)
-        _srv_d = str(os.environ.get("GRAPE_SERVER_URL") or os.environ.get("RUNTIME_SERVER_URL") or "http://127.0.0.1:3000").strip()
-        if _srv_d:
-            env_extra.setdefault("GRAPE_SERVER_URL", _srv_d)
-        if task_id:
-            env_extra.setdefault("GRAPE_TASK_ID", str(task_id))
-        if seq:
-            env_extra.setdefault("GRAPE_EVENT_SEQ", str(seq))
-        _pl_d = (evt or {}).get("payload")
-        if isinstance(_pl_d, str) and _pl_d.strip().startswith("{"):
-            try:
-                _pl_d = json.loads(_pl_d)
-            except Exception:
-                _pl_d = {}
-        if not isinstance(_pl_d, dict):
-            _pl_d = {}
-        for _fk, _ek in (
-            ("flow_run_id", "GRAPE_FLOW_RUN_ID"),
-            ("flow_step_id", "GRAPE_FLOW_STEP_ID"),
-            ("scene_id", "GRAPE_SCENE_ID"),
-            ("a2a_correlation_id", "GRAPE_A2A_CORRELATION_ID"),
-            ("a2a_hop_count", "GRAPE_A2A_HOP_COUNT"),
-            ("a2a_task_id", "GRAPE_A2A_TASK_ID"),
-            ("a2a_source_repo", "GRAPE_A2A_SOURCE_REPO"),
-        ):
-            _fv_d = str((evt or {}).get(_fk) or _pl_d.get(_fk) or "").strip()
-            if _fv_d:
-                env_extra.setdefault(_ek, _fv_d)
-        if _rk_d:
-            try:
-                from src.domains.mgmt.routes.settings import load_repo_secrets as _load_secrets_d
-                for _sk_d, _sv_d in (_load_secrets_d(_rk_d) or {}).items():
-                    if _sk_d and _sv_d:
-                        env_extra.setdefault(_sk_d, _sv_d)
-            except Exception:
-                pass
     except Exception as _gse_d:
         log.warning(f"Exec agent: builtin skill env inject failed: {_gse_d}")
 
@@ -1820,60 +1758,31 @@ if (_delivery_ctx or _pr_num) else "",
                           task_id=task_id or "", failure_info=_failure_info_arg)
     log.info(f"Exec agent: seq={seq} -> {new_status}, duration={duration}s, logs={len(agent_logs)}, result={result_text[:80]}\n")
 
-    # 所有回帖、部署登记与下游推进均由画布能力模块与连线承担
     if new_status == "completed" and not _asb_reason:
-        try:
-            from src.domains.runtime.pipeline.flow_orchestrator import run_flow_post_completion
-            _evt_payload = evt.get("payload") if isinstance(evt.get("payload"), dict) else {}
-            _flow_issue_num = _issue_num_from(issue_id) if issue_id else _evt_payload.get("issue_number", "")
-            _flow_pr_num = evt.get("_pr_sub_pr_number") or _evt_payload.get("pr_number") or ""
-            run_flow_post_completion(
-                _flow_graph_obj,
-                _flow_scene_id,
-                _flow_step_id,
-                repo_key=repo_key or "",
-                repository=repository or repo_key or "",
-                issue_id=issue_id or "",
-                issue_num=_flow_issue_num or "",
-                pr_num=_flow_pr_num or "",
-                title=str(evt.get("title") or _evt_payload.get("title") or ""),
-                account=str(evt.get("account") or ""),
-                agent_type=agent_type or "",
-                task_id=task_id or "",
-                event_seq=int(seq or 0),
-                result_text=final_text or result_text or "",
-                summary_text=result_text or final_text or "",
-                token=repo_gitcode_token or "",
-                source_tag="direct_executor",
-            )
-        except Exception as _fa_err:
-            log.warning(f"Exec agent: flow post-completion failed seq={seq}: {_fa_err}")
-            try:
-                from src.domains.runtime.pipeline.flow_orchestrator import enqueue_flow_pending_dispatch
-                _ep = evt.get("payload") if isinstance(evt.get("payload"), dict) else {}
-                enqueue_flow_pending_dispatch(
-                    flow_run_id=str(_ep.get("flow_run_id") or (f"run_{seq}" if seq else "")),
-                    repo_key=repo_key or "",
-                    scene_id=_flow_scene_id or "",
-                    step_id=_flow_step_id or "",
-                    event_seq=int(seq or 0),
-                    payload={
-                        "_outbox_kind": "post_completion",
-                        "issue_id": issue_id or "",
-                        "issue_num": str(_issue_num_from(issue_id) if issue_id else _ep.get("issue_number", "")),
-                        "pr_num": str(evt.get("_pr_sub_pr_number") or _ep.get("pr_number") or ""),
-                        "title": str(evt.get("title") or _ep.get("title") or ""),
-                        "account": str(evt.get("account") or ""),
-                        "repository": repository or repo_key or "",
-                        "agent_type": agent_type or "",
-                        "task_id": task_id or "",
-                        "result_text": (final_text or result_text or "")[:12000],
-                        "summary_text": (result_text or final_text or "")[:4000],
-                    },
-                    error=str(_fa_err),
-                )
-            except Exception as _ob_err:
-                log.debug(f"Exec agent: flow outbox enqueue failed seq={seq}: {_ob_err}")
+        from src.domains.runtime.engine.task_runner import TaskRunner
+        _evt_payload = evt.get("payload") if isinstance(evt.get("payload"), dict) else {}
+        _flow_issue_num = _issue_num_from(issue_id) if issue_id else _evt_payload.get("issue_number", "")
+        _flow_pr_num = evt.get("_pr_sub_pr_number") or _evt_payload.get("pr_number") or ""
+        TaskRunner.finalize_flow_completion(
+            _flow_graph_obj,
+            _flow_scene_id,
+            _flow_step_id,
+            repo_key=repo_key or "",
+            repository=repository or repo_key or "",
+            issue_id=issue_id or "",
+            issue_num=_flow_issue_num or "",
+            pr_num=_flow_pr_num or "",
+            title=str(evt.get("title") or _evt_payload.get("title") or ""),
+            account=str(evt.get("account") or ""),
+            agent_type=agent_type or "",
+            task_id=task_id or "",
+            event_seq=int(seq or 0),
+            result_text=final_text or result_text or "",
+            summary_text=result_text or final_text or "",
+            token=repo_gitcode_token or "",
+            flow_run_id=str(_evt_payload.get("flow_run_id") or ""),
+            source_tag="direct_executor",
+        )
 
     # 执行完成 → 同步 agent 结果到任务会话（用户「去对话」可见 agent 澄清/报告）
     # 独立于 _post_result_to_issue：agent 可能自己用 curl 发了 Issue 评论，
