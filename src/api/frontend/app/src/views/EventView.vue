@@ -1,8 +1,8 @@
 <template>
-  <div class="ev" :class="{ 'ev--embedded': props.embedded }">
+  <div class="ev" :class="{ 'ev--embedded': props.embedded, 'ev--logs': activeTab === 'logs' }">
     <!-- Issue #3812：会话失效软横幅（保留页面，给明确的重新登录入口） -->
     <div v-if="sessionExpired && !props.embedded" class="ev-session-banner">
-      <span>⚠ {{ tb('session_expired') }}</span>
+      <span><AGIcon name="warning" /> {{ tb('session_expired') }}</span>
       <button class="bt bt-p bt-s" @click="relogin">{{ tb('relogin') }}</button>
     </div>
     <template v-if="!props.embedded">
@@ -44,19 +44,19 @@
             </button></span
           >
           <!-- Flow 事件：展示当前 Flow 节点与进度；非 Flow 历史事件回退旧五阶段 -->
-          <template v-if="flowRun">
+          <template v-if="flowRun && !props.embedded">
             <span class="ev__stagebadge ev__stagebadge--flow">
               <span
                 class="ev__stagedot"
                 :style="{ background: flowStatusColor(data.status) }"
               ></span>
-              🤖 {{ agentName }}
+              <AGIcon name="agent" /> {{ agentName }}
             </span>
             <span class="ev__flowprogress">
               {{ flowRun.scene_name || 'Flow 流程' }} · {{ flowRun.steps_completed || 0 }}/{{ flowRun.steps_total || 0 }}
             </span>
           </template>
-          <template v-else-if="isPipelineEvent">
+          <template v-else-if="isPipelineEvent && !props.embedded">
             <span
               class="ev__stagebadge"
               :style="{ color: stageBadgeColor, borderColor: stageBadgeColor }"
@@ -78,7 +78,7 @@
               ></span>
             </span>
           </template>
-          <span v-else class="ev__nonpipeline">{{ t('non_pipeline_event') }}</span>
+          <span v-else-if="!props.embedded" class="ev__nonpipeline">{{ t('non_pipeline_event') }}</span>
           <span v-if="!props.embedded && data.nav_scope === 'issue' && data.nav_issue_id" class="ts t3 ev__navscope"
             >{{ t('nav_same_issue', { id: data.nav_issue_id }) }}</span
           >
@@ -113,7 +113,7 @@
         <!-- Flow 紧凑步骤条（独立 Event 页展示；嵌入 Pipeline 工作台时由上方 DAG 承担） -->
         <div v-if="flowAgentSteps.length && !props.embedded" class="ev__stepper">
           <div class="ev__stepper-meta">
-            <span class="ev__stepper-scene">🤖 {{ (flowRun && flowRun.scene_name) || 'Flow 流程' }}</span>
+            <span class="ev__stepper-scene"><AGIcon name="agent" /> {{ (flowRun && flowRun.scene_name) || 'Flow 流程' }}</span>
             <span
               class="ev__fp-badge"
               :class="'is-' + ((flowRun && flowRun.status) || 'pending')"
@@ -155,19 +155,21 @@
             role="tab"
             class="ev__tab"
             :class="{ 'is-active': activeTab === 'result' }"
+            :aria-selected="activeTab === 'result'"
             @click="switchTab('result')"
           >
-            📋 结果
-            <span class="ev__tab-pill" :class="'is-' + currentStatusKey">{{ currentStatusLabel }}</span>
+            <AGIcon name="clipboard" /> 结果
+            <span v-if="!props.embedded" class="ev__tab-pill" :class="'is-' + currentStatusKey">{{ currentStatusLabel }}</span>
           </button>
           <button
             type="button"
             role="tab"
             class="ev__tab"
             :class="{ 'is-active': activeTab === 'logs' }"
+            :aria-selected="activeTab === 'logs'"
             @click="switchTab('logs')"
           >
-            📜 日志
+            <AGIcon name="file" /> 日志
             <span v-if="data.status === 'running'" class="ev__tab-live">LIVE</span>
             <span v-else-if="taskLog.items.length" class="ev__tab-cnt">{{ taskLog.items.length }}</span>
           </button>
@@ -176,9 +178,10 @@
             role="tab"
             class="ev__tab"
             :class="{ 'is-active': activeTab === 'context' }"
+            :aria-selected="activeTab === 'context'"
             @click="switchTab('context')"
           >
-            🔗 上下文
+            <AGIcon name="link" /> 上下文
             <span v-if="stepContextBadgeCount > 0" class="ev__tab-cnt">{{ stepContextBadgeCount }}</span>
           </button>
           <button
@@ -188,7 +191,7 @@
             :class="{ 'is-active': convDrawerOpen }"
             @click="convDrawerOpen = !convDrawerOpen"
           >
-            💬 对话
+            <AGIcon name="message" /> 对话
             <span v-if="convMessages.length" class="ev__tab-cnt">{{ convMessages.length }}</span>
           </button>
         </div>
@@ -197,12 +200,15 @@
         <div class="ev__tabbody">
           <!-- Tab 1：结果（含内联路由决策卡 + 最终结论与产出） -->
           <div v-show="activeTab === 'result'" class="ev__tabpanel">
-            <div v-if="showDecisionTab" class="ev__dec-banner" :class="'is-' + stepDecisionView.verdictKind" style="margin-bottom: 12px">
+            <div v-if="showDecisionTab" class="ev__dec-banner" :class="'is-' + stepDecisionView.verdictKind">
               <div class="ev__dec-banner-top">
-                <span class="ev__dec-verdict">{{ stepDecisionView.verdictText }}</span>
-                <div style="display: flex; align-items: center; gap: 8px">
+                <span class="ev__dec-verdict">
+                  <AGIcon :name="stepDecisionView.verdictKind === 'pass' ? 'check' : stepDecisionView.verdictKind === 'fail' ? 'warning' : 'clock'" />
+                  {{ stepDecisionView.verdictText }}
+                </span>
+                <div class="ev__dec-actions">
                   <span class="ev__dec-mode">
-                    {{ stepDecisionView.routingMode === 'agent_decide' ? '🤖 Agent 自主决策' : '⚡ 自动流转' }}
+                    {{ stepDecisionView.routingMode === 'agent_decide' ? ' Agent 自主决策' : ' 自动流转' }}
                   </span>
                   <button
                     v-if="resolvedTaskId"
@@ -210,7 +216,7 @@
                     class="bt bt-o bt-s"
                     @click="openThinkingLogs"
                   >
-                    🧠 查看思考日志
+                    <AGIcon name="chip" /> 查看思考日志
                   </button>
                 </div>
               </div>
@@ -224,14 +230,14 @@
               </div>
               <div v-if="stepDecisionView.candidates.length" class="ev__dec-row">
                 <span class="ev__dec-k">候选分支：</span>
-                <span class="ev__upctx-chips" style="display: inline-flex">
+                <span class="ev__upctx-chips">
                   <span
                     v-for="c in stepDecisionView.candidates"
                     :key="c.id"
                     class="ev__upctx-chip"
                     :class="{ 'is-hit': stepDecisionView.targetIds.includes(c.id) }"
                   >
-                    {{ stepDecisionView.targetIds.includes(c.id) ? '✓ ' : '' }}{{ c.label || c.id }}
+                    <AGIcon v-if="stepDecisionView.targetIds.includes(c.id)" name="check" />{{ c.label || c.id }}
                   </span>
                 </span>
               </div>
@@ -239,8 +245,8 @@
             <div class="ev__resultcard">
               <div class="ev__rc-hdr">
                 <div class="ev__rc-title">
-                  <span>📋 {{ agentName }} · 运行结果</span>
-                  <span class="ev__ac-status" :class="'is-' + currentStatusKey">
+                  <span><AGIcon name="clipboard" /> <template v-if="!props.embedded">{{ agentName }} · </template>运行结果</span>
+                  <span v-if="!props.embedded" class="ev__ac-status" :class="'is-' + currentStatusKey">
                     {{ currentStatusLabel }}
                   </span>
                   <span v-if="data.duration" class="ts t3">{{ data.duration }}s</span>
@@ -252,21 +258,21 @@
                     title="复制完整排障诊断包（含状态、失败原因、修改文件与最近日志）"
                     @click="copyDiagnosticsBundle"
                   >
-                    🩺 复制诊断包
+                    <AGIcon name="shield" /> 复制诊断包
                   </button>
                   <button
                     type="button"
                     class="bt bt-o bt-s"
                     @click="switchTab('logs')"
                   >
-                    📜 查看执行日志
+                    <AGIcon name="file" /> 查看执行日志
                   </button>
                 </div>
               </div>
               <!-- 快捷遥测条（一目了然定位引擎/退出码/排队耗时/TaskID/改文件数） -->
               <div class="ev__telem-strip">
                 <span v-if="telemEngineSummary" class="ev__telem-chip" title="执行引擎与模型">
-                  ⚙️ {{ telemEngineSummary }}
+                  <AGIcon name="settings" /> {{ telemEngineSummary }}
                 </span>
                 <span
                   v-if="resolvedExitCode !== null"
@@ -277,10 +283,10 @@
                   Exit {{ resolvedExitCode }}
                 </span>
                 <span v-if="queueWaitSec !== null" class="ev__telem-chip" title="任务创建到开始执行的排队耗时">
-                  ⏱ 排队 {{ fmtSec(queueWaitSec) }}
+                  <AGIcon name="clock" /> 排队 {{ fmtSec(queueWaitSec) }}
                 </span>
                 <span v-if="data.duration" class="ev__telem-chip" title="实际执行耗时">
-                  ⚡ 执行 {{ fmtSec(data.duration) }}
+                  <AGIcon name="bolt" /> 执行 {{ fmtSec(data.duration) }}
                 </span>
                 <button
                   v-if="resolvedTaskId"
@@ -289,32 +295,32 @@
                   :title="'点击复制完整 Task ID: ' + resolvedTaskId"
                   @click="copyText(resolvedTaskId, '已复制 Task ID')"
                 >
-                  🆔 {{ shortId(resolvedTaskId) }}
+                  <AGIcon name="key" /> {{ shortId(resolvedTaskId) }}
                 </button>
                 <span
                   v-if="taskWroteFiles.length"
                   class="ev__telem-chip is-info"
                   title="本次任务修改的文件数量"
                 >
-                  📝 修改 {{ taskWroteFiles.length }} 文件
+                  <AGIcon name="edit" /> 修改 {{ taskWroteFiles.length }} 文件
                 </span>
                 <span
                   v-if="data.status_conflict"
                   class="ev__telem-chip is-warn"
                   title="事件状态与底层任务状态存在不一致"
                 >
-                  ⚠ 状态不一致
+                  <AGIcon name="warning" /> 状态不一致
                 </span>
               </div>
               <!-- 自循环拦截警告 -->
               <div v-if="data.self_loop_blocked" class="ev__diag-banner is-warn">
-                <b>🛑 自循环保护已拦截自动派发</b>
+                <b><AGIcon name="stop" /> 自循环保护已拦截自动派发</b>
                 <span v-if="data.self_loop_reason">：{{ data.self_loop_reason }}</span>
                 <div class="ev__diag-sub">系统检测到同一 Issue/事件类型可能陷入循环触发；如需强制继续，可点击顶部「清除自循环标记并重派」。</div>
               </div>
               <!-- 状态冲突提示 -->
               <div v-if="data.status_conflict" class="ev__diag-banner is-warn">
-                <b>⚠️ 事件状态与任务状态不一致</b>：Event 状态为 <code>{{ data.status || '—' }}</code>，底层 Task 状态为 <code>{{ (data.task && data.task.task_status) || data.task_status || '—' }}</code>
+                <b><AGIcon name="warning" /> 事件状态与任务状态不一致</b>：Event 状态为 <code>{{ data.status || '—' }}</code>，底层 Task 状态为 <code>{{ (data.task && data.task.task_status) || data.task_status || '—' }}</code>
                 <span v-if="data.status_source">（权威来源：{{ data.status_source }}）</span>
               </div>
               <!-- 非失败的异常/等待状态说明（中止/取消/排队中） -->
@@ -322,12 +328,12 @@
                 v-if="data.status === 'stopped' || data.status === 'cancelled'"
                 class="ev__diag-banner is-warn"
               >
-                <b>{{ data.status === 'stopped' ? '⏹ 任务已中止' : '⊘ 任务已取消' }}</b>
+                <b>{{ data.status === 'stopped' ? ' 任务已中止' : '⊘ 任务已取消' }}</b>
                 <span v-if="data.completion_reason"> · 原因：{{ data.completion_reason }}</span>
                 <div v-if="taskErrorsList.length" class="ev__diag-sub">{{ taskErrorsList.join('；') }}</div>
               </div>
               <div v-else-if="data.status === 'pending'" class="ev__diag-banner is-info">
-                <b>⏳ 任务排队等待调度中</b>
+                <b><AGIcon name="hourglass" /> 任务排队等待调度中</b>
                 <span v-if="resolvedTaskId"> · Task <code>{{ shortId(resolvedTaskId) }}</code></span>
                 <span v-else> · 尚未创建底层执行任务</span>
                 <span v-if="data.created_at"> · 创建于 {{ fmtLocalTime(data.created_at) }}</span>
@@ -341,7 +347,7 @@
               <!-- 修改文件清单（来自 /task-logs/{task_id}/info） -->
               <details v-if="taskWroteFiles.length" class="ev__wrotefiles">
                 <summary class="ev__wrotefiles-sum">
-                  <span>📝 本次任务修改的文件（{{ taskWroteFiles.length }}）</span>
+                  <span><AGIcon name="edit" /> 本次任务修改的文件（{{ taskWroteFiles.length }}）</span>
                 </summary>
                 <div class="ev__wrotefiles-list">
                   <div v-for="(wf, idx) in taskWroteFiles" :key="idx" class="ev__wf-row">
@@ -366,7 +372,7 @@
                     class="k-card"
                     @click="showKnowledgeDetail(scope)"
                   >
-                    <span class="k-card-label">{{ scopeIcons[scope] }} {{ scopeLabels[scope] }}</span>
+                    <span class="k-card-label"><AGIcon :name="scopeIcons[scope]" /> {{ scopeLabels[scope] }}</span>
                     <span class="k-card-summary">{{ knowledgeSummary(scope) }}</span>
                     <button class="k-card-x" @click.stop="quickDeleteKnowledge(scope)">&times;</button>
                   </div>
@@ -408,7 +414,7 @@
             <div class="ev__io-card">
               <div class="ev__io-col">
                 <div class="ev__io-hdr">
-                  <span class="ev__io-title">📥 输入 ← 上游</span>
+                  <span class="ev__io-title"><AGIcon name="inbox" /> 输入 ← 上游</span>
                   <span v-if="hasUpstreamContextData" class="ev__io-meta">
                     <template v-if="inputContextDirectUpstreams.length">{{ inputContextDirectUpstreams.length }} 上游</template>
                     <template v-if="inputContextDirectUpstreams.length && inputContextArtifactsCount"> · </template>
@@ -450,7 +456,7 @@
 
               <div class="ev__io-col ev__io-col--out">
                 <div class="ev__io-hdr">
-                  <span class="ev__io-title">📤 输出 → 下游</span>
+                  <span class="ev__io-title"><AGIcon name="send" /> 输出 → 下游</span>
                   <span v-if="currentStepOutputArtifactsCount" class="ev__io-meta">
                     {{ currentStepOutputArtifactsCount }} 交付物
                   </span>
@@ -481,43 +487,53 @@
               </div>
             </div>
 
-            <!-- 2. 完整 Prompt（单一真源 agent_tasks.prompt，默认折叠，按需展开/全屏） -->
-            <div class="ev-section ev__section ev__collapse-card" :class="{ 'is-open': promptExpanded }">
-              <div
-                class="ev__collapse-hdr"
-                role="button"
-                tabindex="0"
-                :aria-expanded="promptExpanded"
-                @click="promptExpanded = !promptExpanded"
-                @keydown.enter.prevent="promptExpanded = !promptExpanded"
-                @keydown.space.prevent="promptExpanded = !promptExpanded"
-              >
-                <span class="ev__collapse-chev" :class="{ 'is-open': promptExpanded }" aria-hidden="true">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="9 18 15 12 9 6" />
-                  </svg>
-                </span>
-                <span class="ev__collapse-title">📝 发送给 Agent 的完整 Prompt</span>
-                <span v-if="promptMeta" id="promptMeta" class="ev__collapse-meta">{{ promptMeta }}</span>
-                <div class="ev__collapse-actions">
-                  <span class="ev__collapse-pill">
-                    {{ promptExpanded ? '收起' : '展开查看' }}
-                  </span>
-                  <button
-                    type="button"
-                    class="ev__fsbtn"
-                    :title="t('fullscreen_title')"
-                    @click.stop="togglePromptFullscreen"
-                  >
-                    {{ t('fullscreen_btn') }}
+            <section class="ev__section ev__prompt-card">
+              <div class="ev__prompt-toolbar">
+                <button
+                  type="button"
+                  class="ev__prompt-toggle"
+                  :aria-expanded="promptExpanded"
+                  @click="promptExpanded = !promptExpanded"
+                >
+                  <AGIcon name="chevron" class="ev__prompt-chevron" :class="{ 'is-open': promptExpanded }" />
+                  <AGIcon name="file" />
+                  <span class="ev__prompt-title">{{ t('prompt_viewer_title') }}</span>
+                  <span v-if="promptMeta" class="ev__prompt-meta">{{ promptMeta }}</span>
+                </button>
+                <div class="ev__prompt-actions">
+                  <button type="button" class="ev__prompt-btn" :disabled="!promptRaw" @click="copyText(promptRaw)">
+                    <AGIcon name="clipboard" /> {{ t('prompt_copy') }}
+                  </button>
+                  <button ref="promptFullscreenButton" type="button" class="ev__prompt-btn" @click="openPromptFullscreen">
+                    <AGIcon name="maximize" /> {{ t('prompt_fullscreen') }}
                   </button>
                 </div>
               </div>
-              <div v-show="promptExpanded" class="ev__promptbody ev__promptbody--full ev__collapse-body">
-                <div class="ev__promptcontent">{{ promptContent || '暂无 Prompt 内容' }}</div>
+              <div v-show="promptExpanded" class="ev__promptbody ev__promptbody--full">
+                <pre class="ev__promptcontent">{{ promptContent }}</pre>
               </div>
-            </div>
+            </section>
 
+            <dialog ref="promptDialog" class="ev__prompt-dialog" :aria-label="t('prompt_viewer_title')">
+              <div class="ev__prompt-toolbar">
+                <div class="ev__prompt-heading">
+                  <AGIcon name="file" />
+                  <span class="ev__prompt-title">{{ t('prompt_viewer_title') }}</span>
+                  <span v-if="promptMeta" class="ev__prompt-meta">{{ promptMeta }}</span>
+                </div>
+                <div class="ev__prompt-actions">
+                  <button type="button" class="ev__prompt-btn" :disabled="!promptRaw" @click="copyText(promptRaw)">
+                    <AGIcon name="clipboard" /> {{ t('prompt_copy') }}
+                  </button>
+                  <button type="button" class="ev__prompt-btn" @click="closePromptFullscreen">
+                    <AGIcon name="minimize" /> {{ t('exit_fullscreen_title') }}
+                  </button>
+                </div>
+              </div>
+              <div class="ev__promptbody ev__promptbody--full" tabindex="0">
+                <pre class="ev__promptcontent">{{ promptContent }}</pre>
+              </div>
+            </dialog>
             <!-- 排障用原始数据（默认折叠收起） -->
             <details v-if="rawFailureInfoJson || rawPayloadJson" class="ev__io-anc" style="margin-top: 8px">
               <summary>调试信息（Event #{{ data.seq || '—' }} · {{ resolvedTaskId ? shortId(resolvedTaskId) : data.event_type || '—' }}）</summary>
@@ -607,7 +623,7 @@
     <Teleport to="body">
       <div v-if="redispatch.open" class="ev__glass-mask" @click.self="redispatch.open = false">
         <div class="ev__glass">
-          <div class="ev__glass-ic ev__glass-ic--orange">🔄</div>
+          <div class="ev__glass-ic ev__glass-ic--orange"><AGIcon name="refresh" /></div>
           <div>
             <div class="ev__glass-title">{{ t('redispatch_title') }}</div>
             <div class="ev__glass-sub">Seq #{{ redispatch.seq }}</div>
@@ -629,7 +645,7 @@
     <Teleport to="body">
       <div v-if="clearSelfLoop.open" class="ev__glass-mask" @click.self="clearSelfLoop.open = false">
         <div class="ev__glass">
-          <div class="ev__glass-ic ev__glass-ic--orange">🧹</div>
+          <div class="ev__glass-ic ev__glass-ic--orange"><AGIcon name="trash" /></div>
           <div>
             <div class="ev__glass-title">{{ t('clear_self_loop_title') }}</div>
             <div class="ev__glass-sub">Seq #{{ clearSelfLoop.seq }}</div>
@@ -658,7 +674,7 @@
     <Teleport to="body">
       <div v-if="a2aRedo.open" class="ev__glass-mask" @click.self="a2aRedo.open = false">
         <div class="ev__glass">
-          <div class="ev__glass-ic ev__glass-ic--blue">🤝</div>
+          <div class="ev__glass-ic ev__glass-ic--blue"><AGIcon name="link" /></div>
           <div>
             <div class="ev__glass-title">A2A 重新派发</div>
             <div class="ev__glass-sub">Seq #{{ a2aRedo.seq }}</div>
@@ -678,9 +694,9 @@
               ]"
               @click="pickA2aRedo(st.id)"
             >
-              <span class="ev__a2a-ic">🤖</span>
+              <span class="ev__a2a-ic"><AGIcon name="agent" /></span>
               <span class="ev__a2a-name">{{ st.label }}</span>
-              <span v-if="st.done" class="ev__a2a-warn">⚠ 已执行过，派发将重跑</span>
+              <span v-if="st.done" class="ev__a2a-warn"><AGIcon name="warning" /> 已执行过，派发将重跑</span>
               <span v-else-if="a2aRedo.sel === st.id" class="ev__a2a-cur">已选</span>
             </div>
           </div>
@@ -705,7 +721,7 @@
     <Teleport to="body">
       <div v-if="localRetry.open" class="ev__glass-mask" @click.self="localRetry.open = false">
         <div class="ev__glass">
-          <div class="ev__glass-ic ev__glass-ic--green">🖥</div>
+          <div class="ev__glass-ic ev__glass-ic--green"><AGIcon name="monitor" /></div>
           <div>
             <div class="ev__glass-title">{{ t('local_retry_title') }}</div>
             <div class="ev__glass-sub">Seq #{{ localRetry.seq }}</div>
@@ -783,6 +799,8 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
+import { iconHtml } from '../lib/uiIcons.js'
 import { openFeedbackDialog } from './entries/feedback-dialog'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi } from '../lib/viewRuntime'
@@ -941,6 +959,9 @@ const DEFAULTS = {
   redispatch_token_stale: '重派已发出，但任务凭据未能刷新：重跑时无法调用 grape CLI（git-repo / issues / a2a 等接口），请重建任务后再试',
   local_retry_toast_success: '已开始本机重试',
   local_retry_toast_failed: '本机重试失败：{msg}',
+  prompt_viewer_title: '发送给 Agent 的完整 Prompt',
+  prompt_copy: '复制原文',
+  prompt_fullscreen: '全屏',
   prompt_expand_hint: '展开查看接收上下文',
   loading_prompt: '加载中…',
   no_task: '无关联任务',
@@ -999,7 +1020,7 @@ watch(
   }
 )
 const FLOW_CAP_LABELS = {
-  workspace: '📂 代码仓库',
+  workspace: '代码仓库',
 }
 function flowCapLabel(id) {
   return FLOW_CAP_LABELS[id] || id
@@ -1137,7 +1158,7 @@ const flowAgentSteps = computed(() => {
     const code = Number(st.status || 0)
     const statusKey = code === 2 ? 'done' : code === 1 ? 'run' : code === 3 ? 'fail' : 'pending'
     const statusLabel =
-      code === 2 ? '✅ 已完成' : code === 1 ? '🔵 运行中' : code === 3 ? '❌ 失败' : '⏳ 待执行'
+      code === 2 ? '已完成' : code === 1 ? '运行中' : code === 3 ? '失败' : '待执行'
     const conc = extractStepConclusion(st)
     const routeObj = parseFlowRouteFromText(st.result || '')
     list.push({
@@ -1160,7 +1181,7 @@ const flowAgentSteps = computed(() => {
 })
 const flowOverallStatusLabel = computed(() => {
   const st = String((flowRun.value && flowRun.value.status) || '')
-  if (st === 'awaiting_approval') return '✋ 待批准'
+  if (st === 'awaiting_approval') return '待批准'
   if (st === 'completed') return '已完成'
   if (st === 'stopped') return '已中止'
   if (st === 'running') return '运行中'
@@ -1183,12 +1204,12 @@ const currentStatusKey = computed(() => {
 })
 const currentStatusLabel = computed(() => {
   const st = String((data.value && data.value.status) || '')
-  if (st === 'completed') return '✅ 已完成'
-  if (st === 'failed') return '❌ 失败'
-  if (st === 'running') return '🔵 运行中'
-  if (st === 'stopped') return '⏹ 已中止'
+  if (st === 'completed') return '已完成'
+  if (st === 'failed') return '失败'
+  if (st === 'running') return '运行中'
+  if (st === 'stopped') return '已中止'
   if (st === 'cancelled') return '⊘ 已取消'
-  return '⏳ 排队中'
+  return '排队中'
 })
 
 // ── 诊断遥测与排障元数据 ──
@@ -1342,33 +1363,33 @@ const stepDecisionView = computed(() => {
   const stCode = typeof st.status === 'number' ? st.status : -1
   const evSt = String((data.value && data.value.status) || '')
   let verdictKind = 'wait'
-  let verdictText = '⏳ 等待执行或判定中'
+  let verdictText = '等待执行或判定中'
   if (stCode === 3 || evSt === 'failed') {
     verdictKind = 'fail'
-    verdictText = '❌ 执行失败（未通过）'
+    verdictText = '执行失败（未通过）'
   } else if (stCode === 4 || evSt === 'stopped' || evSt === 'cancelled') {
     verdictKind = 'fail'
-    verdictText = '⏹ 已中止（未继续流转）'
+    verdictText = '已中止（未继续流转）'
   } else if (rd.passed === true) {
     verdictKind = 'pass'
-    verdictText = '✅ 决策通过 · 继续流转'
+    verdictText = '决策通过 · 继续流转'
   } else if (rd.passed === false) {
     verdictKind = 'fail'
     verdictText =
       rd.action === 'stop'
-        ? '🛑 决策未通过 · 主动终止流程'
-        : '⚠️ 决策未通过 · 路由已阻断'
+        ? '决策未通过 · 主动终止流程'
+        : '决策未通过 · 路由已阻断'
   } else if (flowRouteDecision.value) {
     if (flowRouteDecision.value.summary === '终止流程') {
       verdictKind = 'fail'
-      verdictText = '🛑 决策未通过 · 主动终止流程'
+      verdictText = '决策未通过 · 主动终止流程'
     } else {
       verdictKind = 'pass'
-      verdictText = '✅ 决策通过 · ' + flowRouteDecision.value.summary
+      verdictText = '决策通过 · ' + flowRouteDecision.value.summary
     }
   } else if (stCode === 2 || evSt === 'completed') {
     verdictKind = 'pass'
-    verdictText = '✅ 执行通过'
+    verdictText = '执行通过'
   }
   let targetsText = ''
   if (rd.action === 'stop') targetsText = '终止流程（无下游流转）'
@@ -1470,16 +1491,16 @@ function copyText(text, toastMsg) {
 function buildTaskInfoHtml(info) {
   if (!info) return ''
   const bits = []
-  if (resolvedTaskId.value) bits.push('🆔 ' + esc(shortId(resolvedTaskId.value)))
+  if (resolvedTaskId.value) bits.push(iconHtml('key') + ' ' + esc(shortId(resolvedTaskId.value)))
   if (info.agent_name)
     bits.push(
-      '🤖 ' +
+      iconHtml('agent') + ' ' +
         esc(info.agent_name) +
         (info.agent_version ? ' <span style="color:var(--t3)">v' + esc(info.agent_version) + '</span>' : '')
     )
   if (info.sandbox_provider)
     bits.push(
-      '🖥 ' +
+      iconHtml('monitor') + ' ' +
         esc(info.sandbox_provider) +
         (info.credential_uid8
           ? ' <span style="color:var(--t3)" title="Credential (systemctl: sandbox-worker-' +
@@ -1489,22 +1510,22 @@ function buildTaskInfoHtml(info) {
             '</span>'
           : '')
     )
-  if (info.sandbox_id) bits.push('🌐 ' + esc(info.sandbox_id))
-  if (info.device_name) bits.push('🖥 ' + esc(info.device_name))
-  if (info.last_ip) bits.push('🌐 ' + esc(info.last_ip))
-  if (info.owner_name) bits.push('👤 ' + esc(info.owner_name))
-  if (info.spec) bits.push('⚙️ ' + esc(info.spec))
+  if (info.sandbox_id) bits.push(iconHtml('globe') + ' ' + esc(info.sandbox_id))
+  if (info.device_name) bits.push(iconHtml('monitor') + ' ' + esc(info.device_name))
+  if (info.last_ip) bits.push(iconHtml('globe') + ' ' + esc(info.last_ip))
+  if (info.owner_name) bits.push(iconHtml('user') + ' ' + esc(info.owner_name))
+  if (info.spec) bits.push(iconHtml('settings') + ' ' + esc(info.spec))
   bits.push(logModelSegment(info))
   if (info.cpu_percent && !info.sandbox_provider)
-    bits.push('📊 CPU ' + Number(info.cpu_percent).toFixed(1) + '%')
+    bits.push(iconHtml('chart') + ' CPU ' + Number(info.cpu_percent).toFixed(1) + '%')
   if (info.memory_percent && !info.sandbox_provider)
-    bits.push('💾 MEM ' + Number(info.memory_percent).toFixed(1) + '%')
+    bits.push(iconHtml('disk') + ' MEM ' + Number(info.memory_percent).toFixed(1) + '%')
   if (info.disk_percent && !info.sandbox_provider)
-    bits.push('💿 DISK ' + Number(info.disk_percent).toFixed(1) + '%')
+    bits.push(iconHtml('disk') + ' DISK ' + Number(info.disk_percent).toFixed(1) + '%')
   if (info.load_avg && !info.sandbox_provider)
-    bits.push('📈 Load ' + esc(info.load_avg))
+    bits.push(iconHtml('trend') + ' Load ' + esc(info.load_avg))
   if (Array.isArray(info.wrote_files) && info.wrote_files.length)
-    bits.push('📝 改文件 ' + info.wrote_files.length)
+    bits.push('改文件 ' + info.wrote_files.length)
   return bits
     .map(function (b) {
       return '<span>' + b + '</span>'
@@ -2237,27 +2258,33 @@ function onInfoClick(ev) {
 // ── prompt 加载 ──
 const promptMeta = ref('')
 const promptContent = ref('')
+const promptRaw = ref('')
 let promptLoadedSeq = 0
 function loadEventPrompt() {
   const taskId = data.value.task && data.value.task.task_id
   const seq = data.value.seq
   if (!taskId) {
+    promptRaw.value = ''
     promptContent.value = t('no_task')
     promptMeta.value = ''
     return
   }
   if (promptLoadedSeq === seq) return
   promptLoadedSeq = seq
+  promptRaw.value = ''
+  promptMeta.value = ''
   promptContent.value = t('loading_prompt')
   getApi().get('/task-logs/' + encodeURIComponent(taskId) + '/info')
     .then(function (info) {
+      if (data.value.seq !== seq || data.value.task?.task_id !== taskId) return
       if (!info) {
         promptContent.value = t('load_failed')
         return
       }
       const prompt = info.prompt || ''
+      promptRaw.value = prompt
       const fullLen = info.prompt_full_length || 0
-      promptMeta.value = fullLen > 0 ? t('char_count', { len: fullLen }) : ''
+      promptMeta.value = prompt ? t('char_count', { len: fullLen || prompt.length }) : ''
       if (!prompt) promptContent.value = t('prompt_empty')
       else {
         const truncated =
@@ -2266,57 +2293,27 @@ function loadEventPrompt() {
       }
     })
     .catch(function (e) {
+      if (data.value.seq !== seq || data.value.task?.task_id !== taskId) return
       if (e && e.name === 'AbortError' && e.silent) return
       promptContent.value = t('load_failed')
     })
 }
-// prompt 卡片折叠 & 全屏
 const promptExpanded = ref(false)
-let promptFs = false
-let promptOrigParent = null
-function togglePromptFullscreen() {
-  if (!promptFs) {
-    promptExpanded.value = true
+const promptDialog = ref(null)
+const promptFullscreenButton = ref(null)
+function openPromptFullscreen() {
+  promptExpanded.value = true
+  if (typeof promptDialog.value.showModal === 'function') promptDialog.value.showModal()
+  else {
+    promptDialog.value.setAttribute('open', '')
+    promptDialog.value.querySelector('.ev__prompt-btn:last-child').focus()
   }
-  const body = document.querySelector('.ev__promptbody')
-  if (!body) return
-  if (!promptFs) {
-    body.style.display = ''
-    promptOrigParent = body.parentElement
-    const fs = document.createElement('div')
-    fs.id = 'promptFullscreen'
-    fs.style.cssText =
-      'position:fixed;inset:0;z-index:1001;background:#000;display:flex;flex-direction:column;box-sizing:border-box'
-    const bar = document.createElement('div')
-    bar.style.cssText =
-      'display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid #2a3140;flex-shrink:0'
-    const title = document.createElement('span')
-    title.style.cssText = 'font-size:13px;font-weight:600;color: var(--on-accent);margin-right:auto'
-    title.textContent = t('section_prompt')
-    const btn = document.createElement('button')
-    btn.textContent = t('fullscreen_restore_btn')
-    btn.style.cssText =
-      'border:1px solid #3a4150;background:transparent;color:#c8d0e0;border-radius:6px;padding:3px 10px;font-size:12px;cursor:pointer'
-    btn.onclick = togglePromptFullscreen
-    bar.appendChild(title)
-    bar.appendChild(btn)
-    fs.appendChild(bar)
-    body.style.maxHeight = 'none'
-    body.style.flex = '1'
-    body.style.borderRadius = '0'
-    fs.appendChild(body)
-    document.body.appendChild(fs)
-    promptFs = true
-  } else {
-    const fs = document.getElementById('promptFullscreen')
-    if (!fs) return
-    body.style.maxHeight = ''
-    body.style.flex = ''
-    body.style.borderRadius = ''
-    if (promptOrigParent) promptOrigParent.appendChild(body)
-    promptOrigParent = null
-    fs.remove()
-    promptFs = false
+}
+function closePromptFullscreen() {
+  if (typeof promptDialog.value.close === 'function') promptDialog.value.close()
+  else {
+    promptDialog.value.removeAttribute('open')
+    promptFullscreenButton.value.focus()
   }
 }
 
@@ -2913,6 +2910,10 @@ function navEvent(seq) {
       data.value = d
       lastFp = fingerprint(d)
       promptLoadedSeq = 0
+      promptRaw.value = ''
+      promptContent.value = ''
+      promptMeta.value = ''
+      if (activeTab.value === 'context') loadEventPrompt()
       loadConversation()
       startPoll(d)
       try {
@@ -3146,7 +3147,8 @@ const taskLog = reactive({
   taskId: '',
   seq: 0,
   following: false,
-  statusHtml: '',
+  statusText: '',
+  statusColor: 'var(--c-text-3)',
   infoHtml: '',
   items: [],
   expandAll: true,
@@ -3163,7 +3165,8 @@ let tlAborter = null
 const TL_POLL_INTERVAL_MS = 5000
 const TL_POLL_DEGRADE_MS = 15000
 function tlStatus(text, color) {
-  taskLog.statusHtml = '<span style="color:' + (color || 'var(--t3)') + '">' + esc(text) + '</span>'
+  taskLog.statusText = text
+  taskLog.statusColor = color || 'var(--c-text-3)'
 }
 function normalizeLogItem(payload, isInline) {
   if (!payload) return null
@@ -3284,116 +3287,77 @@ function summarizeToolInput(tool, input) {
     return ''
   }
 }
+function logTimeHtml(it) {
+  return '<span class="ev__tl-time">' + esc(it.time || '') + '</span>'
+}
+
 function renderCompactToolHtml(it) {
   const preview = summarizeToolInput(it.tool, it.input)
   let detailJson = ''
   try {
     detailJson = it.input ? JSON.stringify(it.input, null, 2) : ''
   } catch (_) {}
-  const timeHtml = it.time ? '<span class="ev__tl-time">' + esc(it.time) + '</span>' : ''
+  const timeHtml = logTimeHtml(it)
+  const content = '<span class="ev__tl-content"><span class="ev__tl-toolname">' + esc(it.tool) + '</span>' +
+    (preview ? ' <span class="ev__tl-toolpre">' + esc(preview) + '</span>' : '') + '</span>'
   if (!detailJson || detailJson === '{}') {
-    return (
-      '<div class="ev__tl-row ev__tl-tool">' +
-      timeHtml +
-      '🔧 <span class="ev__tl-toolname">' +
-      esc(it.tool) +
-      '</span></div>'
-    )
+    return '<div class="ev__tl-row ev__tl-tool">' + timeHtml + iconHtml('tool') + content + '</div>'
   }
-  return (
-    '<details class="ev__tl-tooldet"><summary>' +
-    timeHtml +
-    '🔧 <span class="ev__tl-toolname">' +
-    esc(it.tool) +
-    '</span>' +
-    (preview ? ' <span class="ev__tl-toolpre">' + esc(preview) + '</span>' : '') +
-    '</summary><pre class="ev__tl-toolpre-body">' +
-    esc(detailJson) +
-    '</pre></details>'
-  )
+  return '<details class="ev__tl-tooldet"><summary>' + timeHtml + iconHtml('chevron') +
+    content + '</summary><pre class="ev__tl-toolpre-body">' + esc(detailJson) + '</pre></details>'
 }
+
+const LOG_ICONS = {
+  error: 'x', stderr: 'x', warning: 'warning', warn: 'warning', 'task:retry': 'refresh',
+  reasoning: 'bulb', thinking: 'bulb', step_start: 'play', step_finish: 'check',
+  repo_base: 'folder', system: 'info', status: 'info', text: 'message',
+}
+
+const STAGE_LOG_MARKS = {
+  '\u23f3': ['clock', 'muted'],
+  '\u231b': ['hourglass', 'muted'],
+  '\u2705': ['check', 'success'],
+  '\u{1f680}': ['play', 'muted'],
+  '\u26a0': ['warning', 'warning'],
+  '\u274c': ['x', 'error'],
+}
+
 function tlLine(it) {
   const type = it.type || 'log'
-  const timeHtml = it.time ? '<span class="ev__tl-time">' + esc(it.time) + '</span>' : ''
+  const timeHtml = logTimeHtml(it)
   if (type === 'tool_use') return renderCompactToolHtml(it)
   if (type === 'tool_result') {
     const content = String(it.content || '')
     const preview = content.replace(/\s+/g, ' ').trim()
-    const head = (it.isError ? '❌ 工具报错' : '📤 工具返回') + (it.tool ? ' (' + it.tool + ')' : '')
-    const cls = it.isError ? 'ev__tl-tooldet is-err' : 'ev__tl-tooldet is-res'
+    const head = (it.isError ? '工具报错' : '工具返回') + (it.tool ? ' (' + it.tool + ')' : '')
+    const label = '<span class="ev__tl-toolname">' + esc(head) + '</span>'
     if (content.length <= 160 && !content.includes('\n')) {
-      return (
-        '<div class="ev__tl-row ' +
-        (it.isError ? 'ev__tl-errrow' : 'ev__tl-resrow') +
-        '">' +
-        timeHtml +
-        '<span class="ev__tl-toolname">' +
-        esc(head) +
-        '</span> <span style="white-space:pre-wrap;word-break:break-word">' +
-        esc(content) +
-        '</span></div>'
-      )
+      return '<div class="ev__tl-row ' + (it.isError ? 'ev__tl-errrow' : 'ev__tl-resrow') + '">' +
+        timeHtml + iconHtml(it.isError ? 'x' : 'file') + '<span class="ev__tl-content">' + label + ' ' + esc(content) + '</span></div>'
     }
-    return (
-      '<details class="' +
-      cls +
-      '"' +
-      (it.isError ? ' open' : '') +
-      '><summary>' +
-      timeHtml +
-      '<span class="ev__tl-toolname">' +
-      esc(head) +
-      '</span> <span class="ev__tl-toolpre">' +
+    return '<details class="ev__tl-tooldet ' + (it.isError ? 'is-err' : 'is-res') + '"' +
+      (it.isError ? ' open' : '') + '><summary>' + timeHtml + iconHtml('chevron') +
+      '<span class="ev__tl-content">' + label + ' <span class="ev__tl-toolpre">' +
       esc(preview.slice(0, 100) + (preview.length > 100 ? '…' : '')) +
-      '</span></summary><pre class="ev__tl-toolpre-body">' +
-      esc(content) +
-      '</pre></details>'
-    )
+      '</span></span></summary><pre class="ev__tl-toolpre-body">' + esc(content) + '</pre></details>'
   }
-  const icon =
-    type === 'error'
-      ? '❌'
-      : type === 'stderr'
-        ? '🔴'
-        : type === 'warning' || type === 'warn'
-          ? '⚠️'
-          : type === 'task:retry'
-            ? '↻'
-            : type === 'reasoning'
-              ? '🤔'
-              : type === 'step_start'
-                ? '▶'
-                : type === 'step_finish'
-                  ? '✅'
-                  : type === 'repo_base'
-                    ? '📦'
-                    : type === 'system' || type === 'status'
-                      ? 'ℹ️'
-                      : type === 'text'
-                        ? '💬'
-                        : '·'
-  const color =
-    type === 'error' || type === 'stderr'
-      ? '#ff6b6b'
-      : type === 'task:retry' || type === 'warning' || type === 'warn'
-        ? '#f5b041'
-        : type === 'reasoning'
-          ? '#a0aac0'
-          : type === 'repo_base' || type === 'system' || type === 'status'
-            ? '#8fa3bf'
-            : type === 'step_start' || type === 'step_finish'
-              ? '#7a85a0'
-              : '#e0e6f0'
-  return (
-    '<div class="ev__tl-row">' +
-    timeHtml +
-    icon +
-    ' <span style="color:' +
-    color +
-    ';white-space:pre-wrap;word-break:break-word">' +
-    esc(it.content || '') +
-    '</span></div>'
-  )
+  let content = String(it.content || '')
+  let icon = Object.prototype.hasOwnProperty.call(LOG_ICONS, type) ? LOG_ICONS[type] : 'dot'
+  let tone = isLogErrorItem(it) ? 'error' : isLogWarningItem(it) ? 'warning'
+    : type === 'step_finish' ? 'success' : type === 'text' ? 'normal' : 'muted'
+  // Only operational log prefixes are presentation markers; model output and raw log data remain intact.
+  if (['log', 'system', 'status', 'repo_base'].includes(type)) {
+    const leading = content.match(/^(\S+)[ \t]+/)
+    const prefix = leading && leading[1].replace(/\uFE0F/g, '')
+    const mark = prefix && Object.prototype.hasOwnProperty.call(STAGE_LOG_MARKS, prefix) && STAGE_LOG_MARKS[prefix]
+    if (mark) {
+      icon = mark[0]
+      tone = mark[1]
+      content = content.slice(leading[0].length)
+    }
+  }
+  return '<div class="ev__tl-row is-' + tone + '">' + timeHtml + iconHtml(icon) +
+    '<span class="ev__tl-content">' + esc(content) + '</span></div>'
 }
 function groupLogsBySteps(items) {
   const steps = []
@@ -3501,7 +3465,7 @@ const renderedTaskLogHtml = computed(() => {
         : taskLog.streamError
           ? '日志流连接失败：' + taskLog.streamError
           : '暂无日志记录'
-    return '<div style="color:#7a85a0;padding:12px 4px">' + esc(emptyMsg) + '</div>'
+    return '<div class="ev__tl-empty">' + esc(emptyMsg) + '</div>'
   }
   // 统一时间线视图：存在步骤分段时自动按步骤分组（默认全部展开展示完整原始日志）；无步骤分段时直接平铺原始日志
   const steps = groupLogsBySteps(all)
@@ -3516,21 +3480,21 @@ const renderedTaskLogHtml = computed(() => {
         .join(', ')
       const openAttr = taskLog.expandAll || st.hasError || kw ? ' open' : ''
       const badges =
-        (st.hasText ? '<span class="ev__tl-badge is-text">💬 含回复</span>' : '') +
-        (st.hasError ? '<span class="ev__tl-badge is-err">❌ 含错误</span>' : '') +
+        (st.hasText ? '<span class="ev__tl-badge is-text">' + iconHtml('message') + ' 含回复</span>' : '') +
+        (st.hasError ? '<span class="ev__tl-badge is-err">' + iconHtml('x') + ' 含错误</span>' : '') +
         (st.tokens ? '<span class="ev__tl-badge">' + esc(st.tokens) + '</span>' : '')
       const body = st.items.length
         ? st.items.map((it) => tlLine(it)).join('')
-        : '<div class="ev__tl-row" style="color:#7a85a0">（无工具调用或输出）</div>'
+        : '<div class="ev__tl-empty">（无工具调用或输出）</div>'
       return (
         '<details class="ev__tl-step"' +
         openAttr +
         '><summary class="ev__tl-stephdr">' +
-        '<span class="ev__tl-stepname">' +
+        iconHtml('chevron') + '<span class="ev__tl-stepname">' +
         esc(st.title) +
         '</span>' +
         (st.time ? '<span class="ev__tl-time">' + esc(st.time) + '</span>' : '') +
-        (toolSummary ? '<span class="ev__tl-steptools">🔧 ' + esc(toolSummary) + '</span>' : '') +
+        (toolSummary ? '<span class="ev__tl-steptools">' + iconHtml('tool') + ' ' + esc(toolSummary) + '</span>' : '') +
         badges +
         '</summary><div class="ev__tl-stepbody">' +
         body +
@@ -3554,10 +3518,10 @@ function logModelSegment(info) {
     // 空串（后端未附 model_state）同属缺省，不得拼接。
     if (!st || st === 'unknown')
       return (
-        '🧠 <span class="ts t3">' + esc(modelText(kv[0], kv[1])) + '</span>'
+        iconHtml('chip') + ' <span class="ts t3">' + esc(modelText(kv[0], kv[1])) + '</span>'
       )
     return (
-      '🧠 <span style="color:var(--t3)">' +
+      iconHtml('chip') + ' <span style="color:var(--t3)">' +
       esc(modelText('model', '模型')) +
       ' ' +
       esc(modelText(kv[0], kv[1])) +
@@ -3568,7 +3532,7 @@ function logModelSegment(info) {
   const top = ms.find(function (m) {
     return m && m.model === info.model
   }) || ms[0] || null
-  let out = '🧠 ' + esc(info.model)
+  let out = iconHtml('chip') + ' ' + esc(info.model)
   if (top && (top.input || top.output))
     out +=
       ' <span style="color:var(--t3)">· ↑' +
@@ -3941,7 +3905,10 @@ G.window.closeTaskLog = closeTaskLog
 // Esc 退出对话全屏
 function onFsKeydown(e) {
   if (e.key !== 'Escape') return
-  if (convFs.value) convFs.value = false
+  if (promptDialog.value?.hasAttribute('open')) {
+    e.preventDefault()
+    closePromptFullscreen()
+  } else if (convFs.value) convFs.value = false
 }
 
 onBeforeUnmount(function () {

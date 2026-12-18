@@ -1,51 +1,57 @@
 <template>
   <div class="ev__inlinelog tlv" :class="{ 'tlv--fs': fullscreen }">
     <div class="ev__tl-hdr ev__inlinelog-hdr">
-      <span class="ev__tl-title">
-        {{ taskLog.inline ? titleInline : titleRealtime }}
-        <span class="ev__tl-sub">· {{ displayTitle }}</span>
+      <div class="ev__tl-heading">
+        <span class="ev__tl-title">
+          <AGIcon name="file" />
+          {{ taskLog.inline ? titleInline : titleRealtime }}
+          <span class="ev__tl-sub">· {{ displayTitle }}</span>
       </span>
-      <span v-if="!taskLog.inline" class="ev__tl-status" v-html="taskLog.statusHtml"></span>
-      <span v-else class="ev__tl-count">{{ taskLog.inlineCount }}{{ countSuffix }}</span>
-      <button type="button" class="ev__tl-btn" title="复制日志" @click="$emit('copy')">
-        复制
-      </button>
-      <button type="button" class="ev__tl-btn" title="下载原始日志 (.log)" @click="$emit('export')">
-        ⬇ 导出
-      </button>
-      <button type="button" class="ev__tl-btn" title="复制完整诊断包" @click="$emit('copy-diagnostics')">
-        🩺 诊断包
-      </button>
-      <button
-        v-if="!taskLog.inline && killBtnVisible"
-        type="button"
-        class="ev__tl-btn ev__tl-kill"
-        title="终止当前任务"
-        @click="$emit('terminate')"
-      >
-        终止
-      </button>
-      <button
-        type="button"
-        class="ev__tl-btn"
-        :title="fullscreen ? '退出全屏' : '全屏查看日志'"
-        @click="fullscreen = !fullscreen"
-      >
-        {{ fullscreen ? '✕ 退出全屏' : '⛶ 全屏' }}
-      </button>
+      <span v-if="!taskLog.inline && taskLog.statusText" class="ev__tl-status" :style="{ color: taskLog.statusColor }"><AGIcon name="dot" /> {{ taskLog.statusText }}</span>
+      <span v-else-if="taskLog.inline" class="ev__tl-count">{{ taskLog.inlineCount }}{{ countSuffix }}</span>
+      </div>
+      <div class="ev__tl-actions">
+        <button type="button" class="ev__tl-btn" title="复制日志" @click="$emit('copy')">
+          <AGIcon name="clipboard" /> 复制
+        </button>
+        <button type="button" class="ev__tl-btn" title="下载原始日志 (.log)" @click="$emit('export')">
+          <AGIcon name="download" /> 导出
+        </button>
+        <button type="button" class="ev__tl-btn" title="复制完整诊断包" @click="$emit('copy-diagnostics')">
+          <AGIcon name="shield" /> 诊断包
+        </button>
+        <button
+          v-if="!taskLog.inline && killBtnVisible"
+          type="button"
+          class="ev__tl-btn ev__tl-kill"
+          title="终止当前任务"
+          @click="$emit('terminate')"
+        >
+          终止
+        </button>
+        <button
+          type="button"
+          class="ev__tl-btn"
+          :aria-pressed="fullscreen"
+          :title="fullscreen ? '退出全屏' : '全屏查看日志'"
+          @click="fullscreen = !fullscreen"
+        >
+          <AGIcon :name="fullscreen ? 'minimize' : 'maximize'" /> {{ fullscreen ? '退出全屏' : '全屏' }}
+        </button>
+      </div>
     </div>
 
     <div v-if="!taskLog.inline && taskLog.infoHtml" class="ev__tl-info" v-html="taskLog.infoHtml"></div>
 
     <div v-if="taskLog.streamError" class="ev__tl-diagbar is-err">
-      <span>❌ 日志流异常：{{ taskLog.streamError }}</span>
+      <span><AGIcon name="x" /> 日志流异常：{{ taskLog.streamError }}</span>
       <button
         v-if="!taskLog.streamPermanentError"
         type="button"
         class="ev__tl-diagbtn"
         @click="$emit('retry-stream')"
       >
-        🔄 重试连接
+        <AGIcon name="refresh" /> 重试连接
       </button>
     </div>
     <div
@@ -54,15 +60,15 @@
       :class="stats.errors > 0 ? 'is-err' : 'is-warn'"
     >
       <span>
-        <template v-if="stats.errors > 0">❌ 检测到 {{ stats.errors }} 条错误</template>
-        <template v-if="stats.warnings > 0">{{ stats.errors > 0 ? ' · ' : '' }}⚠️ {{ stats.warnings }} 条警告/重试</template>
+        <template v-if="stats.errors > 0"><AGIcon name="x" /> 检测到 {{ stats.errors }} 条错误</template>
+        <template v-if="stats.warnings > 0">{{ stats.errors > 0 ? ' · ' : '' }}<AGIcon name="warning" /> {{ stats.warnings }} 条警告/重试</template>
       </span>
       <button
         type="button"
         class="ev__tl-diagbtn"
         @click="$emit('update:level', taskLog.level === 'error' ? 'all' : 'error')"
       >
-        {{ taskLog.level === 'error' ? '显示全部日志' : '🎯 只看错误/警告' }}
+        {{ taskLog.level === 'error' ? '显示全部日志' : ' 只看错误/警告' }}
       </button>
     </div>
 
@@ -72,53 +78,61 @@
           type="button"
           class="ev__tl-fchip"
           :class="{ 'is-active': taskLog.level === 'all' }"
+          :aria-pressed="taskLog.level === 'all'"
           :title="hasGroupedSteps ? (taskLog.level === 'all' ? (taskLog.expandAll ? '点击折叠所有步骤' : '点击展开所有步骤') : '显示全部日志') : '显示全部日志'"
           @click="$emit('click-all')"
         >
-          <template v-if="hasGroupedSteps">{{ taskLog.expandAll ? '▾ ' : '▸ ' }}</template>全部 ({{ taskLog.items.length }})
+          <AGIcon v-if="hasGroupedSteps" :name="taskLog.expandAll ? 'chevron-down' : 'chevron'" />全部 ({{ taskLog.items.length }})
         </button>
         <button
           v-if="stats.reasoning > 0 || taskLog.level === 'reasoning'"
           type="button"
           class="ev__tl-fchip"
           :class="{ 'is-active': taskLog.level === 'reasoning' }"
+          :aria-pressed="taskLog.level === 'reasoning'"
           @click="$emit('update:level', 'reasoning')"
         >
-          🧠 思考 ({{ stats.reasoning }})
+          <AGIcon name="chip" /> 思考 ({{ stats.reasoning }})
         </button>
         <button
           type="button"
           class="ev__tl-fchip"
           :class="{ 'is-active': taskLog.level === 'tool' }"
+          :aria-pressed="taskLog.level === 'tool'"
           @click="$emit('update:level', 'tool')"
         >
-          🔧 工具 ({{ stats.tools }})
+          <AGIcon name="tool" /> 工具 ({{ stats.tools }})
         </button>
         <button
           type="button"
           class="ev__tl-fchip"
           :class="{ 'is-active': taskLog.level === 'text' }"
+          :aria-pressed="taskLog.level === 'text'"
           @click="$emit('update:level', 'text')"
         >
-          💬 输出 ({{ stats.texts }})
+          <AGIcon name="message" /> 输出 ({{ stats.texts }})
         </button>
         <button
           v-if="stats.errors + stats.warnings > 0 || taskLog.level === 'error'"
           type="button"
           class="ev__tl-fchip is-err"
           :class="{ 'is-active': taskLog.level === 'error' }"
+          :aria-pressed="taskLog.level === 'error'"
           @click="$emit('update:level', 'error')"
         >
-          ❌ 错误/警告 ({{ stats.errors + stats.warnings }})
+          <AGIcon name="x" /> 错误/警告 ({{ stats.errors + stats.warnings }})
         </button>
       </div>
+      <label class="ev__tl-search-wrap"><AGIcon name="search" />
       <input
         :value="taskLog.search"
-        type="text"
+        type="search"
         class="ev__tl-search"
+        aria-label="过滤日志"
         placeholder="过滤关键词（如 error / 命令 / 文件名）..."
         @input="$emit('update:search', $event.target.value.trim())"
       />
+      </label>
     </div>
 
     <div ref="bodyEl" class="ev__tl-body ev__inlinelog-body">
@@ -128,6 +142,7 @@
 </template>
 
 <script setup>
+import AGIcon from './ui/AGIcon.vue'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 
 const props = defineProps({
@@ -172,361 +187,185 @@ defineExpose({ bodyEl, fullscreen })
 
 <style scoped>
 .ev__inlinelog {
-  flex: 1;
-  min-height: 360px;
   display: flex;
-  flex-direction: column;
-  border-radius: 10px;
-  border: 1px solid var(--b, rgba(0, 0, 0, 0.12));
-  overflow: hidden;
-  background: #0d1117;
-}
-.ev__inlinelog-hdr {
-  background: #161b26;
-  color: #e2e8f0;
-  border-bottom-color: rgba(255, 255, 255, 0.08);
-}
-.ev__inlinelog-body {
   flex: 1;
-  min-height: 280px;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 360px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-card);
+  background: var(--c-bg-elevated);
+  color: var(--c-text);
+  overflow: hidden;
 }
 .ev__tl-hdr {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  gap: 8px 16px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--c-border);
+}
+.ev__tl-heading, .ev__tl-actions {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 10px 14px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  flex-shrink: 0;
+  min-width: 0;
 }
+.ev__tl-heading { flex: 1 1 300px; }
 .ev__tl-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #e2e8f0;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 14px;
+  font-weight: 650;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.ev__tl-sub {
-  color: #94a3b8;
-  font-weight: 400;
+.ev__tl-sub { color: var(--c-text-2); font-size: 12px; font-weight: 400; min-width:0; }
+.ev__tl-status, .ev__tl-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--c-text-3);
+  font-size: 12px;
 }
-.ev__tl-status {
-  font-size: 11px;
-  margin-left: auto;
-  color: #cbd5e1;
-}
-.ev__tl-count {
-  font-size: 11px;
-  margin-left: auto;
-  color: #94a3b8;
-}
-.ev__tl-btn {
-  border: 1px solid color-mix(in srgb, var(--a, #3b82f6) 42%, transparent);
-  background: transparent;
-  color: var(--a, #60a5fa);
-  border-radius: 999px;
-  padding: 3px 12px;
+.ev__tl-status .ui-icon { width: 8px; height: 8px; }
+.ev__tl-btn, .ev__tl-diagbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 9px;
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-control);
+  background: var(--c-bg-elevated);
+  color: var(--c-text-2);
   font-size: 12px;
   cursor: pointer;
-  transition:
-    background 0.18s,
-    color 0.18s,
-    border-color 0.18s;
+  white-space: nowrap;
 }
-.ev__tl-btn:hover {
-  background: var(--a, #3b82f6);
-  border-color: var(--a, #3b82f6);
-  color: var(--on-accent, #fff);
-}
-.ev__tl-kill {
-  border-color: color-mix(in srgb, var(--r, #ef4444) 55%, transparent);
-  color: var(--r, #f87171);
-}
-.ev__tl-kill:hover {
-  background: var(--r, #ef4444);
-  border-color: var(--r, #ef4444);
-  color: var(--on-accent, #fff);
-}
+.ev__tl-btn:hover, .ev__tl-diagbtn:hover { border-color:var(--c-accent); color:var(--c-accent); background:var(--hover-row); }
+.ev__tl-kill { color: var(--c-danger); }
+.ev__tl-kill:hover { color: var(--c-danger); border-color: var(--c-danger); background: var(--c-danger-soft); }
 .ev__tl-info {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding: 7px 14px;
-  background: #111621;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  flex-shrink: 0;
-  font-size: 11px;
-  color: #94a3b8;
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  flex-shrink:0;
+  gap: 6px 16px;
+  padding:8px 14px;
+  border-bottom:1px solid var(--c-border);
+  color:var(--c-text-2);
+  font-size:12px;
+  overflow-wrap:anywhere;
 }
-.ev__tl-diagbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 500;
-}
-.ev__tl-diagbar.is-err {
-  background: rgba(239, 68, 68, 0.16);
-  color: #fca5a5;
-  border-bottom: 1px solid rgba(239, 68, 68, 0.3);
-}
-.ev__tl-diagbar.is-warn {
-  background: rgba(245, 158, 11, 0.16);
-  color: #fcd34d;
-  border-bottom: 1px solid rgba(245, 158, 11, 0.3);
-}
-.ev__tl-diagbtn {
-  padding: 2px 8px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: rgba(255, 255, 255, 0.08);
-  color: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-.ev__tl-diagbtn:hover {
-  background: rgba(255, 255, 255, 0.18);
-}
+:deep(.ev__tl-info > span) { display:inline-flex; align-items:center; flex-wrap:wrap; gap:4px; min-width:0; }
+.ev__tl-diagbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:8px 14px; font-size:12px; border-bottom:1px solid var(--c-border); }
+.ev__tl-diagbar.is-err { background:var(--c-danger-soft); color:var(--c-danger); }
+.ev__tl-diagbar.is-warn { background:var(--c-warning-soft); color:var(--c-warning); }
 .ev__tl-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 14px;
-  background: #161b26;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  flex-wrap: wrap;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  flex-shrink:0;
+  gap:8px 12px;
+  padding:8px 14px;
+  border-bottom:1px solid var(--c-border);
 }
-.ev__tl-filters {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
+.ev__tl-filters { display:flex; align-items:center; flex-wrap:wrap; gap:4px; }
 .ev__tl-fchip {
-  padding: 3px 8px;
-  border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  background: transparent;
-  color: #94a3b8;
-  font-size: 11px;
-  cursor: pointer;
-  transition: all 0.15s;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  min-height:28px;
+  padding:4px 8px;
+  border:1px solid transparent;
+  background:transparent;
+  border-radius:var(--r-control);
+  color:var(--c-text-2);
+  font-size:12px;
+  cursor:pointer;
 }
-.ev__tl-fchip:hover {
-  color: #f1f5f9;
-  border-color: rgba(148, 163, 184, 0.5);
-}
-.ev__tl-fchip.is-active {
-  background: rgba(59, 130, 246, 0.24);
-  border-color: rgba(59, 130, 246, 0.55);
-  color: #e0f2fe;
-}
-.ev__tl-fchip.is-err.is-active {
-  background: rgba(239, 68, 68, 0.26);
-  border-color: rgba(239, 68, 68, 0.6);
-  color: #fee2e2;
-}
-.ev__tl-search {
-  min-width: 220px;
-  max-width: 320px;
-  flex: 1;
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 7px;
-  padding: 4px 10px;
-  color: #e0e6f0;
-  font-size: 12px;
-  outline: none;
-}
-.ev__tl-search:focus {
-  border-color: #5b9eff;
-}
+.ev__tl-fchip:hover { background:var(--hover-row); color:var(--c-text); }
+.ev__tl-fchip.is-active { background:var(--c-accent-soft); color:var(--c-accent); border-color:var(--c-accent); font-weight:600; }
+.ev__tl-fchip.is-err.is-active { color:var(--c-danger); border-color:var(--c-danger); background:var(--c-danger-soft); }
+.ev__tl-search-wrap { display:flex; align-items:center; gap:7px; flex:0 1 320px; min-width:0; min-height:30px; padding:0 8px; border:1px solid var(--c-border); border-radius:var(--r-control); color:var(--c-text-3); background:var(--c-bg-elevated); }
+.ev__tl-search-wrap:focus-within { border-color:var(--c-accent); }
+.ev__tl-search { width:100%; min-width:0; background:transparent; border:0; outline:0; padding:5px 0; color:var(--c-text); font-size:12px; }
+.ev__tl-search::placeholder { color:var(--c-text-3); }
+.ev__tl-btn:focus-visible, .ev__tl-fchip:focus-visible, .ev__tl-diagbtn:focus-visible { outline:2px solid var(--c-accent); outline-offset:2px; }
 .ev__tl-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  background: #000;
-  color: var(--on-accent, #f1f5f9);
-  padding: 14px 18px;
-  font-size: 15px;
-  font-family:
-    'JetBrains Mono', 'Fira Code', 'Cascadia Code', 'Source Code Pro', 'SF Mono', Consolas,
-    'Liberation Mono', Menlo, monospace;
-  line-height: 1.75;
-  letter-spacing: 0.2px;
+  flex:1;
+  min-height:0;
+  min-width:0;
+  overflow:auto;
+  padding:10px 12px;
+  background:var(--c-bg);
+  color:var(--c-text);
+  font-size:13px;
+  font-family:ui-monospace,'Cascadia Code',Consolas,Menlo,monospace;
+  line-height:1.65;
+  scrollbar-color:var(--b-strong) var(--c-bg);
 }
-:deep(.ev__tl-time) {
-  color: #7a85a0;
-  margin-right: 6px;
-  font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+:deep(.ev__tl-empty) { color:var(--c-text-3); padding:12px 8px; }
+:deep(.ev__tl-time) { font-size:11px; color:var(--c-text-3); font-variant-numeric:tabular-nums; white-space:nowrap; }
+:deep(.ev__tl-row), :deep(.ev__tl-tooldet > summary) {
+  display:grid;
+  grid-template-columns:68px 16px minmax(0,1fr);
+  gap:6px;
+  align-items:baseline;
+  padding:5px 8px;
+  line-height:1.6;
+  min-width:0;
 }
-:deep(.ev__tl-row) {
-  margin-bottom: 6px;
-  line-height: 1.55;
-}
-:deep(.ev__tl-toolname) {
-  color: #5b9eff;
-  font-weight: 600;
-}
-:deep(.ev__tl-toolpre) {
-  color: #9aa7bf;
-  font-size: 12px;
-  margin-left: 6px;
-}
-:deep(.ev__tl-tooldet) {
-  margin-bottom: 6px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.03);
-  padding: 4px 8px;
-}
-:deep(.ev__tl-tooldet > summary) {
-  cursor: pointer;
-  list-style: none;
-  font-size: 13px;
-}
-:deep(.ev__tl-tooldet.is-err) {
-  border-left: 3px solid #ef4444;
-  background: rgba(239, 68, 68, 0.08);
-}
-:deep(.ev__tl-tooldet.is-res) {
-  border-left: 3px solid #38bdf8;
-}
-:deep(.ev__tl-errrow) {
-  color: #fca5a5;
-}
-:deep(.ev__tl-resrow) {
-  color: #bae6fd;
-}
-:deep(.ev__tl-toolpre-body) {
-  margin: 6px 0 2px 20px;
-  padding: 8px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.3);
-  color: #b8c2d6;
-  font-size: 12px;
-  white-space: pre-wrap;
-  word-break: break-all;
-  max-height: 260px;
-  overflow: auto;
-}
-:deep(.ev__tl-step) {
-  margin-bottom: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.025);
-  overflow: hidden;
-}
-:deep(.ev__tl-stephdr) {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 8px 12px;
-  cursor: pointer;
-  background: rgba(255, 255, 255, 0.03);
-  font-size: 13px;
-}
-:deep(.ev__tl-stepname) {
-  font-weight: 700;
-  color: #e2e8f0;
-}
-:deep(.ev__tl-steptools) {
-  color: #7dd3fc;
-  font-size: 12px;
-}
-:deep(.ev__tl-badge) {
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #cbd5e1;
-}
-:deep(.ev__tl-badge.is-text) {
-  background: rgba(34, 197, 94, 0.18);
-  color: #86efac;
-}
-:deep(.ev__tl-badge.is-err) {
-  background: rgba(239, 68, 68, 0.22);
-  color: #fca5a5;
-}
-:deep(.ev__tl-stepbody) {
-  padding: 8px 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-}
-:deep(.ev__tl-foldgroup) {
-  margin: 8px 0;
-  border: 1px dashed rgba(255, 255, 255, 0.16);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.02);
-}
-:deep(.ev__tl-foldgroup > summary) {
-  padding: 7px 12px;
-  cursor: pointer;
-  font-size: 12px;
-  color: #94a3b8;
-}
-:deep(.ev__tl-msg) {
-  margin: 10px 0;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(30, 41, 59, 0.65);
-  overflow: hidden;
-}
-:deep(.ev__tl-msg.is-text) {
-  border-color: rgba(59, 130, 246, 0.35);
-}
-:deep(.ev__tl-msg.is-err) {
-  border-color: rgba(239, 68, 68, 0.45);
-  background: rgba(127, 29, 29, 0.28);
-}
-:deep(.ev__tl-msg.is-warn) {
-  border-color: rgba(245, 158, 11, 0.4);
-}
-:deep(.ev__tl-msghdr) {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #cbd5e1;
-  background: rgba(255, 255, 255, 0.04);
-}
-:deep(.ev__tl-msgbody) {
-  padding: 10px 12px;
-  color: #f1f5f9;
-  font-size: 13px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
+:deep(.ev__tl-row > .ui-icon), :deep(.ev__tl-tooldet > summary > .ui-icon) { align-self:start; margin-top:4px; color:var(--c-text-3); }
+:deep(.ev__tl-content) { min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+:deep(.ev__tl-row.is-error), :deep(.ev__tl-errrow) { color:var(--c-danger); }
+:deep(.ev__tl-row.is-warning) { color:var(--c-warning); }
+:deep(.ev__tl-row.is-success > .ui-icon) { color:var(--c-success); }
+:deep(.ev__tl-row.is-error > .ui-icon) { color:var(--c-danger); }
+:deep(.ev__tl-row.is-warning > .ui-icon) { color:var(--c-warning); }
+:deep(.ev__tl-row.is-muted) { color:var(--c-text-2); }
+:deep(.ev__tl-toolname) { color:var(--c-accent); font-weight:600; }
+:deep(.ev__tl-errrow .ev__tl-toolname), :deep(.ev__tl-tooldet.is-err .ev__tl-toolname) { color:var(--c-danger); }
+:deep(.ev__tl-toolpre) { color:var(--c-text-2); overflow-wrap:anywhere; }
+:deep(.ev__tl-tooldet) { border-top:1px solid var(--c-border); min-width:0; }
+:deep(.ev__tl-tooldet > summary) { cursor:pointer; list-style:none; }
+:deep(.ev__tl-tooldet > summary:hover) { background:var(--hover-row); }
+:deep(.ev__tl-tooldet > summary::-webkit-details-marker), :deep(.ev__tl-stephdr::-webkit-details-marker) { display:none; }
+:deep(.ev__tl-tooldet[open] > summary > .ui-icon), :deep(.ev__tl-step[open] > summary > .ui-icon) { transform:rotate(90deg); }
+:deep(.ev__tl-toolpre-body) { margin:0 8px 8px 98px; padding:8px 10px; border:1px solid var(--c-border); border-radius:var(--r-control); background:var(--c-bg); color:var(--c-text); font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow:auto; }
+:deep(.ev__tl-step) { margin-bottom:8px; border:1px solid var(--c-border); border-radius:var(--r-card); background:var(--c-bg-elevated); overflow:hidden; }
+:deep(.ev__tl-stephdr) { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 10px; cursor:pointer; background:var(--c-bg-elevated); font-size:12px; list-style:none; }
+:deep(.ev__tl-stephdr:hover) { background:var(--hover-row); }
+:deep(.ev__tl-stephdr > .ui-icon) { color:var(--c-text-3); }
+:deep(.ev__tl-stepname) { font-weight:650; color:var(--c-text); }
+:deep(.ev__tl-steptools) { color:var(--c-accent); overflow-wrap:anywhere; }
+:deep(.ev__tl-badge) { display:inline-flex; align-items:center; gap:4px; padding:1px 6px; border-radius:var(--r-control); background:var(--chip-bg); color:var(--c-text-2); font-size:11px; }
+:deep(.ev__tl-badge.is-text) { background:var(--c-success-soft); color:var(--c-success); }
+:deep(.ev__tl-badge.is-err) { background:var(--c-danger-soft); color:var(--c-danger); }
+:deep(.ev__tl-stepbody) { border-top:1px solid var(--c-border); padding:4px 2px; }
 .tlv--fs {
-  position: fixed;
-  inset: 16px;
-  z-index: 1200;
-  background: var(--bg, #0f172a);
-  border-radius: 12px;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
-  display: flex;
-  flex-direction: column;
-  height: calc(100vh - 32px) !important;
-  max-height: none !important;
+  position:fixed;
+  inset:16px;
+  z-index:1200;
+  border-radius:var(--r-card);
+  box-shadow:var(--shadow-2);
+  height:calc(100vh - 32px) !important;
+  max-height:none !important;
 }
-.tlv--fs .ev__inlinelog-body {
-  flex: 1 1 auto;
-  max-height: none !important;
-}
-@media (max-width: 720px) {
-  .ev__tl-search {
-    min-width: 0;
-    width: 100%;
-    max-width: none;
-  }
+.tlv--fs .ev__inlinelog-body { flex:1 1 auto; max-height:none !important; }
+@media (max-width:720px) {
+  .ev__tl-search-wrap { flex:1 1 100%; }
+  .ev__tl-body { padding:8px; }
+  :deep(.ev__tl-row), :deep(.ev__tl-tooldet > summary) { grid-template-columns:56px 12px minmax(0,1fr); gap:4px; padding-inline:5px; }
+  :deep(.ev__tl-toolpre-body) { margin-left:77px; }
 }
 </style>
