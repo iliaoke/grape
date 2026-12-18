@@ -19,6 +19,7 @@ from src.api.deps import (
 )
 from src.domains.runtime.runtime_db import get_runtime_db as _get_db
 from src.kernel.config import log
+from src.kernel.mysql_compat import get_db_backend
 
 router = APIRouter(prefix="/api/approvals", tags=["approvals"])
 
@@ -60,6 +61,11 @@ def _ensure_table(db, db_lock) -> None:
                 )
                 """
             )
+            if get_db_backend() == "sqlite":
+                c.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_flow_approvals_repo_status_created "
+                    "ON flow_approvals(LOWER(repo_key), status, created_at DESC)"
+                )
             db.commit()
         finally:
             c.close()

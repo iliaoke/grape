@@ -13,6 +13,7 @@ log = logging.getLogger(__name__)
 # 渠道租约表（grape_t_channel_lease）归 mgmt：归属判定的两条只读语句在该域 public，
 # 本模块只传「自己这条连接」当执行上下文（单库/测试拓扑复用，自有 DSN 由该域接管）。
 from src.domains.mgmt import public as _mgmt_public
+from src.kernel.mysql_compat import get_db_backend
 from src.kernel.user_ids import norm_uid
 
 _TABLE = "grape_t_channel_outbound_card"
@@ -389,9 +390,14 @@ def expire_overdue(now: Optional[str] = None) -> int:
     now = now or _now_str()
     conn = _conn()
     try:
+        overdue = "status IN ('pending','sending') AND expires_at<>'' AND expires_at<=?"
+        # SQLite takes the writer lock even when an UPDATE matches nothing.
+        if get_db_backend() == "sqlite" and not conn.execute(
+            f"SELECT 1 FROM {_TABLE} WHERE {overdue} LIMIT 1", (now,)
+        ).fetchone():
+            return 0
         cur = conn.execute(
-            f"UPDATE {_TABLE} SET status='expired', updated_at=? "
-            "WHERE status IN ('pending','sending') AND expires_at<>'' AND expires_at<=?",
+            f"UPDATE {_TABLE} SET status='expired', updated_at=? WHERE {overdue}",
             (now, now))
         conn.commit()
         return (getattr(cur, "rowcount", 0) or 0)
@@ -687,7 +693,7 @@ class OutboxConsumer:
 
     async def run_once(self) -> int:
         self._round = getattr(self, "_round", 0) + 1
-        expire_overdue()
+        await asyncio.to_thread(expire_overdue)
         if PURGE_EVERY_ROUNDS > 0 and self._round % PURGE_EVERY_ROUNDS == 0:
             try:
                 deleted = await asyncio.to_thread(purge_old_rows)
