@@ -18,7 +18,7 @@
         </div>
         <div id="lobbyOrgDropdown" class="lv-drop">
           <button id="lobbyOrgBtn" class="lv-btn" @click="toggleOrg()">
-            <span class="lv-emoji">🏢</span>
+            <span class="lv-emoji"><AGIcon name="building" /></span>
             <span class="lobby-org-name" id="lobbyOrgName">{{ tGlobal('organizations.my_orgs') }}</span>
           </button>
           <div id="lobbyOrgMenu" class="lv-menu" style="display: none"></div>
@@ -78,6 +78,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { getApi } from '../lib/viewRuntime'
 import { computed, onMounted, ref } from 'vue'
 import BindDialog from '../components/BindDialog.vue'
@@ -252,7 +253,7 @@ defineExpose({ openBind })
 }
 .lv-lang .lang-btn {
   padding: 3px 12px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   font-size: 12px;
   font-weight: 500;
   border: none;
@@ -307,7 +308,7 @@ defineExpose({ openBind })
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #34c759, #30d158);
+  background: var(--g);
   display: flex;
   align-items: center;
   justify-content: center;

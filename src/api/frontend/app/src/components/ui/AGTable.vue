@@ -59,7 +59,7 @@ tbody tr:last-child td {
   border-bottom: none;
 }
 tbody tr:hover {
-  background: var(--glass-bg);
+  background: var(--hover-row);
 }
 .a-table__empty {
   text-align: center;

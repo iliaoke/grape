@@ -6,10 +6,10 @@
 
         <!-- 任务上下文卡片（feedback-task-context：失败事件触发时自动搜集） -->
         <div v-if="contextState === 'loading'" class="fb-ctx fb-ctx-loading">
-          📋 {{ tOr('context_loading', '正在获取任务上下文...') }}
+          <AGIcon name="clipboard" /> {{ tOr('context_loading', '正在获取任务上下文...') }}
         </div>
         <div v-else-if="contextState === 'error'" class="fb-ctx fb-ctx-error">
-          ⚠️
+          <AGIcon name="warning" />
           {{
             tOr(
               'context_failed',
@@ -19,7 +19,7 @@
         </div>
         <div v-else-if="contextState === 'ok' && context" class="fb-ctx">
           <div class="fb-ctx-head">
-            📋 {{ tOr('context_title', '任务上下文（自动搜集，只读）') }}
+            <AGIcon name="clipboard" /> {{ tOr('context_title', '任务上下文（自动搜集，只读）') }}
           </div>
           <div class="fb-ctx-row">
             <span class="fb-ctx-label">仓库</span
@@ -74,7 +74,7 @@
             :class="{ active: selectedCategory === c.key }"
             @click="selectedCategory = c.key"
           >
-            <span class="fb-cat-icon">{{ c.icon }}</span>
+            <span class="fb-cat-icon"><AGIcon :name="c.icon" /></span>
             <span>{{ c.label }}</span>
           </button>
         </div>
@@ -105,7 +105,7 @@
             @change="onFileChange"
           />
           <button id="fbFileBtn" type="button" class="fb-file-btn" @click="triggerFile">
-            📎 {{ tOr('choose_file', '选择附件') }}
+            <AGIcon name="attachment" /> {{ tOr('choose_file', '选择附件') }}
           </button>
           <span id="fbFileName" class="fb-file-name">{{ fileName }}</span>
         </div>
@@ -138,6 +138,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { getApi } from '../lib/viewRuntime'
 // Batch 16 (feedback): equivalent of legacy feedback.js — a global body-level dialog
 // (not a page view). Contract: window.openFeedbackDialog(opts) with optional
@@ -375,8 +376,8 @@ defineExpose({ show, close })
   width: 100%;
   height: 100%;
   background: rgba(0, 0, 0, 0.25);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   z-index: 1001;
   opacity: 1;
   display: flex;
@@ -389,7 +390,7 @@ defineExpose({ show, close })
   max-height: 90vh;
   overflow-y: auto;
   background: var(--c, #fff);
-  border-radius: 16px;
+  border-radius: var(--r-card);
   padding: 24px 28px;
   box-shadow: 0 12px 50px rgba(0, 0, 0, 0.18);
   font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;

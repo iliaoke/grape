@@ -1887,7 +1887,7 @@ function loadEngineMeta() {
     var title = o.title || I18N.t('organizations.switch_org.no_repos');
     var hint = o.hint || '';
     return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;gap:16px;padding:40px">' +
-      '<div style="font-size:48px">📦</div>' +
+      '<div style="font-size:24px"><span class="ui-icon ui-icon--box" aria-hidden="true"></span></div>' +
       '<div style="font-size:16px;font-weight:600;color:var(--t1)">' + title + '</div>' +
       (hint ? '<div style="font-size:13px;color:var(--t3);text-align:center;max-width:420px">' + hint + '</div>' : '') +
       '<button onclick="app.goToRepos()" style="padding:10px 24px;border:none;border-radius:10px;background:var(--a);color:#fff;cursor:pointer;font-size:13px;font-weight:600">' +
@@ -1973,7 +1973,7 @@ function loadEngineMeta() {
             + (I18N.t("common.manage") || "管理") + '</span>';
         }
         html += '<div onclick="app.switchOrg(\'' + _escOpt(o.id) + '\');var m=document.getElementById(\'tbOrgMenu\');if(m)m.style.display=\'none\'" style="cursor:pointer;padding:8px 12px;border-radius:8px;background:' + bg + ';color:' + fg + ';display:flex;align-items:center;gap:8px;margin:2px 0" onmouseover="if(!this.dataset.active){this.style.background=\'var(--bg)\'}" onmouseout="if(!this.dataset.active){this.style.background=\'transparent\'}" data-active="' + (isActive ? '1' : '') + '">'
-          + '<span style="font-size:14px">🏢</span>'
+          + '<span style="font-size:14px"><span class="ui-icon ui-icon--building" aria-hidden="true"></span></span>'
           + '<div style="flex:1;min-width:0">'
           + '<div style="font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + (o.name || '') + badge + '</div>'
           + '<div style="font-size:10px;opacity:.7">' + (o.member_count || 1) + ' ' + (I18N.t("organizations.members") || "成员") + ' · ' + (o.role || 'member') + '</div>'
@@ -2058,7 +2058,7 @@ function loadEngineMeta() {
             + (I18N.t("common.manage") || "管理") + '</span>';
         }
         html += '<div onclick="app.switchOrg(\'' + _escOpt(o.id) + '\');var m=document.getElementById(\'lobbyOrgMenu\');if(m)m.style.display=\'none\';app._updateLobbyOrgName()" style="cursor:pointer;padding:7px 12px;border-radius:8px;background:' + bg + ';color:' + fg + ';display:flex;align-items:center;gap:8px;margin:2px 0" onmouseover="if(!this.dataset.active){this.style.background=\'var(--bg)\'}" onmouseout="if(!this.dataset.active){this.style.background=\'transparent\'}" data-active="' + (isActive ? '1' : '') + '">'
-          + '<span style="font-size:13px">🏢</span>'
+          + '<span style="font-size:13px"><span class="ui-icon ui-icon--building" aria-hidden="true"></span></span>'
           + '<div style="flex:1;min-width:0">'
           + '<div style="font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + (o.name || '') + badge + '</div>'
           + '<div style="font-size:10px;opacity:.7">' + (o.member_count || 1) + ' ' + (I18N.t("organizations.members") || "成员") + ' · ' + (o.role || 'member') + '</div>'
@@ -2254,21 +2254,21 @@ function loadEngineMeta() {
     var html = '';
     // 用户设置
     html += '<div onclick="app.nav(\'account\',\'profile\')" style="' + itemStyle + ';color:var(--t)"' + hoverScript + '>'
-      + '<span>👤</span><span>' + I18N.t('app.account.center_title') + '</span></div>';
+      + '<span><span class="ui-icon ui-icon--user" aria-hidden="true"></span></span><span>' + I18N.t('app.account.center_title') + '</span></div>';
     // 账号安全
     if (includeSecurity) {
       html += '<div onclick="app.nav(\'account\',\'security\')" style="' + itemStyle + ';color:var(--a)"' + hoverScript + '>'
-        + '<span>🔒</span><span>' + I18N.t('app.login.account_security_menu') + '</span></div>';
+        + '<span><span class="ui-icon ui-icon--lock" aria-hidden="true"></span></span><span>' + I18N.t('app.login.account_security_menu') + '</span></div>';
     }
     // 反馈
     html += '<div onclick="window.grapeWorkspace.openFeedbackDialog()" style="' + itemStyle + ';color:var(--t)"' + hoverScript + '>'
-      + '<span>💬</span><span>' + (I18N.t('app.feedback.link_text') || '反馈') + '</span></div>';
+      + '<span><span class="ui-icon ui-icon--message" aria-hidden="true"></span></span><span>' + (I18N.t('app.feedback.link_text') || '反馈') + '</span></div>';
     // 帮助
     html += '<div onclick="app.openHelp()" style="' + itemStyle + ';color:var(--t)"' + hoverScript + '>'
-      + '<span>📖</span><span>' + (I18N.t('app.help.link_text') || '帮助').replace('📖 ', '') + '</span></div>';
+      + '<span><span class="ui-icon ui-icon--book" aria-hidden="true"></span></span><span>' + (I18N.t('app.help.link_text') || '帮助').replace('📖 ', '') + '</span></div>';
     // 退出登录
     html += '<div onclick="app.logout()" style="' + itemStyle + ';color:var(--r)"' + hoverScript + '>'
-      + '<span>↩</span><span>' + (I18N.t('app.logout') || '退出登录') + '</span></div>';
+      + '<span><span class="ui-icon ui-icon--back" aria-hidden="true"></span></span><span>' + (I18N.t('app.logout') || '退出登录') + '</span></div>';
     return html;
   }
 
@@ -4260,10 +4260,10 @@ function openBetaApply() {
         <div>
           <label style="display:block;font-size:12px;color:var(--t2,#5b667b);margin-bottom:8px">${I18N.t('app.login.beta_form_identity_question')}</label>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-            <div class="ba-id-card" onclick="app.baSelectIdentity('student')" data-id="student" style="display:flex;align-items:center;gap:8px;padding:10px;border:2px solid var(--b,#e3e6ee);border-radius:10px;cursor:pointer;transition:all .15s"><span style="font-size:18px">🎓</span><div><div style="font-size:12px;font-weight:600;color:var(--t,#1d1d1f)">${I18N.t('app.login.beta_form_student')}</div><div style="font-size:10px;color:var(--t3,#86868b)">${I18N.t('app.login.beta_form_student_desc')}</div></div></div>
-            <div class="ba-id-card" onclick="app.baSelectIdentity('enterprise')" data-id="enterprise" style="display:flex;align-items:center;gap:8px;padding:10px;border:2px solid var(--b,#e3e6ee);border-radius:10px;cursor:pointer;transition:all .15s"><span style="font-size:18px">🏢</span><div><div style="font-size:12px;font-weight:600;color:var(--t,#1d1d1f)">${I18N.t('app.login.beta_form_enterprise')}</div><div style="font-size:10px;color:var(--t3,#86868b)">${I18N.t('app.login.beta_form_enterprise_desc')}</div></div></div>
-            <div class="ba-id-card" onclick="app.baSelectIdentity('opc')" data-id="opc" style="display:flex;align-items:center;gap:8px;padding:10px;border:2px solid var(--b,#e3e6ee);border-radius:10px;cursor:pointer;transition:all .15s"><span style="font-size:18px">💼</span><div><div style="font-size:12px;font-weight:600;color:var(--t,#1d1d1f)">OPC</div><div style="font-size:10px;color:var(--t3,#86868b)">${I18N.t('app.login.beta_form_opc_desc')}</div></div></div>
-            <div class="ba-id-card" onclick="app.baSelectIdentity('other')" data-id="other" style="display:flex;align-items:center;gap:8px;padding:10px;border:2px solid var(--b,#e3e6ee);border-radius:10px;cursor:pointer;transition:all .15s"><span style="font-size:18px">📋</span><div><div style="font-size:12px;font-weight:600;color:var(--t,#1d1d1f)">${I18N.t('app.login.beta_form_other')}</div><div style="font-size:10px;color:var(--t3,#86868b)">${I18N.t('app.login.beta_form_other_identity_desc')}</div></div></div>
+            <div class="ba-id-card" onclick="app.baSelectIdentity('student')" data-id="student" style="display:flex;align-items:center;gap:8px;padding:10px;border:2px solid var(--b,#e3e6ee);border-radius:10px;cursor:pointer;transition:all .15s"><span style="font-size:18px"><span class="ui-icon ui-icon--graduation" aria-hidden="true"></span></span><div><div style="font-size:12px;font-weight:600;color:var(--t,#1d1d1f)">${I18N.t('app.login.beta_form_student')}</div><div style="font-size:10px;color:var(--t3,#86868b)">${I18N.t('app.login.beta_form_student_desc')}</div></div></div>
+            <div class="ba-id-card" onclick="app.baSelectIdentity('enterprise')" data-id="enterprise" style="display:flex;align-items:center;gap:8px;padding:10px;border:2px solid var(--b,#e3e6ee);border-radius:10px;cursor:pointer;transition:all .15s"><span style="font-size:18px"><span class="ui-icon ui-icon--building" aria-hidden="true"></span></span><div><div style="font-size:12px;font-weight:600;color:var(--t,#1d1d1f)">${I18N.t('app.login.beta_form_enterprise')}</div><div style="font-size:10px;color:var(--t3,#86868b)">${I18N.t('app.login.beta_form_enterprise_desc')}</div></div></div>
+            <div class="ba-id-card" onclick="app.baSelectIdentity('opc')" data-id="opc" style="display:flex;align-items:center;gap:8px;padding:10px;border:2px solid var(--b,#e3e6ee);border-radius:10px;cursor:pointer;transition:all .15s"><span style="font-size:18px"><span class="ui-icon ui-icon--briefcase" aria-hidden="true"></span></span><div><div style="font-size:12px;font-weight:600;color:var(--t,#1d1d1f)">OPC</div><div style="font-size:10px;color:var(--t3,#86868b)">${I18N.t('app.login.beta_form_opc_desc')}</div></div></div>
+            <div class="ba-id-card" onclick="app.baSelectIdentity('other')" data-id="other" style="display:flex;align-items:center;gap:8px;padding:10px;border:2px solid var(--b,#e3e6ee);border-radius:10px;cursor:pointer;transition:all .15s"><span style="font-size:18px"><span class="ui-icon ui-icon--clipboard" aria-hidden="true"></span></span><div><div style="font-size:12px;font-weight:600;color:var(--t,#1d1d1f)">${I18N.t('app.login.beta_form_other')}</div><div style="font-size:10px;color:var(--t3,#86868b)">${I18N.t('app.login.beta_form_other_identity_desc')}</div></div></div>
           </div>
         </div>
         <div id="baBranchStudent" style="overflow:hidden;max-height:0;opacity:0;transition:all .3s">
@@ -5319,8 +5319,8 @@ function openBetaApply() {
     // token_urlsafe 字符集 [A-Za-z0-9_-] 无 HTML/JS 元字符；仍防御性补 %27。
     var _ticketQ = prefillTicket ? ('&prefill_ticket=' + encodeURIComponent(prefillTicket).replace(/'/g, '%27')) : '';
     overlay.innerHTML =
-      '<div style="background:var(--c,#fff);border-radius:20px;padding:40px;text-align:center;width:400px;max-width:90vw;box-shadow:0 16px 64px rgba(0,0,0,0.25)">'
-        + '<div style="font-size:48px;margin-bottom:16px">🔒</div>'
+      '<div style="background:var(--c,#fff);border-radius:8px;padding:24px;text-align:center;width:400px;max-width:90vw;box-shadow:0 16px 64px rgba(0,0,0,0.25)">'
+        + '<div style="font-size:24px;margin-bottom:16px"><span class="ui-icon ui-icon--lock" aria-hidden="true"></span></div>'
         + '<h2 style="font-size:18px;font-weight:700;color:var(--t,#1d1d1f);margin-bottom:8px">' + I18N.t('app.login.whitelist_title') + '</h2>'
         + '<p style="font-size:14px;color:var(--t2,#86868b);margin-bottom:6px">' + I18N.t('app.login.whitelist_desc', {platform: _esc(platName), username: ' '}) + '</p>'
         + '<p style="font-size:14px;color:var(--t2,#86868b);margin-bottom:24px">' + I18N.t('app.login.whitelist_apply_hint') + '</p>'
@@ -5343,8 +5343,8 @@ function openBetaApply() {
     overlay.id = 'signupClosedModal';
     overlay.style.cssText = 'position:fixed;inset:0;z-index:10001;background:rgba(0,0,0,0.35);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center';
     overlay.innerHTML =
-      '<div style="background:var(--c,#fff);border-radius:20px;padding:40px;text-align:center;width:400px;max-width:90vw;box-shadow:0 16px 64px rgba(0,0,0,0.25)">'
-        + '<div style="font-size:48px;margin-bottom:16px">🔒</div>'
+      '<div style="background:var(--c,#fff);border-radius:8px;padding:24px;text-align:center;width:400px;max-width:90vw;box-shadow:0 16px 64px rgba(0,0,0,0.25)">'
+        + '<div style="font-size:24px;margin-bottom:16px"><span class="ui-icon ui-icon--lock" aria-hidden="true"></span></div>'
         + '<h2 style="font-size:18px;font-weight:700;color:var(--t,#1d1d1f);margin-bottom:8px">' + I18N.t('app.login.signup_closed_title') + '</h2>'
         + '<p style="font-size:14px;color:var(--t2,#86868b);margin-bottom:6px">' + I18N.t('app.login.oauth_error_signup_closed') + '</p>'
         + '<p style="font-size:14px;color:var(--t2,#86868b);margin-bottom:24px">' + I18N.t('app.login.signup_closed_hint') + '</p>'

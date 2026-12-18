@@ -237,7 +237,7 @@ onMounted(async () => { await load() })
 .ap-add .ap-hint { flex: 1; }
 .ap-input { flex: 1; min-width: 150px; padding: 8px 10px; border: 1px solid #d2d2d7; border-radius: 8px; font-size: 13px; color: #1d1d1f; background: #fff; }
 .ap-input:focus { outline: none; border-color: #0071e3; box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.14); }
-.ap-btn { padding: 8px 16px; border: 0; border-radius: 980px; background: #0071e3; color: #fff; cursor: pointer; font-size: 13px; font-weight: 500; }
+.ap-btn { padding: 8px 16px; border: 0; border-radius: var(--r-control); background: #0071e3; color: #fff; cursor: pointer; font-size: 13px; font-weight: 500; }
 .ap-btn:hover { background: #0077ed; }
 .ap-btn:disabled { background: #b8d4f5; cursor: not-allowed; }
 .ap-pills { display: flex; flex-wrap: wrap; gap: 6px; }

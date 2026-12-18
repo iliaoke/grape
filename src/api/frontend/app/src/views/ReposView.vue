@@ -31,7 +31,7 @@
         </div>
         <div class="rv-dd">
           <button class="rv-dd-btn" @click="toggleOrgMenu">
-            <span class="rv-org-ic">🏢</span>
+            <span class="rv-org-ic"><AGIcon name="building" /></span>
             <span class="lobby-org-name">{{ tOr('organizations.my_orgs', '我的组织') }}</span>
             <svg
               width="10"
@@ -84,7 +84,7 @@
           <!-- 凭据坏了/过期时：后端按口径乙隐藏该平台仓库并回 hint（含"已隐藏其仓库"）；
                * 页面必须把原因和修法显示出来，否则用户看到的就是凭空少一个平台的仓库 -->
           <div v-if="projectsHint" class="rv-cred-hint">
-            <span class="rv-cred-hint-ic">⚠️</span>
+            <span class="rv-cred-hint-ic"><AGIcon name="warning" /></span>
             <span class="rv-cred-hint-tx">{{ projectsHint }}</span>
             <button v-if="projectsBroken.length" class="rv-cred-hint-btn" @click="goFixCredential">
               {{ t('repos.cred.fix_btn') }}
@@ -93,7 +93,6 @@
           <div class="project-page">
             <div class="project-hero">
               <div class="project-hero-welcome">
-                <span class="pw-icon">👋</span>
                 <div class="pw-text">
                   <span class="pw-title">{{
                     t('repos.lobby.welcome_back', { name: userName })
@@ -146,7 +145,7 @@
                     v-model="searchQuery"
                     class="project-search"
                     type="text"
-                    :placeholder="'🔍 ' + t('repos.lobby.search_placeholder')"
+                    :placeholder="t('repos.lobby.search_placeholder')"
                     @input="resetPage"
                   />
                   <button
@@ -266,7 +265,7 @@
                   </div>
                 </div>
                 <div v-if="filteredRepos.length === 0" class="lobby-empty rv-empty">
-                  <div class="lobby-empty-ic">{{ showHostedEmpty ? '📦' : '🔭' }}</div>
+                  <div class="lobby-empty-ic"><AGIcon :name="showHostedEmpty ? '📦' : '🔭'" /></div>
                   <h3>{{ showHostedEmpty ? t('repos.lobby.empty_hosted_title') : t('repos.lobby.empty_title') }}</h3>
                   <p>{{ showHostedEmpty ? t('repos.lobby.empty_hosted_desc') : t('repos.lobby.empty_desc') }}</p>
                 </div>
@@ -290,7 +289,7 @@
                   class="template-card"
                   @click="switchTab('templates')"
                 >
-                  <span class="template-card-ic">{{ tp.ic }}</span>
+                  <span class="template-card-ic"><AGIcon :name="tp.ic" /></span>
                   <div class="template-card-info">
                     <div class="template-card-name">{{ tp.name }}</div>
                     <div class="template-card-desc">{{ tp.desc }}</div>
@@ -309,7 +308,7 @@
       <div v-else class="lobby-content rv-content">
         <div v-if="!wsLoaded" class="loading">{{ t('common.loading') }}</div>
         <div v-else class="ws-empty">
-          <div class="ws-empty-ic">🧭</div>
+          <div class="ws-empty-ic"><AGIcon name="compass" /></div>
           <h2>{{ t('repos.lobby.ws_empty_title') }}</h2>
           <p>{{ t('repos.lobby.ws_empty_desc') }}</p>
           <div class="ws-empty-actions">
@@ -426,7 +425,7 @@
                 :class="{ 'cr-vis-act': createModal.vis === 'private' }"
                 @click="createModal.vis = 'private'"
               >
-                <span class="cr-vis-ic">🔒</span>
+                <span class="cr-vis-ic"><AGIcon name="lock" /></span>
                 <div>
                   <b>{{ t('repos.create.vis_private') }}</b
                   ><em>{{ t('repos.create.vis_private_desc') }}</em>
@@ -438,7 +437,7 @@
                 :class="{ 'cr-vis-act': createModal.vis === 'public' }"
                 @click="createModal.vis = 'public'"
               >
-                <span class="cr-vis-ic">🌐</span>
+                <span class="cr-vis-ic"><AGIcon name="globe" /></span>
                 <div>
                   <b>{{ t('repos.create.vis_public') }}</b
                   ><em>{{ t('repos.create.vis_public_desc') }}</em>
@@ -470,7 +469,7 @@
       <div class="create-repo-modal">
         <div class="create-repo-head">
           <div class="create-repo-title">
-            <span class="create-repo-ic">🔑</span>
+            <span class="create-repo-ic"><AGIcon name="key" /></span>
             <div>
               <h3>{{ t('repos.bind.title') }}</h3>
               <p>{{ bindModal.fullName }}</p>
@@ -507,6 +506,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { selectRepo } from '../lib/selectRepo'
 import { getApi } from '../lib/viewRuntime'
 // Batch 14 (repos): legacy shell lobby — renderSelectionShell/renderRepoSelection/renderRepos equivalent.

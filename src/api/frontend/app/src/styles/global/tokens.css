@@ -1,41 +1,45 @@
-/* tokens.css — Shared design variables for grape admin + main app.
-   Extracted from app.css :root + apple-theme.css [data-theme="apple"].
-   No selector rules — only variable definitions.
-   Consumers: admin.html, index.html
-   Backward compat: only add vars, never delete/rename. Deprecate with /* @deprecated */ comment. */
-:root{
-  --s:#0c1222;--s2:#161e30;--s3:#1e2940;
-  --bg:#f5f6f8;--c:#fff;--b:#e3e6ee;
-  --t:#101724;--t2:#5b667b;--t3:#7c8698;
-  --a:#3168e0;--ah:#2556c2;--g:#1ca44c;--y:#d49c0f;
-  --r:#dc2828;--pu:#7b3cf2;--or:#ea5a0c;--pk:#d83076;--sk:#0c92d4;
-  --rd:8px;--r2:12px;
-  --sh:0 1px 3px rgba(0,0,0,.04);
-  /* ── 主题语义 token（2026-11-11 暗色收敛）─────────────────────
-     组件只用这些名字，不写 [data-theme-mode="dark"] 分支。
-     light 值在此，dark 值在 apple-theme.css 的两个暗色块里同源镜像。 */
-  --b-strong:#d2d2d7;                    /* 强描边（ghost 按钮/分段框） */
-  --g-fill:#1ca44c;                      /* 绿色「填充底」：承载白字的深绿（--g 是亮绿，只作文字/圆点） */
-  --edge:transparent;                    /* 面板描边：light 靠阴影/--b，dark 靠它立边界 */
-  --hairline:#e3e6ee;                    /* 细分隔线；dark 必须翻白透明，否则看不见 */
-  --hover-row:#f8f9fb;                   /* 表格/列表行 hover */
-  --hover-card:#fbfbfd;                  /* 卡片/仓库卡 hover */
-  --hover-accent:#f0f5ff;                /* accent 按钮/加号卡 hover 浅蓝底 */
-  --chip-bg:rgba(0,0,0,.05);             /* 中性小标签/分段底 */
-  --on-accent:#fff;                      /* 彩色底上的字（两主题同值） */
-  --scrim:rgba(0,0,0,.28);               /* 弹窗遮罩 */
-  --a-text:#0071e3;                      /* 强调「文字」色：light=填充同色，dark 提亮到 #2997ff */
-  --glass:rgba(255,255,255,.72);          /* 玻璃面：light 白 72% / dark 卡片色 62% */
-  --glass-strong:rgba(255,255,255,.85);   /* 强玻璃：弹窗/浮层 */
-  --glass-solid:#ffffff;                  /* 玻璃实心档：需要完全不透的地方 */
-  --glass-blur:20px;
-  --glass-border:rgba(0,0,0,.06);         /* 玻璃/面板描边 */
-  --glass-hero:rgba(255,255,255,.72);
-  --glass-hero-strong:rgba(255,255,255,.85);
-
-  /* ── 图表/插件 scope 色板令牌（PR #3058 D2：主壳真源；light 档）──────────
-     原定义只落在 app/src/styles/tokens.css（SPA 入口独占），主壳加载的
-     本文件缺档 → var() 回退链失效、cssToken() 恒取回退色。改一处改四块。 */
+/* Shared theme for the workspace, admin and standalone Vue surfaces. */
+:root {
+  --s: #ffffff;
+  --s2: #ffffff;
+  --s3: #f0edf9;
+  --bg: #f7f8fa;
+  --c: #ffffff;
+  --b: #e4e6eb;
+  --t: #17181c;
+  --t1: var(--t);
+  --t2: #5f6674;
+  --t3: #6b7280;
+  --a: #6949d3;
+  --ah: #5638bc;
+  --g: #15803d;
+  --y: #b45309;
+  --r: #dc2626;
+  --pu: #af52de;
+  --or: #ff9f0a;
+  --pk: #ff2d92;
+  --sk: #5ac8fa;
+  --rd: 6px;
+  --r2: 8px;
+  --sh: 0 1px 2px rgba(0,0,0,.04);
+  --b-strong: #c9cdd6;
+  --g-fill: #15803d;
+  --edge: var(--b);
+  --hairline: var(--b);
+  --hover-row: #f7f8fa;
+  --hover-card: #f7f8fa;
+  --hover-accent: rgba(105,73,211,.10);
+  --chip-bg: #eef0f4;
+  --on-accent: #fff;
+  --scrim: rgba(0,0,0,.28);
+  --a-text: var(--a);
+  --glass: var(--c);
+  --glass-strong: var(--c);
+  --glass-solid: var(--c);
+  --glass-blur: 0px;
+  --glass-border: var(--b);
+  --glass-hero: var(--c);
+  --glass-hero-strong: var(--c);
   --chart-danger: #d64545;
   --chart-info: #4a7fd1;
   --chart-success: #15803d;
@@ -47,95 +51,101 @@
   --scope-repo-2: #53688a;
   --scope-user-1: #a49ac0;
   --scope-user-2: #72638f;
+  --result-fg: var(--t);
+  --result-link: var(--a);
+  --result-code: var(--t2);
+  --action-bg: #6949d3;
+  --action-hover: #5638bc;
+  --shadow-2: 0 8px 24px rgba(23,24,28,.12);
+  --accent-rgb: 105,73,211;
+
+  --c-bg: var(--bg);
+  --c-bg-elevated: var(--c);
+  --c-text: var(--t);
+  --c-text-2: var(--t2);
+  --c-text-3: var(--t3);
+  --c-accent: var(--a);
+  --c-accent-soft: var(--hover-accent);
+  --c-danger: var(--r);
+  --c-danger-soft: color-mix(in srgb, var(--r) 12%, transparent);
+  --c-success: var(--g);
+  --c-border: var(--b);
+  --c-card: var(--c);
+  --c-success-soft: color-mix(in srgb, var(--g) 12%, transparent);
+  --c-accent-glow: var(--hover-accent);
+  --c-banner-grad-1: var(--hover-accent);
+  --c-banner-grad-2: var(--bg);
+  --c-banner-grad-3: var(--c);
+  --c-warning: var(--y);
+  --c-warning-soft: color-mix(in srgb, var(--y) 12%, transparent);
+  --glass-bg: var(--c);
+  --glass-bg-strong: var(--c);
+  --c-vod: #b07a8b;
+  --c-issue: #b8857a;
+  --c-coding: #7a92b0;
+  --c-qa: #9a85a8;
+  --c-sre: #b89b6a;
+  --r-card: var(--r2);
+  --r-pill: 999px;
+  --r-control: var(--rd);
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --f-caption: 12px;
+  --f-body: 14px;
+  --f-head-3: 16px;
+  --f-head-2: 20px;
+  --f-head-1: 28px;
+  --f-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --shadow-1: var(--sh);
+  --btn-outline: var(--b-strong);
+  --c-bg-float: var(--s2);
 }
 
-[data-theme="apple"]{
-  --s:#f5f5f7;--s2:#fff;--s3:#eaeaec;
-  --bg:#f5f5f7;--c:#fff;--b:#d2d2d7;
-  --t:#1d1d1f;--t2:#6e6e73;--t3:#7d7d82;
-  --a:#0071e3;--a-text:#0071e3;--ah:#0077ed;--g:#34c759;--y:#ff9f0a;
-  --r:#ff3b30;--pu:#af52de;--or:#ff9f0a;--pk:#ff2d92;--sk:#5ac8fa;
-  --rd:12px;--r2:18px;
-  --sh:0 2px 8px rgba(0,0,0,0.04),0 4px 16px rgba(0,0,0,0.06);
-  /* 主题语义 token 的 Apple 浅色档（比默认档更冷、更淡） */
-  --b-strong:#d2d2d7;
-  --g-fill:#18843c;                      /* apple 浅色档：白字压亮绿不达标，填充用深绿 */
-  --edge:transparent;
-  --hairline:#e8e8ed;
-  --hover-row:#f5f5f7;
-  --hover-card:#fafafc;
-  --hover-accent:#f5f9ff;
-  --chip-bg:rgba(0,0,0,.05);
-  --on-accent:#fff;
-  --scrim:rgba(0,0,0,.28);
-  --glass-hero:rgba(255,255,255,.72);
-  --glass-hero-strong:rgba(255,255,255,.85);
-  --glass:rgba(255,255,255,.72);          /* 玻璃面：light 白 72% / dark 卡片色 62% */
-  --glass-strong:rgba(255,255,255,.85);   /* 强玻璃：弹窗/浮层 */
-  --glass-solid:#ffffff;                  /* 玻璃实心档：需要完全不透的地方 */
-  --glass-blur:20px;
-  --glass-border:rgba(0,0,0,.06);         /* 玻璃/面板描边 */
-
-  /* ── 图表/插件 scope 色板令牌（PR #3058 D2：主壳真源；light 档）──────────
-     原定义只落在 app/src/styles/tokens.css（SPA 入口独占），主壳加载的
-     本文件缺档 → var() 回退链失效、cssToken() 恒取回退色。改一处改四块。 */
-  --chart-danger: #d64545;
-  --chart-info: #4a7fd1;
-  --chart-success: #15803d;
-  --chart-warn: #b45309;
-  --chart-warn-soft: rgba(245, 158, 11, 0.12);
-  --scope-official-1: #7ea48c;
-  --scope-official-2: #4b7359;
-  --scope-repo-1: #8fa9c4;
-  --scope-repo-2: #53688a;
-  --scope-user-1: #a49ac0;
-  --scope-user-2: #72638f;
-}
-
-/* ── 暗色档（2026-11-12 mac-dark 试点落地）─────────────────────────────
-   收口到本文件的原因：admin.html 只加载 tokens.css，之前暗色变量放在
-   apple-theme.css 里 → 运营台根本没有暗色。现在 index.html / admin.html 同源。
-   两个块必须保持一致（改一处改两处）：强制 dark / auto 跟随系统。 */
-:root[data-theme-mode="dark"] {
-  --s: #202023;
-  --s2: #2a2a2e;
-  --s3: #3e3e42;
-  --bg: #232326;
-  --c: #303033;
-  --b: #3e3e42;
-  --b-strong: #4e4e52;
-  --t: #ececf1;
-  --t2: rgba(235,235,245,.70);
-  --t3: rgba(235,235,245,.62);
-  --a: #0a84ff;
-  --a-text: #2997ff;
-  --ah: #0077ed;
-  --g: #30d158;
-  --y: #ff9f0a;
-  --r: #ff453a;
+:root[data-theme-mode="dark"],
+:root[data-theme="dark"] {
+  --s: #18191e;
+  --s2: #202127;
+  --s3: #262830;
+  --bg: #101114;
+  --c: #18191e;
+  --b: #2b2d35;
+  --b-strong: #444650;
+  --t: #f0f0f2;
+  --t2: #a8aab5;
+  --t3: #9ca3af;
+  --a: #a78bfa;
+  --a-text: var(--a);
+  --ah: #c4b5fd;
+  --g: #4ade80;
+  --y: #fbbf24;
+  --r: #f87171;
   --pu: #bf5af2;
   --sk: #64d2ff;
-  --result-fg: #e0e6f0;
-  --result-link: #5b9eff;
-  --result-code: #b8c2d6;
-  --edge: #3e3e42;
-  --hairline: rgba(255,255,255,.10);
-  --hover-row: rgba(255,255,255,.06);
-  --hover-card: rgba(255,255,255,.055);
-  --hover-accent: rgba(10,132,255,.18);
-  --chip-bg: rgba(255,255,255,.09);
-  --g-fill: #22873c;
+  --result-fg: var(--t);
+  --result-link: var(--a);
+  --result-code: var(--t2);
+  --edge: var(--b);
+  --hairline: var(--b);
+  --hover-row: #22232a;
+  --hover-card: #202127;
+  --hover-accent: rgba(167,139,250,.14);
+  --chip-bg: #282a32;
+  --g-fill: #16803d;
   --on-accent: #fff;
   --scrim: rgba(0,0,0,.5);
-  --glass: rgba(48,48,51,.62);
-  --glass-strong: rgba(62,62,65,.82);
-  --glass-solid: #303033;
-  --glass-blur: 10px;
-  --glass-border: rgba(255,255,255,.10);
-  --glass-hero: var(--glass);
-  --glass-hero-strong: var(--glass-strong);
-  --sh: 0 1px 2px rgba(0,0,0,.34);
-
+  --glass: var(--c);
+  --glass-strong: var(--c);
+  --glass-solid: var(--c);
+  --glass-blur: 0px;
+  --glass-border: var(--b);
+  --glass-hero: var(--c);
+  --glass-hero-strong: var(--c);
+  --sh: 0 1px 2px rgba(0,0,0,.04);
   --chart-danger: #e5646b;
   --chart-info: #6d9be8;
   --chart-success: #4ade80;
@@ -147,46 +157,54 @@
   --scope-repo-2: #6880a5;
   --scope-user-1: #b3abd4;
   --scope-user-2: #8a7fa8;
+  --action-bg: #6949d3;
+  --action-hover: #7655d9;
+  --shadow-2: 0 8px 24px rgba(0,0,0,.32);
+  --accent-rgb: 167,139,250;
+  --rd: 6px;
+  --r2: 8px;
 }
+
 @media (prefers-color-scheme: dark) {
   :root[data-theme-mode="auto"] {
-    --s: #202023;
-    --s2: #2a2a2e;
-    --s3: #3e3e42;
-    --bg: #232326;
-    --c: #303033;
-    --b: #3e3e42;
-    --b-strong: #4e4e52;
-    --t: #ececf1;
-    --t2: rgba(235,235,245,.70);
-    --t3: rgba(235,235,245,.62);
-    --a: #0a84ff;
-    --ah: #0077ed;
-    --g: #30d158;
-    --y: #ff9f0a;
-    --r: #ff453a;
+    --s: #18191e;
+    --s2: #202127;
+    --s3: #262830;
+    --bg: #101114;
+    --c: #18191e;
+    --b: #2b2d35;
+    --b-strong: #444650;
+    --t: #f0f0f2;
+    --t2: #a8aab5;
+    --t3: #9ca3af;
+    --a: #a78bfa;
+    --a-text: var(--a);
+    --ah: #c4b5fd;
+    --g: #4ade80;
+    --y: #fbbf24;
+    --r: #f87171;
     --pu: #bf5af2;
     --sk: #64d2ff;
-    --result-fg: #e0e6f0;
-    --result-link: #5b9eff;
-    --result-code: #b8c2d6;
-    --edge: #3e3e42;
-    --hairline: rgba(255,255,255,.10);
-    --hover-row: rgba(255,255,255,.06);
-    --hover-card: rgba(255,255,255,.055);
-    --hover-accent: rgba(10,132,255,.18);
-    --chip-bg: rgba(255,255,255,.09);
-    --g-fill: #22873c;
+    --result-fg: var(--t);
+    --result-link: var(--a);
+    --result-code: var(--t2);
+    --edge: var(--b);
+    --hairline: var(--b);
+    --hover-row: #22232a;
+    --hover-card: #202127;
+    --hover-accent: rgba(167,139,250,.14);
+    --chip-bg: #282a32;
+    --g-fill: #16803d;
     --on-accent: #fff;
     --scrim: rgba(0,0,0,.5);
-    --glass: rgba(48,48,51,.62);
-    --glass-strong: rgba(62,62,65,.82);
-    --glass-solid: #303033;
-    --glass-blur: 10px;
-    --glass-border: rgba(255,255,255,.10);
-    --glass-hero: var(--glass);
-    --glass-hero-strong: var(--glass-strong);
-    --sh: 0 1px 2px rgba(0,0,0,.34);
+    --glass: var(--c);
+    --glass-strong: var(--c);
+    --glass-solid: var(--c);
+    --glass-blur: 0px;
+    --glass-border: var(--b);
+    --glass-hero: var(--c);
+    --glass-hero-strong: var(--c);
+    --sh: 0 1px 2px rgba(0,0,0,.04);
     --chart-danger: #e5646b;
     --chart-info: #6d9be8;
     --chart-success: #4ade80;
@@ -198,5 +216,11 @@
     --scope-repo-2: #6880a5;
     --scope-user-1: #b3abd4;
     --scope-user-2: #8a7fa8;
-}
+    --action-bg: #6949d3;
+    --action-hover: #7655d9;
+    --shadow-2: 0 8px 24px rgba(0,0,0,.32);
+    --accent-rgb: 167,139,250;
+    --rd: 6px;
+    --r2: 8px;
+  }
 }

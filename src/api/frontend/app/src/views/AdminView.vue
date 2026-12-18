@@ -50,34 +50,34 @@
         <div class="sb-nav">
           <div class="grp">{{ t('nav.config_center') }}</div>
           <a :class="{ act: view === 'cfg' }" @click="showCfg"
-            ><span class="ic">⚙</span><span>{{ t('nav.credentials') }}</span></a
+            ><span class="ic"><AGIcon name="settings" /></span><span>{{ t('nav.credentials') }}</span></a
           >
           <a :class="{ act: view === 'channels' }" @click="view = 'channels'"
-            ><span class="ic">🔐</span><span>{{ t('nav.channels') }}</span></a
+            ><span class="ic"><AGIcon name="lock" /></span><span>{{ t('nav.channels') }}</span></a
           >
           <a :class="{ act: view === 'platforms' }" @click="view = 'platforms'"
-            ><span class="ic">🧩</span><span>{{ t('nav.platforms') }}</span></a
+            ><span class="ic"><AGIcon name="puzzle" /></span><span>{{ t('nav.platforms') }}</span></a
           >
           <!-- [机器池二期 12-05] 安装机池管理：添加/容量/启停/吊销（spec §三-4） -->
           <a :class="{ act: view === 'ih' }" @click="showInstallHosts"
-            ><span class="ic">🖥</span><span>{{ t('nav.install_hosts') }}</span></a
+            ><span class="ic"><AGIcon name="monitor" /></span><span>{{ t('nav.install_hosts') }}</span></a
           >
           <a :class="{ act: view === 'gcred' }" @click="showGcred"
-            ><span class="ic">🛡</span><span>{{ t('nav.gcred') }}</span></a
+            ><span class="ic"><AGIcon name="shield" /></span><span>{{ t('nav.gcred') }}</span></a
           >
           <div class="grp">{{ t('nav.user_management') }}</div>
           <a :class="{ act: view === 'users' }" @click="showUsers(1)"
-            ><span class="ic">👥</span><span>{{ t('nav.user_list') }}</span></a
+            ><span class="ic"><AGIcon name="people" /></span><span>{{ t('nav.user_list') }}</span></a
           >
           <a :class="{ act: view === 'wl' }" @click="showWhitelist"
-            ><span class="ic">📋</span><span>{{ t('nav.whitelist') }}</span></a
+            ><span class="ic"><AGIcon name="clipboard" /></span><span>{{ t('nav.whitelist') }}</span></a
           >
           <a :class="{ act: view === 'lwl' }" @click="showLoginWhitelist"
-            ><span class="ic">🔐</span><span>{{ t('nav.login_whitelist') }}</span></a
+            ><span class="ic"><AGIcon name="lock" /></span><span>{{ t('nav.login_whitelist') }}</span></a
           >
           <div class="grp">Account</div>
           <a @click="openPwdModal('self')"
-            ><span class="ic">🔑</span><span>{{ t('nav.change_password') }}</span></a
+            ><span class="ic"><AGIcon name="key" /></span><span>{{ t('nav.change_password') }}</span></a
           >
         </div>
         <div class="sb-ft">
@@ -115,7 +115,7 @@
           </div>
           <div v-if="view === 'users'" class="tb-tools">
             <div class="search-wrap">
-              <span class="search-ic">🔍</span>
+              <span class="search-ic"><AGIcon name="search" /></span>
               <input
                 v-model="userSearch"
                 class="ipt"
@@ -390,7 +390,7 @@
             </tbody>
           </table>
           <div v-else class="empty-state">
-            <div class="empty-ic">🔍</div>
+            <div class="empty-ic"><AGIcon name="search" /></div>
             <div class="empty-tx">{{ t('users.no_results') }}</div>
           </div>
           <div class="pager-bar">
@@ -663,6 +663,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 // P10d（#406 同类）：密码最小长度口径统一，禁止在调用点散落长度阈值硬编码
 const PWD_MIN_LEN = 8
 function isPwdTooShort(p) {
@@ -1506,7 +1507,7 @@ if (getToken()) {
   position: fixed;
   inset: 0;
   z-index: 200;
-  background: linear-gradient(180deg, #1d1d1f 0%, #000000 100%);
+  background: #17181c;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1542,7 +1543,7 @@ if (getToken()) {
 .lbtn {
   width: 100%;
   padding: 14px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   border: none;
   background: var(--auth-accent, #0071e3);
   color: var(--on-accent);
@@ -1567,10 +1568,10 @@ if (getToken()) {
   bottom: 16px;
   right: 16px;
   padding: 6px 14px;
-  border-radius: 980px;
+  border-radius: var(--r-control);
   background: rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   font-size: 12px;
   font-weight: 500;
   color: var(--auth-text-secondary, #86868b);
@@ -1589,13 +1590,13 @@ if (getToken()) {
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.04);
 }
 .lang-btn {
   padding: 3px 10px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   font-size: 11px;
   font-weight: 500;
   border: none;
@@ -1849,7 +1850,7 @@ if (getToken()) {
    原来只写在 .f-row 下，card-h 里的「刷新」按钮完全没样式（浏览器原生按钮）。 */
 .s-btn {
   padding: 4px 14px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   border: 1px solid color-mix(in srgb, var(--a, #3168e0) 42%, transparent);
   background: transparent;
   font-size: 12px;
@@ -1899,7 +1900,7 @@ if (getToken()) {
 }
 .btn {
   padding: 7px 18px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   border: none;
   font-size: 13px;
   font-weight: 500;
@@ -1911,13 +1912,13 @@ if (getToken()) {
 .btn-sm {
   padding: 4px 14px;
   font-size: 12px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
 }
 .btn-p {
   background: var(--a, #3168e0);
   color: var(--on-accent);
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: var(--r-control);
 }
 .btn-p:hover:not(:disabled) {
   background: var(--ah, #0077ed);
@@ -1931,7 +1932,7 @@ if (getToken()) {
   background: transparent;
   color: var(--a, #3168e0);
   border: 1px solid color-mix(in srgb, var(--a, #3168e0) 42%, transparent);
-  border-radius: 999px;
+  border-radius: var(--r-control);
 }
 .btn-o:hover {
   background: var(--a, #3168e0);
@@ -1941,7 +1942,7 @@ if (getToken()) {
 .btn-del-sm {
   padding: 4px 12px;
   border: 1px solid color-mix(in srgb, var(--r, #dc2828) 55%, transparent);
-  border-radius: 999px;
+  border-radius: var(--r-control);
   background: transparent;
   font-size: 12px;
   color: var(--r, #dc2828);
@@ -2044,7 +2045,7 @@ if (getToken()) {
 .row-actions-btn {
   padding: 4px 10px;
   border: 1px solid var(--b, #e3e6ee);
-  border-radius: 999px;
+  border-radius: var(--r-control);
   background: transparent;
   cursor: pointer;
   font-size: 14px;
@@ -2131,7 +2132,7 @@ if (getToken()) {
 .pager-btn {
   padding: 4px 12px;
   border: 1px solid var(--b, #e3e6ee);
-  border-radius: 999px;
+  border-radius: var(--r-control);
   background: transparent;
   font-size: 12px;
   cursor: pointer;
@@ -2184,7 +2185,7 @@ if (getToken()) {
   inset: 0;
   z-index: 300;
   background: rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(6px);
+  backdrop-filter: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2193,7 +2194,7 @@ if (getToken()) {
   width: 420px;
   max-width: 92vw;
   background: var(--c);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   padding: 26px;
 }
 .mbox h3 {
@@ -2220,7 +2221,7 @@ if (getToken()) {
 .mbox .m-actions button {
   flex: 1;
   padding: 9px;
-  border-radius: 999px;
+  border-radius: var(--r-card);
   border: none;
   font-size: 13px;
   font-weight: 500;

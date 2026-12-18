@@ -11,7 +11,7 @@
     <div v-else-if="error" class="myfb__hint">{{ error }}</div>
 
     <AGCard v-else-if="!items.length" class="myfb__empty" :padded="true">
-      <div class="myfb__empty-icon">📝</div>
+      <div class="myfb__empty-icon"><AGIcon name="edit" /></div>
       <div class="myfb__empty-text">{{ t('no_feedback') }}</div>
       <AGButton @click="openNew">{{ t('submit_first') }}</AGButton>
     </AGCard>
@@ -41,7 +41,7 @@
           </AGButton>
         </div>
         <div class="myfb__row-meta">
-          <span>{{ catIcon(item.category) }} {{ item.category || '' }}</span>
+          <span><AGIcon :name="catIcon(item.category)" /> {{ item.category || '' }}</span>
           <span v-if="item.issue_stage || item.issue_status" class="myfb__issue-state">{{
             t('issue_live_status', { state: issueStateLabel(item) })
           }}</span>
@@ -49,10 +49,8 @@
           <span v-if="clientLabel(item)" class="myfb__client">{{ clientLabel(item) }}</span>
           <span v-if="item.attachment_url" class="myfb__attach">
             <img v-if="isImg(item.attachment_url)" :src="item.attachment_url" alt="" />
-            <span class="myfb__attach-name">{{
-              (isImg(item.attachment_url) ? '' : '📎 ') +
-              (item.attachment_name || t('attachment_label'))
-            }}</span>
+            <span class="myfb__attach-name">{{ (isImg(item.attachment_url) ? '' : ' ') +
+              (item.attachment_name || t('attachment_label')) }}</span>
           </span>
           <span v-if="item.handler_remark" class="myfb__handler">
             {{ t('field_handler_remark') }}: {{ item.handler_remark.slice(0, 40)
@@ -81,6 +79,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { openFeedbackDialog } from './entries/feedback-dialog'
 import { getApi } from '../lib/viewRuntime'
 import { ref, onMounted } from 'vue'

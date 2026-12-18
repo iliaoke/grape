@@ -39,7 +39,7 @@
           :class="{ on: section === v }"
           @click="switchSection(v)"
         >
-          <div class="obv-tab-ic">{{ { overview: '📊', devices: '💻', inspect: '▶' }[v] }}</div>
+          <div class="obv-tab-ic"><AGIcon :name="{ overview: '📊', devices: '💻', inspect: '▶' }[v]" /></div>
           <div class="obv-tab-t">{{ t('section.' + v) }}</div>
           <div class="obv-tab-h">{{ t('view_hint.' + v) }}</div>
         </a>
@@ -64,12 +64,12 @@
             <!-- 告警横幅 -->
             <div>
           <div v-if="!banner.count" class="cd obv-banner-ok">
-            <span style="color:#22a06b;font-weight:600">✔</span>
+            <span style="color:#22a06b;font-weight:600"><AGIcon name="check" /></span>
             <span class="ts t2">{{ t('banner.ok') }}</span>
           </div>
           <div v-else class="cd obv-banner-warn" :style="{ borderLeft: '3px solid ' + banner.color }">
             <span :style="{ color: banner.color, fontWeight: 600, whiteSpace: 'nowrap' }">
-              ⚠ {{ t('banner.firing', { n: banner.count }) }}
+              <AGIcon name="warning" /> {{ t('banner.firing', { n: banner.count }) }}
             </span>
             <span class="ts t2 obv-banner-detail">{{ banner.detail }}</span>
             <button class="bt bt-o bt-s obv-banner-btn" @click="openAlertPanel()">{{ t('banner.view') }}</button>
@@ -77,7 +77,7 @@
         </div>
             <!-- 告警中心常驻入口：横幅只在"有 firing"时出现，没有告警时也必须能进规则/静默/历史 -->
             <div class="obv-alerts-entry">
-              <a class="bt bt-o bt-s" @click="openAlertPanel()">🔔 {{ t('alert_panel') }}</a>
+              <a class="bt bt-o bt-s" @click="openAlertPanel()"><AGIcon name="bell" /> {{ t('alert_panel') }}</a>
             </div>
             <!-- KPI -->
             <div class="obv-kpigrid">
@@ -170,7 +170,7 @@
               </div>
               <div v-for="wk in pageWorkers" :key="wkKey(wk)" class="obv-wkcard">
                 <div class="obv-wk-head">
-                  <span class="obv-wk-dot">{{ healthDot(wk.health) }}</span>
+                  <span class="obv-wk-dot"><AGIcon :name="healthDot(wk.health)" /></span>
                   <b class="obv-wk-name">{{ workerDisplayName(wk) }}</b>
                   <span class="obv-wk-health" :style="{ color: healthColor(wk.health) }">{{
                     t(wk.health || 'offline')
@@ -276,7 +276,7 @@
                       @click="openSessionModal(rti)"
                     >
                       <td>
-                        {{ healthDot(rti.health) }} <b>{{ rti.name }}</b>
+                        <AGIcon :name="healthDot(rti.health)" /> <b>{{ rti.name }}</b>
                       </td>
                       <td class="ts t3">{{ rti.version || '-' }}</td>
                       <td :style="{ color: healthColor(rti.health), fontWeight: 600 }">
@@ -292,7 +292,7 @@
                         :style="{ color: probeColor(rti.probe_status) }"
                         :title="rti.probe_error || ''"
                       >
-                        {{ probeIcon(rti.probe_status) }}
+                        <AGIcon :name="probeIcon(rti.probe_status)" />
                         {{ probeStr(rti.probe_status, rti.probe_latency) }}
                       </td>
                       <td>
@@ -394,9 +394,9 @@
                     style="cursor: pointer; margin-left: 4px"
                     :title="t('sbx.sbx_view_error_tip')"
                     @click="sbxError.open = true; sbxError.id = s.sandbox_id; sbxError.text = s.last_error"
-                    >⚠️</span>
+                    ><AGIcon name="warning" /></span>
                 </td>
-                <td style="padding: 8px">{{ s.agent_installed ? '✅' : '❌' }}</td>
+                <td style="padding: 8px"><AGIcon :name="s.agent_installed ? '✅' : '❌'" /></td>
                 <td style="padding: 8px; font-size: 10px">{{ s.username || '—' }}</td>
                 <td style="padding: 8px; font-size: 10px; color: var(--t3)">{{ sbxFmtTime(s.created_at) }}</td>
                 <td style="padding: 8px; font-size: 10px; color: var(--t3)">{{ sbxFmtTime(s.last_refresh_at) }}</td>
@@ -487,7 +487,7 @@
                       target="_blank"
                       class="obv-issue-link"
                       @click.stop
-                      >{{ iss.issueId }} ↗</a
+                      >{{ iss.issueId }} <AGIcon name="external" /></a
                     >
                     <b v-else class="obv-issue-id">{{ iss.issueId }}</b>
                     <span v-if="iss.title" class="obv-issue-title">{{ iss.title }}</span>
@@ -612,7 +612,7 @@
             <div v-else-if="effError" class="error">{{ effError }}</div>
             <template v-else-if="effState.data">
               <div v-if="effDq.stale" class="eff-warn">
-                ⚠
+                <AGIcon name="warning" />
                 {{
                   t('eff2.stale_warn', {
                     days: effDq.stale_days,
@@ -1228,7 +1228,7 @@
           <div v-else class="obv-logbox">
             <div v-for="(m, i) in taskLog.msgs" :key="i" class="obv-logline">
               <span class="obv-logtime">{{ fmtLocal(m.created_at || '').substring(11, 19) }}</span>
-              <span :style="{ color: msgTypeColor(m.type) }">{{ msgTypeIcon(m.type) }}</span>
+              <span :style="{ color: msgTypeColor(m.type) }"><AGIcon :name="msgTypeIcon(m.type)" /></span>
               <span v-if="m.type === 'tool_use'"
                 ><b :style="{ color: msgTypeColor(m.type) }">{{ m.tool || 'tool' }}</b>
                 <span class="obv-logsub">{{ (m.content || '').substring(0, 300) }}</span></span
@@ -1362,7 +1362,7 @@
                     <td>{{ s.agent_type || '-' }}</td>
                     <td class="ts t3">{{ shortRepo(s.repo_key).substring(0, 20) }}</td>
                     <td class="ts t3">{{ fmtLocal(s.started_at || '').substring(0, 19) }}</td>
-                    <td><span style="color: var(--r)">🔴 STUCK</span></td>
+                    <td><span style="color: var(--r)"><AGIcon name="dot-danger" /> STUCK</span></td>
                   </tr>
                 </tbody>
               </table>
@@ -1501,7 +1501,7 @@
                         <td class="ts t3">{{ s.skill || '-' }}</td>
                         <td>
                           <span :style="{ color: sessionStatusColor(s.current_task.status) }"
-                            >{{ sessionStatusIcon(s.current_task.status) }}
+                            ><AGIcon :name="sessionStatusIcon(s.current_task.status)" />
                             {{ s.current_task.status }}</span
                           >
                         </td>
@@ -1554,7 +1554,7 @@
                         </td>
                         <td>
                           <span :style="{ color: sessionStatusColor(tk.status) }"
-                            >{{ sessionStatusIcon(tk.status) }} {{ tk.status }}</span
+                            ><AGIcon :name="sessionStatusIcon(tk.status)" /> {{ tk.status }}</span
                           >
                         </td>
                         <td class="ts t2">{{ tokForTask(tk.id) }}</td>
@@ -1846,7 +1846,7 @@
         <div style="font-size: 10px; color: var(--t3); font-family: monospace; margin-bottom: 10px; word-break: break-all" :title="sbxError.id">{{ sbxError.id }}</div>
         <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 10px 12px; font-size: 12px; color: #b91c1c; line-height: 1.6; max-height: 260px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; user-select: text">{{ sbxError.text || (t('sbx.sbx_no_error')) }}</div>
         <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px">
-          <button class="bt bt-o bt-s" @click="sbxCopyError()">📋 {{ t('sbx.sbx_copy') }}</button>
+          <button class="bt bt-o bt-s" @click="sbxCopyError()"><AGIcon name="clipboard" /> {{ t('sbx.sbx_copy') }}</button>
           <button class="bt bt-p bt-s" @click="sbxError.open = false">✕ {{ t('sbx.sbx_close') }}</button>
         </div>
       </div>
@@ -1855,6 +1855,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi, useViewTimers } from '../lib/viewRuntime'
 const viewTimers = useViewTimers()
@@ -5493,14 +5494,14 @@ onBeforeUnmount(function () {
   gap: 2px;
   padding: 2px;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   background: var(--chip-bg);
   margin-left: auto;
 }
 .eff-seg button {
   background: transparent;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   padding: 3px 12px;
   font-size: 11px;
   color: var(--t2);
@@ -5708,7 +5709,7 @@ onBeforeUnmount(function () {
 
 <style>
 /* v-html 片段样式（非 scoped）：这些块由 JS 拼 HTML 注入，没有 data-v 属性，
-   写在 <style scoped> 里完全不生效 —— 这正是「健康结论 SLO 卡片竖排」的原因。 */
+   写在 \3c style scoped> 里完全不生效 —— 这正是「健康结论 SLO 卡片竖排」的原因。 */
 .obv-slohead { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .obv-slogrid { display: flex; gap: 10px; flex-wrap: wrap; }
 .obv-slocard { cursor: pointer; flex: 1 1 240px; min-width: 210px; padding: 4px 10px; border-radius: 10px; }

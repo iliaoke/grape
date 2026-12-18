@@ -2097,7 +2097,7 @@ function _orgRenderWorkspace() {
     '<div>' +
     '<a onclick="app.nav(\'organizations\', \'' + orgId + '\')" style="cursor:pointer;color:var(--a);font-size:13px">' + I18N.t("organizations.pipeline.back_detail") + '</a>' +
     '<div style="display:flex;align-items:center;gap:10px;margin-top:10px">' +
-    '<div style="width:44px;height:44px;border-radius:12px;background:var(--c);display:flex;align-items:center;justify-content:center;font-size:20px">🏢</div>' +
+    '<div style="width:44px;height:44px;border-radius:12px;background:var(--c);display:flex;align-items:center;justify-content:center;font-size:20px"><span class="ui-icon ui-icon--building" aria-hidden="true"></span></div>' +
     '<div><div style="font-weight:700;font-size:18px;color:var(--t1)">' + _orgpEsc(org.name || '') + badge + '</div>' +
     '<div style="font-size:12px;color:var(--t3)">' + _orgpEsc(org.slug || '') + ' · ' + _orgWorkbench.members.length + ' ' + I18N.t("organizations.members") + '</div></div></div>' +
     '<div style="font-size:13px;color:var(--t2);margin-top:8px;max-width:760px">' + _orgpEsc(org.description || I18N.t("organizations.detail.no_description")) + '</div>' +

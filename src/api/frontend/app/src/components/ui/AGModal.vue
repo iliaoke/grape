@@ -45,8 +45,7 @@ defineEmits(['close'])
   display: flex;
   flex-direction: column;
   background: var(--glass-bg-strong);
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  backdrop-filter: blur(var(--glass-blur));
+  border: 1px solid var(--c-border);
   border-radius: var(--r-card);
   box-shadow: var(--shadow-2);
   color: var(--c-text);

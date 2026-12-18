@@ -443,8 +443,8 @@ function confirmTransfer() {
   justify-content: center;
   padding: 20px;
   background: rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .bd__box {
   width: 440px;

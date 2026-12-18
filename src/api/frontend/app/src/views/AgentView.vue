@@ -3,7 +3,7 @@
     <!-- Agent 头卡（Liquid Glass + agent-hue 染色） -->
     <div class="ag__head">
       <button class="ag__back" @click="backToPipeline">← {{ t('agents.event.back_to_pipeline') }}</button>
-      <div class="ag__icon">{{ meta.icon || '?' }}</div>
+      <div class="ag__icon"><AGIcon :name="meta.icon || '?'" /></div>
       <div class="ag__info">
         <h2>{{ typeDisplay }}</h2>
         <div v-if="sourceIssue" class="ag__src">
@@ -137,6 +137,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi } from '../lib/viewRuntime'
 import { ref, computed } from 'vue'
@@ -428,8 +429,8 @@ onMounted(function () {
  * invalid CSS that got dropped, leaving a flat text dump) */
 .ag__head {
   background: color-mix(in srgb, var(--glass-bg) 88%, var(--agent-hue) 12%);
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   border: 1px solid var(--glass-border);
   box-shadow: var(--shadow-1);
   border-radius: var(--r-card);
@@ -486,9 +487,10 @@ onMounted(function () {
 .ag__imcard {
   background: var(--c-bg-elevated);
   border: 1px solid var(--glass-border);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   padding: var(--s-4) var(--s-5);
   margin-bottom: var(--s-4);
+  box-shadow: none;
 }
 .ag__imhead {
   display: flex;

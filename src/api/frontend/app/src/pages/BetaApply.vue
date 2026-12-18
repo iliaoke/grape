@@ -73,7 +73,7 @@
             :class="['beta__id-card', { selected: identity === id.type }]"
             @click="identity = id.type"
           >
-            <span class="icon">{{ id.icon }}</span>
+            <span class="icon"><AGIcon :name="id.icon" /></span>
             <div class="info">
               <div class="title">{{ t(id.key) }}</div>
               <div class="desc">{{ t(id.descKey) }}</div>
@@ -319,6 +319,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { reactive, ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 
 const G = globalThis
@@ -1025,16 +1026,16 @@ function submitForm() {
   inset: 0;
   z-index: 10000;
   background: rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 .beta__success-box {
   background: var(--glass-bg-strong);
-  backdrop-filter: blur(var(--glass-blur));
-  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border-radius: var(--r-card);
   padding: var(--s-6);
   text-align: center;

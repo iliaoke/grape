@@ -5,21 +5,20 @@
       <div class="scn-card-head">
         <div :class="['scn-ic', catBg]">
           <img
-            v-if="iconIsUrl"
+            v-if="iconIsUrl && failedIcon !== s.icon"
             :src="s.icon"
             alt=""
-            :data-fallback="s.category_icon || '⚙'"
             @error="onIconErr"
           />
-          <template v-else>{{ iconText }}</template>
+          <template v-else><AGIcon :name="iconIsUrl ? s.category_icon : iconText" /></template>
         </div>
         <div class="scn-card-title">{{ s.display_name || s.name }}</div>
-        <span v-if="s.is_featured" class="scn-star">🌟</span>
+        <span v-if="s.is_featured" class="scn-star"><AGIcon name="star" /></span>
         <span v-if="isAllOffline" class="scn-offline" :title="healthTitle"
-          >⛔ {{ tf('all_offline') }}</span
+          ><AGIcon name="ban" /> {{ tf('all_offline') }}</span
         >
         <span v-else-if="isDegraded" class="scn-offline scn-offline--warn" :title="healthTitle"
-          >⚠ {{ tf('health_degraded') }}</span
+          ><AGIcon name="warning" /> {{ tf('health_degraded') }}</span
         >
       </div>
       <div class="scn-card-desc" :title="descFull || defaultDesc">
@@ -27,7 +26,7 @@
       </div>
       <div v-if="catPath || flowStepCount > 0" class="scn-cat">
         <span v-if="catPath">{{ catPath }}</span>
-        <span v-if="flowStepCount > 0" class="scn-flow-pill">⚡ {{ flowStepCount }} 步 Flow</span>
+        <span v-if="flowStepCount > 0" class="scn-flow-pill"><AGIcon name="bolt" /> {{ flowStepCount }} 步 Flow</span>
       </div>
       <div v-if="tags.length" class="scn-chips">
         <span v-for="(t, i) in tags" :key="'t' + i" class="scn-chip">{{ t.name }}</span>
@@ -37,7 +36,7 @@
           {{ s.repo_count || 0 }} {{ tf('repos_in_use') }}
         </span>
         <span class="scn-like" @click.stop="$emit('like')">
-          {{ s.liked_by_me ? '❤️' : '🤍' }} <span>{{ s.like_count || 0 }}</span>
+          <AGIcon :name="s.liked_by_me ? '❤️' : '🤍'" /> <span>{{ s.like_count || 0 }}</span>
         </span>
         <div class="scn-card-btns">
           <button class="bt bt-o bt-s" @click.stop="$emit('apply')">{{ tf('apply_scene') }}</button>
@@ -55,7 +54,8 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import AGIcon from '../components/ui/AGIcon.vue'
+import { computed, ref } from 'vue'
 import { plainTextSummary } from '../lib/plainTextSummary.js'
 
 const props = defineProps({ s: { type: Object, required: true } })
@@ -103,6 +103,7 @@ const catPath = computed(() => {
   if (l1 && l2) return l1 + ' / ' + l2
   return l1 || l2 || props.s.category_name || ''
 })
+const failedIcon = ref(null)
 const iconIsUrl = computed(() => {
   const v = props.s.icon || ''
   return v.startsWith('http') || v.startsWith('/static/') || v.startsWith('/uploads/')
@@ -119,9 +120,8 @@ function tf(key) {
   const v = G.I18N.t(full)
   return v && v !== full ? v : DEFAULTS[key] || key
 }
-function onIconErr(e) {
-  e.target.style.display = 'none'
-  e.target.parentElement.innerText = e.target.dataset.fallback || '⚙'
+function onIconErr() {
+  failedIcon.value = props.s.icon
 }
 </script>
 

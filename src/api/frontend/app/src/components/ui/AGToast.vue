@@ -23,8 +23,8 @@ defineProps({
   left: 50%;
   transform: translateX(-50%);
   background: var(--glass-bg-strong);
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   border-radius: var(--r-pill);
   box-shadow: var(--shadow-2);
   color: var(--c-text);

@@ -7,7 +7,7 @@
     <p class="tx t2" style="font-size: 11px; line-height: 1.6; margin-bottom: 4px">{{ t('desc') }}</p>
     <!-- 告警：凭据以 env 方式整段注入沙箱引擎，非会话级隔离（会话级凭据待支持） -->
     <p class="tx" style="font-size: 11px; line-height: 1.6; margin-bottom: 12px; color: var(--c-warning, #ff9500)">
-      ⚠ {{ t('env_inject_hint') }}
+      <AGIcon name="warning" /> {{ t('env_inject_hint') }}
     </p>
     <div v-if="loading" class="loading">…</div>
     <div v-else-if="error" style="color: var(--r); font-size: 12px">{{ error }}</div>
@@ -135,6 +135,7 @@
 </style>
 
 <script>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { getApi } from '../lib/viewRuntime'
 // LLM 凭据管理（B4 移植，legacy account.js _llm* 族 + settings.js _repoLlm* 族）。
 // 双模式共享组件：mode='user'（用户设置 tab，/settings/llm-credentials）；
@@ -145,6 +146,7 @@ import { ref, reactive, computed, onMounted, watch } from 'vue'
 const G = globalThis
 
 export default {
+  components: { AGIcon },
   props: {
     mode: { type: String, default: 'user' }, // 'user' | 'repo'
     repoKey: { type: String, default: '' }, // mode=repo 必填

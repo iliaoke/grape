@@ -25,7 +25,7 @@
       <div class="chat-main">
         <div class="chat-hdr">
           <h2><span v-html="hdrTitle"></span></h2>
-          <span v-show="engineBadge" class="chat-engine-badge">{{ engineBadge }}</span>
+          <span v-show="engineBadge" class="chat-engine-badge"><AGIcon :name="engineBadgeIcon" /> {{ engineBadge }}</span>
         </div>
         <div id="chatBody" ref="chatBody" class="chat-body">
           <div v-if="bodyLoading" class="cv__loading">{{ tc('loading') }}</div>
@@ -420,7 +420,7 @@
               <div class="cv__onboard-warn">{{ t('onboard.close_warning') }}</div>
             </template>
             <template v-else-if="onboard.status === 'connected'">
-              <div class="cv__onboard-big">✅</div>
+              <div class="cv__onboard-big"><AGIcon name="check" /></div>
               <div class="cv__onboard-t">{{ t('onboard.success_title') }}</div>
               <div class="cv__onboard-t2">
                 App ID: <span class="cv__mono">{{ onboard.appId || '' }}</span>
@@ -432,7 +432,7 @@
               </button>
             </template>
             <template v-else-if="onboard.status === 'failed'">
-              <div class="cv__onboard-big">❌</div>
+              <div class="cv__onboard-big"><AGIcon name="x" /></div>
               <div class="cv__onboard-r">{{ t('onboard.failed_title') }}</div>
               <div class="cv__onboard-t2">{{ onboardErrorMsg }}</div>
               <div class="cv__onboard-btns">
@@ -453,6 +453,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi, useViewTimers } from '../lib/viewRuntime'
 const viewTimers = useViewTimers()
@@ -635,6 +636,7 @@ let programmaticScrollTimer = 0
 const draft = ref('')
 const hdrTitle = ref('')
 const engineBadge = ref('')
+const engineBadgeIcon = ref('cloud')
 const hasConv = computed(() => !!currentConvId.value)
 
 // props.openConvId 是外部导航参数：conv_id 直连 或 issue:N:repoKey
@@ -1666,7 +1668,8 @@ function loadConfigData() {
       // 引擎徽标（Issue #400）
       const sel = (d && d.selectedEngine) || {}
       const name = sel.display_name || sel.name || ''
-      if (name) engineBadge.value = (sel.scope === 'local' ? '🖥' : '☁') + ' ' + name
+      engineBadgeIcon.value = sel.scope === 'local' ? 'monitor' : 'cloud'
+      if (name) engineBadge.value = name
       else engineBadge.value = ''
     })
     .catch(function () {
@@ -2246,13 +2249,13 @@ onMounted(function () {
   margin: 2px 12px 10px;
   padding: 3px;
   background: var(--chip-bg);
-  border-radius: 999px;
+  border-radius: var(--r-control);
 }
 .cv__scope-tab {
   flex: 1;
   padding: 5px 8px;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   font-size: 12px;
   background: transparent;
   color: var(--t2);

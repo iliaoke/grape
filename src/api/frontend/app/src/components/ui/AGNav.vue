@@ -5,14 +5,12 @@
 </template>
 
 <style scoped>
-/* top nav bar on liquid glass */
 .a-nav {
   display: flex;
   align-items: center;
   gap: var(--s-4);
   background: var(--glass-bg);
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  backdrop-filter: blur(var(--glass-blur));
+  border: 1px solid var(--c-border);
   border-radius: var(--r-card);
   box-shadow: var(--shadow-1);
   padding: var(--s-2) var(--s-4);
@@ -27,12 +25,12 @@
   text-decoration: none;
   font-size: var(--f-body);
   padding: var(--s-1) var(--s-3);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-control);
   transition: all 0.18s ease;
 }
 .a-nav a:hover {
   color: var(--c-text);
-  background: var(--glass-bg-strong);
+  background: var(--hover-row);
 }
 .a-nav a.router-link-active {
   color: var(--c-accent);

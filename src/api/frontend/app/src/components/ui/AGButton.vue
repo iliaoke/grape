@@ -22,7 +22,7 @@ defineProps({
 .a-btn {
   font-family: var(--f-family);
   font-size: var(--f-body);
-  border-radius: var(--r-pill);
+  border-radius: var(--r-control);
   border: 1px solid transparent;
   cursor: pointer;
   transition: all 0.18s ease;
@@ -33,23 +33,22 @@ defineProps({
   cursor: not-allowed;
 }
 .a-btn--primary {
-  background: var(--c-accent);
+  background: var(--action-bg);
   color: #fff;
   padding: var(--s-2) var(--s-5);
 }
 .a-btn--primary:not(:disabled):hover {
-  filter: brightness(1.08);
+  background: var(--action-hover);
 }
-/* iOS ghost button: transparent bg + light blue outline + blue text; hover = solid */
 .a-btn--plain {
-  background: transparent;
-  color: var(--c-accent);
+  background: var(--c-bg-elevated);
+  color: var(--c-text);
   border-color: var(--btn-outline);
   padding: var(--s-2) var(--s-5);
 }
 .a-btn--plain:not(:disabled):hover {
-  background: var(--c-accent);
-  color: #fff;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
 }
 .a-btn--danger {
   background: transparent;
@@ -58,8 +57,8 @@ defineProps({
   padding: var(--s-2) var(--s-5);
 }
 .a-btn--danger:not(:disabled):hover {
-  background: var(--c-danger);
-  color: #fff;
+  background: var(--c-danger-soft);
+  color: var(--c-danger);
 }
 .a-btn--sm {
   font-size: var(--f-caption);

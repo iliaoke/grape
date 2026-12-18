@@ -2,14 +2,14 @@
   <div class="apv">
     <!-- Issue #3812：会话失效软横幅（保留页面，给明确的重新登录入口） -->
     <div v-if="sessionExpired" class="apv-session-banner">
-      <span>⚠ {{ tb('session_expired') }}</span>
+      <span><AGIcon name="warning" /> {{ tb('session_expired') }}</span>
       <button class="bt bt-p bt-s" @click="relogin">{{ tb('relogin') }}</button>
     </div>
     <!-- ═══ 列表页 ═══ -->
     <template v-if="!detailId">
       <div class="cd">
         <div class="apv-head">
-          <h2><span style="margin-right: 6px">⏰</span>{{ tt('title') }}</h2>
+          <h2><span style="margin-right: 6px"><AGIcon name="clock" /></span>{{ tt('title') }}</h2>
           <button class="bt bt-p" @click="showCreate()">{{ tt('list.create') }}</button>
         </div>
         <div class="apv-toolbar">
@@ -44,7 +44,7 @@
         <div v-if="loadError" class="error">{{ loadError }}</div>
         <div v-else-if="!loaded" class="loading">{{ tc('loading') }}</div>
         <div v-else-if="tasks.length === 0" class="apv-empty">
-          <div class="apv-empty-ic">⏰</div>
+          <div class="apv-empty-ic"><AGIcon name="clock" /></div>
           <p class="apv-empty-t">{{ tt('list.empty_title') }}</p>
           <p class="apv-empty-d">{{ tt('list.empty_desc') }}</p>
           <div class="apv-tplgrid">
@@ -54,7 +54,7 @@
               class="apv-tplcard"
               @click="showCreate(tpl.id)"
             >
-              <span class="apv-tpl-ic">{{ tpl.icon }}</span>
+              <span class="apv-tpl-ic"><AGIcon :name="tpl.icon" /></span>
               <div class="apv-tpl-body">
                 <div class="apv-tpl-t">{{ tt(tpl.title_key) }}</div>
                 <div class="apv-tpl-d">{{ tt(tpl.desc_key) }}</div>
@@ -99,7 +99,7 @@
             </div>
             <div class="apv-c-name apv-cname" @click="goDetail(t.id)">
               <span>{{ t.name }}</span>
-              <span v-if="t.work_branch" class="apv-wb-chip">🌿 {{ t.work_branch }}</span>
+              <span v-if="t.work_branch" class="apv-wb-chip"><AGIcon name="branch" /> {{ t.work_branch }}</span>
             </div>
             <div class="apv-c-cron apv-mono">{{ t.cron }}</div>
             <div class="apv-c-last">
@@ -116,14 +116,14 @@
                 v-if="t.enabled && t.dispatchable === false"
                 class="apv-warn"
                 :title="dispatchReasonText(t.dispatch_state_reason, 'list')"
-                >⚠</span
+                ><AGIcon name="warning" /></span
               >
               <!-- Issue #3909：解绑记录查询失败 → 列表显式降级（不与「无解绑」同形） -->
               <span
                 v-if="t.engine_detached_degraded"
                 class="apv-warn"
                 :title="tt('detail.engine_detached_unavailable')"
-                >⚠</span
+                ><AGIcon name="warning" /></span
               >
               <span v-if="t.enabled" class="apv-on">●</span>
               <span v-else class="apv-off">○</span>
@@ -181,7 +181,7 @@
              后端只在状态变更时留痕一次，任务页必须把这件事说清楚，否则运营只看到「不跑」。
              条件带 enabled：暂停态不算异常，只有在跑却永远不派发才提示。 -->
         <div v-if="detail.enabled && detail.dispatchable === false" class="apv-blocked">
-          <span class="apv-blocked-ic">⚠</span>
+          <span class="apv-blocked-ic"><AGIcon name="warning" /></span>
           <div class="apv-blocked-txt">
             <b>{{ tt('detail.not_dispatchable_title') }}</b>
             <span>{{ dispatchReasonText(detail.dispatch_state_reason, 'detail') }}</span>
@@ -232,7 +232,7 @@
             <h2>{{ tt('detail.schedule_title') }}</h2>
           </div>
           <div class="apv-cronrow">
-            <span style="font-size: 16px">🕒</span>
+            <span style="font-size: 16px"><AGIcon name="clock" /></span>
             <code class="apv-mono">{{ detail.cron }}</code>
             <span class="apv-lbl">→ {{ describeCron(detail.cron) }}</span>
           </div>
@@ -266,7 +266,7 @@
             <select v-model="detailWbBranch" class="apv-input">
               <option v-if="!detailBranches.length" value="">{{ tc('loading') }}</option>
               <option v-for="br in detailBranches" :key="br.name" :value="br.name">
-                {{ br.name }}{{ br.protected ? ' 🔒' : '' }}
+                {{ br.name }}{{ br.protected ? ' · ' + G.I18N.t('app.branch_protected') : '' }}
               </option>
             </select>
           </div>
@@ -287,7 +287,7 @@
                   placeholder="value"
                 />
                 <button class="apv-cf-eye" @click="f.show = !f.show">
-                  {{ f.show ? '🙈' : '👁' }}
+                  <AGIcon :name="f.show ? '🙈' : '👁'" />
                 </button>
                 <button class="apv-cf-del" @click="detailCustomFields.splice(i, 1)">×</button>
               </div>
@@ -313,7 +313,7 @@
               @click="toggleExecDetail(e)"
             >
               <div class="apv-exec-main">
-                <span class="apv-exec-ic">{{ execIcon(e.status) }}</span>
+                <span class="apv-exec-ic"><AGIcon :name="execIcon(e.status)" /></span>
                 <span class="apv-exec-st" :style="{ color: execColor(e.status) }">{{
                   e.status
                 }}</span>
@@ -344,7 +344,7 @@
                       {{ tt('findings.found_title', { count: findingsMap[e.id].length }) }}
                     </div>
                     <div v-for="f in findingsMap[e.id]" :key="f.id" class="apv-finding">
-                      <span class="apv-find-ic">{{ sevIcon(f.severity) }}</span>
+                      <span class="apv-find-ic"><AGIcon :name="sevIcon(f.severity)" /></span>
                       <div class="apv-find-body">
                         <div class="apv-find-t">
                           {{ f.title }}
@@ -384,7 +384,7 @@
       <div class="apv-dialog" :class="{ expanded: dlg.expanded }">
         <div class="apv-dlg-head">
           <span class="apv-dlg-title">
-            <span class="apv-dlg-ic">⚡</span
+            <span class="apv-dlg-ic"><AGIcon name="bolt" /></span
             >{{ dlg.editingId ? tt('form.edit_title') : tt('form.create_title') }}
           </span>
           <div class="apv-dlg-tools">
@@ -522,7 +522,7 @@
                           </select>
                         </div>
                         <div class="apv-inputgrp">
-                          <span class="apv-igrp-lbl">🕒</span>
+                          <span class="apv-igrp-lbl"><AGIcon name="clock" /></span>
                           <template v-if="sched.everyUnit === 'minutes'">
                             <select
                               v-model="sched.winFrom"
@@ -618,7 +618,7 @@
               <!-- cron 预览 -->
               <div class="apv-cronpreview">
                 <div class="apv-mono apv-cronstr">{{ cron }}</div>
-                <div v-if="schedDesc" class="apv-cron-desc">🕒 {{ schedDesc }}</div>
+                <div v-if="schedDesc" class="apv-cron-desc"><AGIcon name="clock" /> {{ schedDesc }}</div>
                 <div v-else class="apv-hint">{{ tt('schedule.advanced_expr') }}</div>
                 <div v-if="nextRuns.length" class="apv-hint apv-nextrun-l">
                   {{ tt('schedule.next_run') }}
@@ -658,7 +658,7 @@
                 <select v-model="dlg.workBranch" class="apv-input">
                   <option v-if="!dlgBranches.length" value="">{{ tc('loading') }}</option>
                   <option v-for="br in dlgBranches" :key="br.name" :value="br.name">
-                    {{ br.name }}{{ br.protected ? ' 🔒' : '' }}
+                    {{ br.name }}{{ br.protected ? ' · ' + G.I18N.t('app.branch_protected') : '' }}
                   </option>
                 </select>
                 <div class="apv-hint">{{ tt('form.work_branch_hint') }}</div>
@@ -680,7 +680,7 @@
                       placeholder="value"
                     />
                     <button class="apv-cf-eye" @click="f.show = !f.show">
-                      {{ f.show ? '🙈' : '👁' }}
+                      <AGIcon :name="f.show ? '🙈' : '👁'" />
                     </button>
                     <button class="apv-cf-del" @click="dlgCustomFields.splice(i, 1)">×</button>
                   </div>
@@ -799,7 +799,7 @@
                 <div class="dbv-engname">#{{ eid }}</div>
                 <div class="dbv-engmeta">{{ tt('engine_picker.detached_hint') }}</div>
               </div>
-              <span class="dbv-engstatus">⚠️</span>
+              <span class="dbv-engstatus"><AGIcon name="warning" /></span>
             </label>
           </template>
         </div>
@@ -902,7 +902,7 @@
             v-if="dispatchDlg.finding && dispatchDlg.finding.dedup_level === 'suspected_duplicate'"
             class="apv-dup-warn"
           >
-            <span class="apv-dup-ic">⚠️</span>
+            <span class="apv-dup-ic"><AGIcon name="warning" /></span>
             <div>
               <b>{{ tt('findings.suspected_dup_badge') }}</b>
               <div class="apv-dup-note">{{ dispatchDlg.finding.dedup_note || '' }}</div>
@@ -989,6 +989,8 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
+import { iconHtml } from '../lib/uiIcons.js'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi } from '../lib/viewRuntime'
 import { providerFromRepoKey, repoKeyOf } from '../lib/repo-provider.js'
@@ -2010,7 +2012,7 @@ function logMsgHtml(m) {
     return (
       '<div style="margin-bottom:8px">' +
       logTimeHtml(m.time) +
-      '🔧 <span style="color:#5b9eff;font-weight:600">' +
+      iconHtml('tool') + ' <span style="color:#5b9eff;font-weight:600">' +
       escHtml(m.tool || 'tool') +
       '</span>' +
       inputHtml +
@@ -2042,7 +2044,7 @@ function logMsgHtml(m) {
   return (
     '<div style="margin-bottom:8px">' +
     logTimeHtml(m.time) +
-    icon +
+    iconHtml(icon) +
     ' <span style="color:' +
     color +
     ';white-space:pre-wrap;word-break:break-all">' +
@@ -2075,20 +2077,20 @@ function logLoadInfo(tid) {
       const bits = []
       if (info.agent_name) {
         bits.push(
-          '🤖 ' +
+          iconHtml('agent') + ' ' +
             escHtml(info.agent_name) +
             (info.agent_version
               ? ' <span style="color:var(--t3)">v' + escHtml(info.agent_version) + '</span>'
               : '')
         )
       }
-      if (info.device_name) bits.push('🖥 ' + escHtml(info.device_name))
-      if (info.last_ip) bits.push('🌐 ' + escHtml(info.last_ip))
-      if (info.owner_name) bits.push('👤 ' + escHtml(info.owner_name))
-      if (info.spec) bits.push('⚙️ ' + escHtml(info.spec))
-      if (info.model) bits.push('🧠 ' + escHtml(info.model))
-      if (info.cpu_percent) bits.push('📊 CPU ' + Number(info.cpu_percent).toFixed(1) + '%')
-      if (info.memory_percent) bits.push('💾 MEM ' + Number(info.memory_percent).toFixed(1) + '%')
+      if (info.device_name) bits.push(iconHtml('monitor') + ' ' + escHtml(info.device_name))
+      if (info.last_ip) bits.push(iconHtml('globe') + ' ' + escHtml(info.last_ip))
+      if (info.owner_name) bits.push(iconHtml('user') + ' ' + escHtml(info.owner_name))
+      if (info.spec) bits.push(iconHtml('settings') + ' ' + escHtml(info.spec))
+      if (info.model) bits.push(iconHtml('chip') + ' ' + escHtml(info.model))
+      if (info.cpu_percent) bits.push(iconHtml('chart') + ' CPU ' + Number(info.cpu_percent).toFixed(1) + '%')
+      if (info.memory_percent) bits.push(iconHtml('disk') + ' MEM ' + Number(info.memory_percent).toFixed(1) + '%')
       logDlg.infoHtml = bits
         .map(function (b) {
           return '<span>' + b + '</span>'
@@ -3385,7 +3387,7 @@ onBeforeUnmount(function () {
   font-size: 10px;
   color: var(--a);
   border: 1px solid color-mix(in srgb, var(--a) 42%, transparent);
-  border-radius: 999px;
+  border-radius: var(--r-control);
   padding: 2px 10px;
   flex-shrink: 0;
   cursor: pointer;
@@ -3468,7 +3470,7 @@ onBeforeUnmount(function () {
   inset: 0;
   z-index: 1001;
   background: rgba(0, 0, 0, 0.25);
-  backdrop-filter: blur(4px);
+  backdrop-filter: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3649,12 +3651,12 @@ onBeforeUnmount(function () {
   gap: 2px;
   padding: 2px;
   background: var(--chip-bg);
-  border-radius: 999px;
+  border-radius: var(--r-control);
 }
 .apv-seg button {
   padding: 4px 14px;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -4101,7 +4103,7 @@ onBeforeUnmount(function () {
   border: 1px solid color-mix(in srgb, var(--a) 42%, transparent);
   background: transparent;
   color: var(--a);
-  border-radius: 999px;
+  border-radius: var(--r-control);
   padding: 3px 12px;
   font-size: 12px;
   cursor: pointer;
@@ -4184,7 +4186,7 @@ onBeforeUnmount(function () {
   flex-direction: column;
   background: var(--c);
   border: 1px solid var(--hairline);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   box-shadow:
     0 32px 80px rgba(0, 0, 0, 0.32),
     0 2px 10px rgba(0, 0, 0, 0.14);
@@ -4579,8 +4581,8 @@ onBeforeUnmount(function () {
 }
 .dbv-engmodal {
   background: var(--glass-hero-strong);
-  backdrop-filter: blur(20px);
-  border-radius: 18px;
+  backdrop-filter: none;
+  border-radius: var(--r-card);
   padding: 28px;
   /* Issue #1208 用户口径 2026-11-09：两模式同尺寸（640×min(90vh,760)），切换只换内容不跳尺寸 */
   width: min(640px, calc(100vw - 32px));
@@ -4789,7 +4791,7 @@ onBeforeUnmount(function () {
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   border: 1px solid var(--hairline) !important;
-  border-radius: 18px !important;
+  border-radius: var(--r-card) !important;
   box-shadow:
     0 32px 80px rgba(0, 0, 0, 0.32),
     0 2px 10px rgba(0, 0, 0, 0.14) !important;

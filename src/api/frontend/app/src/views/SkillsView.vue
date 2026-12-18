@@ -4,8 +4,8 @@
     <!-- 一级 Tab：场景 / 技能 -->
     <div v-if="!detail" class="sk__top">
       <div class="seg-bar sk__seg">
-        <a @click="G.app.nav('scene-market')">🏪 {{ tt('scenes_tab') }}</a>
-        <a class="ac">⚙ {{ tt('skills_tab') }}</a>
+        <a @click="G.app.nav('scene-market')"><AGIcon name="store" /> {{ tt('scenes_tab') }}</a>
+        <a class="ac"><AGIcon name="settings" /> {{ tt('skills_tab') }}</a>
       </div>
       <div class="sk__intro">
         <div class="sk__intro-line">
@@ -30,7 +30,7 @@
       <!-- 精选技能（仅 official） -->
       <div v-if="tab === 'official' && featured.length" class="apple-card">
         <div class="cd-h">
-          <h2>🌟 {{ tt('featured_skills') }}</h2>
+          <h2><AGIcon name="star" /> {{ tt('featured_skills') }}</h2>
         </div>
         <div class="feat-row">
           <div
@@ -133,7 +133,7 @@
                 :style="tagStyle(activeL1 === c.id)"
                 @click="onL1Change(c.id)"
               >
-                <span v-if="c.icon" class="sk__tag-ic">{{ c.icon }}</span
+                <span v-if="c.icon" class="sk__tag-ic"><AGIcon :name="c.icon" /></span
                 >{{ c.name }}
               </a>
             </div>
@@ -153,7 +153,7 @@
                 :style="tagStyle(activeL2 === c.id)"
                 @click="onL2Change(c.id)"
               >
-                <span v-if="c.icon" class="sk__tag-ic">{{ c.icon }}</span
+                <span v-if="c.icon" class="sk__tag-ic"><AGIcon :name="c.icon" /></span
                 >{{ c.name }}
               </a>
             </div>
@@ -211,7 +211,7 @@
                     </div>
                     <div class="rf">
                       <span v-if="s.scope !== 'user'" class="s sk__like" @click.stop="onLike(s)">
-                        {{ s.liked_by_me ? '❤️' : '🤍' }} {{ s.like_count || 0 }}
+                        <AGIcon :name="s.liked_by_me ? '❤️' : '🤍'" /> {{ s.like_count || 0 }}
                       </span>
                       <span v-else class="s"></span>
                       <span
@@ -265,7 +265,7 @@
           <span
             class="skd-ico"
             :style="{ '--fg1': gradient(detail).g1, '--fg2': gradient(detail).g2 }"
-            >{{ agentMeta(detail).icon || '◈' }}</span
+            ><AGIcon :name="agentMeta(detail).icon || '◈'" /></span
           >
           <div class="skd-head-main">
             <div class="skd-name-row">
@@ -284,7 +284,7 @@
               <span>v{{ detailVersion }}</span>
               <span>{{ scopeLabel }}</span>
               <span>{{ tt('updated_at') }} {{ formatDate(detail.updated_at) }}</span>
-              <span>⬇ {{ detail.download_count || 0 }} {{ tt('downloads') }}</span>
+              <span><AGIcon name="download" /> {{ detail.download_count || 0 }} {{ tt('downloads') }}</span>
               <span v-if="creatorLabel(detail)" class="skd-contributor">{{ creatorLabel(detail) }}</span>
             </div>
           </div>
@@ -464,7 +464,7 @@
               <div class="skd-related-desc">{{ r.summary || r.description || '—' }}</div>
               <div class="skd-related-meta">
                 <span class="skd-chip">{{ agentMetaOf(r.agent_type).label || r.agent_type }}</span>
-                <span>❤️ {{ r.like_count || 0 }}</span>
+                <span><AGIcon name="heart-filled" /> {{ r.like_count || 0 }}</span>
               </div>
             </div>
           </div>
@@ -503,7 +503,7 @@
       <div class="sk__subdet">
         <div class="cd sk__subdet-main">
           <div class="sk__subdet-h">
-            <span class="sk__subdet-ic">📄</span>
+            <span class="sk__subdet-ic"><AGIcon name="file" /></span>
             <h3>{{ subSkill.display_name || subSkill.name }}</h3>
           </div>
           <div class="sk__subdet-desc">{{ subSkill.description || '' }}</div>
@@ -529,7 +529,7 @@
       <button class="bt bt-o bt-s sk__back-btn" @click="backFromDetail">← {{ th('back') }}</button>
       <div class="cd sk__pkg-head">
         <div class="sk__pkg-row">
-          <span class="sk__pkg-ic">📁</span>
+          <span class="sk__pkg-ic"><AGIcon name="folder" /></span>
           <div>
             <h3>{{ pkg.display_name || pkg.name }}</h3>
             <div class="sk__pkg-desc">{{ pkg.description || '' }}</div>
@@ -549,7 +549,7 @@
           @click="openSubSkill(sub.name)"
         >
           <div class="sk__subcard-h">
-            <span class="sk__subcard-ic">📄</span
+            <span class="sk__subcard-ic"><AGIcon name="file" /></span
             ><span class="sk__subcard-name">{{ sub.display_name || sub.name }}</span>
           </div>
           <div class="sk__subcard-sname">{{ sub.name }}</div>
@@ -586,7 +586,7 @@
           @dragleave.prevent="dragOver = false"
           @drop.prevent="onDropFile"
         >
-          <div class="up-drop-ic">⬆</div>
+          <div class="up-drop-ic"><AGIcon name="upload" /></div>
           <div class="up-drop-t1">{{ tt2('v2.upload.dropA') }} <em>.zip</em>{{ tt2('v2.upload.dropB') }}</div>
           <div class="up-drop-t2">{{ tt2('v2.upload.dropHint') }}</div>
           <!-- 覆盖整块的透明文件框：点击走原生选择（display:none 的 input 在部分环境 click() 会被拦） -->
@@ -963,7 +963,7 @@
       @close="deleteCtx.open = false"
     >
       <div class="sk__conf">
-        <div class="sk__conf-ic">🗑</div>
+        <div class="sk__conf-ic"><AGIcon name="trash" /></div>
         <h3>{{ deleteCtx.skill ? (deleteCtx.skill.display_name || deleteCtx.skill.name) : '' }}</h3>
         <div class="sk__conf-desc">{{ tt('delete_skill_tip') }}</div>
       </div>
@@ -980,7 +980,7 @@
     <!-- ═══ 转换（复制）确认弹窗 ═══ -->
     <AGModal :open="convertCtx.open" :title="tt2('convert_title')" @close="convertCtx.open = false">
       <div class="sk__conf">
-        <div class="sk__conf-ic sk__conf-ic--blue">🔄</div>
+        <div class="sk__conf-ic sk__conf-ic--blue"><AGIcon name="refresh" /></div>
         <h3>
           {{ tt2('convert_name').replace('{name}', convertCtx.skill ? convertCtx.skill.name : '') }}
         </h3>
@@ -997,13 +997,14 @@
     </AGModal>
 
     <!-- ═══ 包 SKILL.md 查看弹窗 ═══ -->
-    <AGModal :open="mdModal.open" title="📄 SKILL.md" @close="mdModal.open = false">
+    <AGModal :open="mdModal.open" title="SKILL.md" @close="mdModal.open = false">
       <pre class="sk__md-pre">{{ mdModal.content }}</pre>
     </AGModal>
   </div>
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi } from '../lib/viewRuntime'
 import { ref, reactive, computed, onMounted, watch } from 'vue'
@@ -3319,8 +3320,9 @@ onMounted(function () {
 .sk__card-logo--init {
   font-size: 16px;
   font-weight: 700;
-  color: var(--sk-on-accent);
-  background: linear-gradient(145deg, var(--a), var(--pu));
+  color: var(--a);
+  background: var(--c-accent-soft);
+  box-shadow: none;
 }
 .rc .rn,
 .feat-name {
@@ -3868,9 +3870,10 @@ onMounted(function () {
   align-items: center;
   justify-content: center;
   font-size: 24px;
-  color: var(--sk-on-accent);
+  color: var(--a);
   border-radius: var(--rd);
-  background: linear-gradient(145deg, var(--fg1, var(--a)), var(--fg2, var(--a-text)));
+  background: var(--c-accent-soft);
+  box-shadow: none;
 }
 .skd-head-main {
   flex: 1;
@@ -4826,7 +4829,7 @@ onMounted(function () {
   align-items: center;
   gap: 8px;
   background: var(--c-bg);
-  border-radius: 22px;
+  border-radius: var(--r-card);
   padding: 8px;
 }
 .me-cmd-ic {
@@ -4864,7 +4867,7 @@ onMounted(function () {
 }
 .me-cmd-run {
   padding: 10px 20px;
-  border-radius: 980px;
+  border-radius: var(--r-card);
   border: none;
   background: var(--a);
   color: var(--c-bg-elevated);
@@ -4894,7 +4897,7 @@ onMounted(function () {
 }
 .me-q {
   padding: 4px 11px;
-  border-radius: 980px;
+  border-radius: var(--r-control);
   border: none;
   background: var(--c-bg);
   color: var(--c-text-2);
@@ -4917,7 +4920,7 @@ onMounted(function () {
 /* 瓦片：24px 圆角、浅灰底、无边框（Apple 采样值） */
 .me-card {
   background: var(--c-bg);
-  border-radius: 24px;
+  border-radius: var(--r-card);
   padding: 6px 0 4px;
 }
 .me-hd {
@@ -5051,14 +5054,15 @@ onMounted(function () {
 
 /* ═══ 详情页 E 方案：横幅 + bento 概览 ═══ */
 .skd-head.skd-head--banner {
-  background: linear-gradient(150deg, var(--c-banner-grad-1) 0%, var(--c-banner-grad-2) 55%, var(--c-banner-grad-3) 100%);
+  background: var(--c);
   border: 1px solid var(--hairline);
-  border-radius: 22px;
-  padding: 20px 26px;
+  border-radius: var(--r-card);
+  padding: 20px;
   display: flex;
   gap: 20px;
   /* 文字块与右侧操作列等高居中，避免底部一大片空白 */
   align-items: stretch;
+  box-shadow: none;
 }
 .skd-head--banner .skd-head-main {
   display: flex;
@@ -5082,12 +5086,13 @@ onMounted(function () {
 .skd-head--banner .skd-ico {
   width: 72px;
   height: 72px;
-  border-radius: 18px;
+  border-radius: var(--r-card);
   font-size: 28px;
   /* 图标贴顶，与标题首行同高 */
   align-self: flex-start;
   margin-top: 2px;
-  box-shadow: 0 6px 18px var(--c-accent-glow);
+  box-shadow: none;
+  color: var(--a);
 }
 .skd-head--banner .skd-name {
   font-size: 25px;
@@ -5110,7 +5115,7 @@ onMounted(function () {
 .skd-head--banner .skd-head-actions .skd-btn {
   width: 100%;
   justify-content: center;
-  border-radius: 999px;
+  border-radius: var(--r-card);
   padding: 6px 12px;
 }
 .skd-btn-edit {
@@ -5167,6 +5172,8 @@ onMounted(function () {
   }
   .skd-head.skd-head--banner {
     flex-wrap: wrap;
+    padding: 20px;
+    box-shadow: none;
   }
   .skd-head--banner .skd-head-actions {
     width: 100%;
@@ -5181,7 +5188,7 @@ onMounted(function () {
 /* 卡片：16px 圆角 + 更软的边线与阴影 */
 /* B 方案：近白卡 + 轻影无边框（灰底上自然浮起） */
 .skd-card {
-  border-radius: 16px;
+  border-radius: var(--r-card);
   border: 1px solid transparent;
   background: var(--c-card);
   box-shadow: var(--shadow-1);
@@ -5189,10 +5196,10 @@ onMounted(function () {
 }
 /* 横幅：更柔和的渐变 + 轻投影 */
 .skd-head.skd-head--banner {
-  border-radius: 22px;
+  border-radius: var(--r-card);
   border-color: var(--c-accent-soft);
-  padding: 22px 26px;
-  box-shadow: var(--shadow-2);
+  padding: 20px;
+  box-shadow: none;
 }
 .skd-head--banner .skd-name {
   font-size: 26px;
@@ -5222,7 +5229,7 @@ onMounted(function () {
 }
 /* 横幅内按钮：胶囊形，主按钮更醒目 */
 .skd-head--banner .skd-head-actions .skd-btn {
-  border-radius: 999px;
+  border-radius: var(--r-card);
   padding: 7px 14px;
   font-size: 12.5px;
   border-color: var(--c-border);

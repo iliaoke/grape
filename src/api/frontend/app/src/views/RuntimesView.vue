@@ -52,7 +52,7 @@
     <div v-if="loadError" class="error">{{ loadError }}</div>
     <div v-else-if="!loaded" class="loading">{{ tc('loading') }}</div>
     <div v-else-if="isEmpty" class="rtv-empty">
-      <div class="rtv-empty-ic">🔧</div>
+      <div class="rtv-empty-ic"><AGIcon name="tool" /></div>
       <div class="rtv-empty-t">暂无引擎</div>
       <div class="rtv-empty-d">当前组织下暂无接入的引擎或设备</div>
     </div>
@@ -154,7 +154,7 @@
               v-if="platformDisabled(d)"
               class="rtv-pdisabled"
               :title="t('label.platform_disabled_tip')"
-              >⏸ {{ t('label.platform_disabled') }}</span
+              ><AGIcon name="pause" /> {{ t('label.platform_disabled') }}</span
             >
             <span :class="['rtv-sbadge', scopeKey(d)]">{{ scopeBadgeLabel(d) }}</span>
             <span class="rtv-wname">{{ workerDisplayName(d) }}</span>
@@ -225,14 +225,14 @@
               </div>
               <div v-if="d.cred_type === 'sandbox' && d.platform" class="rtv-kv rtv-wcard-plat-inline">
                 <span class="rtv-k">{{ t('label.sandbox_platform') }}</span>
-                <span class="rtv-plat-name">☁ {{ d.platform }}</span>
+                <span class="rtv-plat-name"><AGIcon name="cloud" /> {{ d.platform }}</span>
                 <span v-if="!d.provider_id" class="rtv-plat-unbound">{{ t('credential.platform_unbound') }}</span>
                 <button
                   v-if="!!d.provider_id"
                   class="bt bt-o bt-s rtv-plat-btn"
                   :title="t('credential.platform_detail_btn_tip')"
                   @click.stop="gotoProviderDetail(d.provider_id)"
-                  >📋 {{ t('credential.platform_detail_btn') }}</button
+                  ><AGIcon name="clipboard" /> {{ t('credential.platform_detail_btn') }}</button
                 >
               </div>
             </div>
@@ -263,24 +263,24 @@
                     v-if="workerVersionStale(rt)"
                     class="rtv-vstale"
                     :title="t('label.worker_version_stale_hint')"
-                    >⬆ {{ t('label.worker_version_stale') }}</span
+                    ><AGIcon name="upload" /> {{ t('label.worker_version_stale') }}</span
                   ><span
                     v-if="rt.is_sandbox && rt.platform_enabled === false"
                     class="rtv-pdisabled"
                     :title="t('label.platform_disabled_tip')"
-                    >⏸ {{ t('label.platform_disabled') }}</span
+                    ><AGIcon name="pause" /> {{ t('label.platform_disabled') }}</span
                   ><span
                     v-if="rt.spawn_fail_degraded"
                     class="rtv-degraded"
                     :title="t('label.spawn_fail_degraded_hint')"
-                    >⚠ {{ t('label.spawn_fail_degraded') }}</span
+                    ><AGIcon name="warning" /> {{ t('label.spawn_fail_degraded') }}</span
                   ><button
                     v-if="rt.detached_from_scenes || rt.spawn_fail_degraded"
                     class="rtv-readd"
                     :title="t('label.readd_hint')"
                     @click.stop="readdEngine(rt)"
                   >
-                    ↩ {{ t('label.readd') }}
+                    <AGIcon name="back" /> {{ t('label.readd') }}
                   </button>
                   <span class="rtv-ename">
                     <span class="rtv-ename-b">{{ rt.alias || engineDisplayName(rt) || '—' }}</span>
@@ -781,7 +781,7 @@
                   </div>
                   <label class="rtv-cred-lbl">Token</label>
                   <code class="rtv-cred-code">{{ credResult.token }}</code>
-                  <div class="rtv-cred-sub">🐧 {{ t('credential.install_hint') }}</div>
+                  <div class="rtv-cred-sub"><AGIcon name="monitor" /> {{ t('credential.install_hint') }}</div>
                   <code class="rtv-cred-code sm">{{ credResult.oneCmd }}</code>
                   <button class="bt bt-p rtv-cred-fullbtn" @click="copyText(credResult.oneCmd)">
                     {{ t('action.copy_one_cmd') }}
@@ -965,7 +965,7 @@
                   </div>
                   <label class="rtv-cred-lbl">Token</label>
                   <code class="rtv-cred-code">{{ sbCredResult.token }}</code>
-                  <div class="rtv-cred-sub">🐧 {{ t('credential.sandbox_install_hint') }}</div>
+                  <div class="rtv-cred-sub"><AGIcon name="monitor" /> {{ t('credential.sandbox_install_hint') }}</div>
                   <code class="rtv-cred-code sm">{{ sbCredResult.oneCmd }}</code>
                   <button class="bt bt-p rtv-cred-fullbtn" @click="copyText(sbCredResult.oneCmd)">
                     {{ t('action.copy_one_cmd') }}
@@ -998,7 +998,7 @@
                 </svg>
               </div>
               <div class="rtv-sb-opt-body">
-                <div class="rtv-sb-opt-t">☁ AI Devspace</div>
+                <div class="rtv-sb-opt-t"><AGIcon name="cloud" /> AI Devspace</div>
                 <div class="rtv-sb-opt-d">{{ t('devspace.devspace_hint') }}</div>
               </div>
               <svg
@@ -1126,12 +1126,12 @@
                 :class="{ 'rtv-llm-hint--warn': dbxLlmReady === false }"
                 :title="t('devbox.llm_route_hint')"
               >
-                🤖 {{ t('devbox.llm_from') }}{{ t('devbox.llm_src_user') }}{{ dbxLlmReady === false ? t('devbox.llm_not_ready') : '' }}<a
+                <AGIcon name="agent" /> {{ t('devbox.llm_from') }}{{ t('devbox.llm_src_user') }}{{ dbxLlmReady === false ? t('devbox.llm_not_ready') : '' }}<a
                   v-if="dbxLlmReady === false"
                   href="#account/llm"
                   style="color: var(--a); margin-left: 6px"
                   :title="t('devbox.go_config')"
-                >{{ t('devbox.go_config') }} ↗</a>
+                >{{ t('devbox.go_config') }} <AGIcon name="external" /></a>
               </div>
               <!-- [DevBox 已生成态 12-03] 已有自动换发凭据时不再给生成表单（服务端 409 限一枚）：
                    展示已生成凭据 + 限一枚提示 + 管理/吊销位置（Workers 设备卡）。
@@ -1176,7 +1176,7 @@
                   <div class="rtv-cred-t">{{ t('devbox.auto_install_btn') }}</div>
                   <div class="rtv-cred-fld">
                     <div v-if="dbxInstall.status === 'succeeded'" class="rtv-cred-sub">
-                      ✅ {{ t('devbox.install_succeeded', { name: dbxInstall.credential_name || dbxResult?.name || '—' }) }}
+                      <AGIcon name="check" /> {{ t('devbox.install_succeeded', { name: dbxInstall.credential_name || dbxResult?.name || '—' }) }}
                     </div>
                     <div v-else-if="dbxInstall.status === 'failed' || dbxInstall.status === 'aborted'">
                       <div class="rtv-cred-err">{{ t('devbox.install_failed', { reason: dbxInstall.failure_reason || dbxInstall.status }) }}</div>
@@ -1263,7 +1263,7 @@
                   <div v-if="dbxResult.relay_key_name" class="rtv-cred-desc">{{ t('devbox.existing_key_desc') }}</div>
                   <label class="rtv-cred-lbl">Token</label>
                   <code class="rtv-cred-code">{{ dbxResult.token }}</code>
-                  <div class="rtv-cred-sub">🐧 {{ t('devbox.result_install_hint') }}</div>
+                  <div class="rtv-cred-sub"><AGIcon name="monitor" /> {{ t('devbox.result_install_hint') }}</div>
                   <code class="rtv-cred-code sm">{{ dbxResult.oneCmd }}</code>
                   <button class="bt bt-p rtv-cred-fullbtn" @click="copyText(dbxResult.oneCmd)">
                     {{ t('action.copy_one_cmd') }}
@@ -1283,6 +1283,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi, useViewTimers } from '../lib/viewRuntime'
 const viewTimers = useViewTimers()
@@ -3248,12 +3249,12 @@ onBeforeUnmount(function () {
   padding: 8px 18px;
   border: none;
   border-radius: 10px;
-  background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+  background: var(--a);
   color: var(--on-accent);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 2px 12px rgba(59, 130, 246, 0.35);
+  box-shadow: none;
   transition: all 0.2s;
   font-family: inherit;
 }
@@ -4536,8 +4537,8 @@ onBeforeUnmount(function () {
   z-index: 1001;
   display: flex;
   justify-content: flex-end;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   background: rgba(0, 0, 0, 0.3);
 }
 .rtv-sidebar {
@@ -4565,11 +4566,12 @@ onBeforeUnmount(function () {
   width: 36px;
   height: 36px;
   border-radius: 10px;
-  background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+  background: var(--a);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  box-shadow: none;
 }
 .rtv-sb-title {
   flex: 1;
@@ -4626,7 +4628,7 @@ onBeforeUnmount(function () {
   box-shadow: 0 2px 12px rgba(59, 130, 246, 0.08);
 }
 .rtv-sb-opt.dev {
-  background: linear-gradient(135deg, rgba(96, 165, 250, 0.08), rgba(167, 139, 250, 0.08));
+  background: var(--c-accent-soft);
   border-color: rgba(96, 165, 250, 0.2);
 }
 .rtv-sb-opt.dev:hover {
@@ -4643,7 +4645,8 @@ onBeforeUnmount(function () {
   flex-shrink: 0;
 }
 .rtv-sb-opt-ic.dev {
-  background: linear-gradient(135deg, #60a5fa, #a78bfa);
+  background: var(--a);
+  box-shadow: none;
 }
 .rtv-sb-opt-body {
   flex: 1;
@@ -4845,7 +4848,8 @@ onBeforeUnmount(function () {
   align-items: center;
   gap: 10px;
   border-bottom: 1px solid var(--b);
-  background: linear-gradient(135deg, #60a5fa, #a78bfa);
+  background: var(--a);
+  box-shadow: none;
 }
 .rtv-dev-title {
   font-size: 14px;
@@ -4959,7 +4963,7 @@ onBeforeUnmount(function () {
 .rtv-dev-progfill {
   width: 40%;
   height: 100%;
-  background: linear-gradient(90deg, #60a5fa, #a78bfa);
+  background: var(--a);
   border-radius: 3px;
   animation: rtvDevPulse 2s ease-in-out infinite;
 }
@@ -4992,7 +4996,7 @@ onBeforeUnmount(function () {
   box-shadow: none;
 }
 :root[data-theme-mode='dark'] .rtv .rtv-addbtn {
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.34);
+  box-shadow: none;
 }
 :root[data-theme-mode='dark'] .rtv .rtv-addbtn:hover {
   background: var(--ah);
@@ -5027,7 +5031,7 @@ onBeforeUnmount(function () {
     box-shadow: none;
   }
   :root[data-theme-mode='auto'] .rtv .rtv-addbtn {
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.34);
+    box-shadow: none;
   }
   :root[data-theme-mode='auto'] .rtv .rtv-addbtn:hover {
     background: var(--ah);

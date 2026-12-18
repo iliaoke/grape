@@ -21,7 +21,7 @@
         <div v-else-if="error" class="org__hint org__hint--err">{{ error }}</div>
         <div v-else-if="!orgs.length" class="org__hint org__hint--center">{{ t('no_orgs') }}</div>
         <AGCard v-for="org in orgs" :key="org.id" class="org__card" @click="openDetail(org.id)">
-          <div class="org__icon">🏢</div>
+          <div class="org__icon"><AGIcon name="building" /></div>
           <div class="org__info">
             <div class="org__name">
               {{ org.name || '' }}
@@ -51,7 +51,7 @@
       <template v-else-if="detail">
         <AGCard class="org__dcard">
           <div class="org__dhead">
-            <div class="org__dicon">🏢</div>
+            <div class="org__dicon"><AGIcon name="building" /></div>
             <div>
               <div class="org__dname">
                 {{ detail.name || '' }}
@@ -186,7 +186,7 @@
                     target="_blank"
                     rel="noopener"
                   >
-                    {{ t('detail.open_repo_page') }} ↗
+                    {{ t('detail.open_repo_page') }} <AGIcon name="external" />
                   </a>
                 </span>
               </div>
@@ -295,7 +295,7 @@
                       target="_blank"
                       rel="noopener"
                     >
-                      {{ t('detail.open_repo_page') }} ↗
+                      {{ t('detail.open_repo_page') }} <AGIcon name="external" />
                     </a>
                     <AGButton
                       v-if="(repoMapItem(repo) || {}).has_summary"
@@ -569,7 +569,7 @@
                   :class="{ 'repo-vis__opt--active': createForm.repo_private }"
                   @click="createForm.repo_private = true"
                 >
-                  <span class="repo-vis__ic">🔒</span>
+                  <span class="repo-vis__ic"><AGIcon name="lock" /></span>
                   <span class="repo-vis__txt">
                     <b>{{ t('create.repo_private') }}</b>
                     <em>{{ t('create.repo_private_desc') }}</em>
@@ -581,7 +581,7 @@
                   :class="{ 'repo-vis__opt--active': !createForm.repo_private }"
                   @click="createForm.repo_private = false"
                 >
-                  <span class="repo-vis__ic">🌐</span>
+                  <span class="repo-vis__ic"><AGIcon name="globe" /></span>
                   <span class="repo-vis__txt">
                     <b>{{ t('create.repo_public') }}</b>
                     <em>{{ t('create.repo_public_desc') }}</em>
@@ -888,7 +888,7 @@
           target="_blank"
           rel="noopener"
         >
-          {{ t('detail.repo_map_open_file') }} ↗
+          {{ t('detail.repo_map_open_file') }} <AGIcon name="external" />
         </a>
       </template>
     </AGModal>
@@ -954,7 +954,7 @@
           target="_blank"
           rel="noopener"
         >
-          {{ t('detail.repo_map_summary_open') }} ↗
+          {{ t('detail.repo_map_summary_open') }} <AGIcon name="external" />
         </a>
       </template>
     </AGModal>
@@ -962,6 +962,8 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
+import { iconHtml } from '../lib/uiIcons.js'
 import { selectRepo } from '../lib/selectRepo'
 import { getApi, useViewTimers } from '../lib/viewRuntime'
 const viewTimers = useViewTimers()
@@ -1137,7 +1139,7 @@ function repoProvider(repo) {
   return i > 0 ? key.slice(0, i) : 'gitcode'
 }
 function repoIcon(repo) {
-  return typeof G.platformIcon === 'function' ? G.platformIcon(repoProvider(repo), 16) : '📦'
+  return typeof G.platformIcon === 'function' ? G.platformIcon(repoProvider(repo), 16) : iconHtml('box')
 }
 function repoPageUrl(repo) {
   const key = String((repo && repo.repo_key) || '')
@@ -2988,11 +2990,7 @@ if (props.initialCreate && !props.initialDetailId) {
   padding: 10px 12px 12px;
   border: 1px solid color-mix(in srgb, var(--c-accent) 38%, var(--glass-border));
   border-radius: var(--r-card);
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--c-accent) 10%, transparent),
-    color-mix(in srgb, var(--c-accent) 3%, transparent)
-  );
+  background: var(--c);
 }
 .org-repo-section__head {
   display: flex;
@@ -3026,11 +3024,7 @@ if (props.initialCreate && !props.initialDetailId) {
   padding: 12px 14px;
   border: 1px solid color-mix(in srgb, var(--c-text) 9%, var(--glass-border));
   border-radius: var(--r-control);
-  background: linear-gradient(
-    180deg,
-    var(--c-bg-elevated) 0%,
-    color-mix(in srgb, var(--c-bg) 38%, var(--c-bg-elevated)) 100%
-  );
+  background: var(--c);
   color: var(--c-text);
   font-family: var(--f-family);
   text-align: left;
@@ -3130,11 +3124,7 @@ if (props.initialCreate && !props.initialDetailId) {
 }
 .org-repo--org {
   border-color: color-mix(in srgb, var(--c-accent) 32%, var(--glass-border));
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--c-accent) 6%, var(--c-bg-elevated)) 0%,
-    var(--c-bg-elevated) 100%
-  );
+  background: var(--c);
   box-shadow: 0 4px 16px color-mix(in srgb, var(--c-accent) 8%, transparent);
 }
 .org-repo:focus-visible {
@@ -3286,11 +3276,7 @@ if (props.initialCreate && !props.initialDetailId) {
   padding: 14px 16px;
   border: 1px solid color-mix(in srgb, var(--c-accent) 22%, var(--glass-border));
   border-radius: var(--r-control);
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--c-accent) 7%, var(--c-bg-elevated)),
-    var(--c-bg-elevated)
-  );
+  background: var(--c);
 }
 .org-cap__purpose {
   font-size: 14px;

@@ -1,26 +1,11 @@
 #!/usr/bin/env node
-/**
- * theme-contrast.mjs — 明暗双主题 token 对比度静态核算（不依赖浏览器）
- *
- * 用法：node scripts/theme-contrast.mjs
- * 口径：
- *   - 正文（--t / --t2）           ≥ 4.5:1（WCAG AA，apple-design-suite 硬规则）
- *   - caption/placeholder（--t3）  ≥ 3.0:1（非正文档，suite 只把 4.5 压给正文；
- *      压到 4.5 会让 --t3 深过 --t2，三级层级反而倒挂）
- *   - 彩色底上的字                 ≥ 3.0:1（大字/控件口径）
- *
- * token 来源（与真机同源，直接读文件，不复制数值）：
- *   legacy/css/tokens.css            → :root 与 [data-theme="apple"] 的浅色档
- *   legacy/css/apple-theme.css       → 强制 dark 与 auto-dark 两块的暗色档
- */
+/** Check shared theme token contrast. */
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const root = path.resolve(here, '../..') // → src/api/frontend
-const TOKENS = path.join(root, 'legacy/css/tokens.css')
-const THEME = path.join(root, 'legacy/css/apple-theme.css')
+const TOKENS = path.resolve(here, '../src/styles/global/tokens.css')
 
 /** 从一段 CSS 文本里抽出 --name: value; 对 */
 function parseVars(block) {
@@ -50,13 +35,9 @@ function blockOf(css, selector) {
 }
 
 const tokensCss = fs.readFileSync(TOKENS, 'utf8')
-const themeCss = fs.readFileSync(THEME, 'utf8')
-
-const LIGHT = { ...blockOf(tokensCss, ':root'), ...blockOf(tokensCss, '[data-theme="apple"]') }
-const lightBase = blockOf(tokensCss, ':root')
-const lightApple = blockOf(tokensCss, '[data-theme="apple"]')
-const DARK_FORCED = blockOf(themeCss, '[data-theme="apple"][data-theme-mode="dark"]')
-const DARK_AUTO = blockOf(themeCss, '[data-theme="apple"][data-theme-mode="auto"]')
+const LIGHT = blockOf(tokensCss, ':root')
+const DARK_FORCED = blockOf(tokensCss, ':root[data-theme="dark"]')
+const DARK_AUTO = blockOf(tokensCss, ':root[data-theme-mode="auto"]')
 
 /** 解析 #rgb/#rrggbb/rgba()/颜色名（只支持本仓用到的写法） */
 function parseColor(v) {
@@ -100,30 +81,33 @@ function resolve(env, name, depth = 0) {
 }
 
 const PAIRS = [
-  ['正文 --t / --bg', '--t', '--bg', 4.5],
-  ['正文 --t / --c(面板)', '--t', '--c', 4.5],
-  ['次要 --t2 / --c', '--t2', '--c', 4.5],
-  ['三级 --t3 / --c', '--t3', '--c', 3.0],
-  ['三级 --t3 / --bg', '--t3', '--bg', 3.0],
-  ['彩色底白字 --on-accent / --a', '--on-accent', '--a', 3.0],
-  ['白字 --on-accent / --r', '--on-accent', '--r', 3.0],
-  ['白字 --on-accent / --g-fill', '--on-accent', '--g-fill', 3.0],
+  ['Text / page', '--t', '--bg', 4.5],
+  ['Text / surface', '--t', '--c', 4.5],
+  ['Secondary / surface', '--t2', '--c', 4.5],
+  ['Muted / surface', '--t3', '--c', 4.5],
+  ['Muted / page', '--t3', '--bg', 4.5],
+  ['Accent / surface', '--a', '--c', 4.5],
+  ['Primary action', '--on-accent', '--action-bg', 4.5],
+  ['Danger / surface', '--r', '--c', 4.5],
+  ['Success / surface', '--g', '--c', 4.5],
+  ['Warning / surface', '--y', '--c', 4.5],
 ]
+
 
 console.log('\n== 明暗 token 对比度核算（WCAG 2.1）==\n')
 let fail = 0
-for (const [theme, env, base] of [
-  ['light(默认)', lightBase, lightBase],
-  ['light(apple)', { ...lightBase, ...lightApple }, lightApple],
-  ['dark(强制)', { ...lightBase, ...lightApple, ...DARK_FORCED }, DARK_FORCED],
-  ['dark(auto)', { ...lightBase, ...lightApple, ...DARK_AUTO }, DARK_AUTO],
+for (const [theme, env] of [
+  ['light', LIGHT],
+  ['dark', { ...LIGHT, ...DARK_FORCED }],
+  ['auto dark', { ...LIGHT, ...DARK_AUTO }],
 ]) {
   console.log(`— ${theme} —`)
   for (const [label, fgK, bgK, min] of PAIRS) {
     let fg = resolve(env, fgK)
     let bg = resolve(env, bgK)
     if (!fg || !bg) {
-      console.log(`  ${label.padEnd(30)} 跳过（含 color-mix/透明）`)
+      fail++
+      console.log(`  ${label}: unresolved color`)
       continue
     }
     if (fg[3] < 1) fg = over(fg, bg)

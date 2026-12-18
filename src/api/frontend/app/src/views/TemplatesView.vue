@@ -6,7 +6,7 @@
     </template>
     <template v-else-if="categories.length === 0">
       <div class="lobby-empty tv-empty">
-        <div class="lobby-empty-ic">📦</div>
+        <div class="lobby-empty-ic"><AGIcon name="box" /></div>
         <h3>{{ t('templates.no_templates_title') }}</h3>
         <p>{{ t('templates.no_templates_desc') }}</p>
       </div>
@@ -34,7 +34,7 @@
               :class="{ 'tmpl-tab-act': i === activeCat, 'tmpl-tab-fav': x.id === '_fav' }"
               @click="switchCat(i)"
             >
-              <span class="tmpl-tab-ic">{{ x.icon || '📦' }}</span>
+              <span class="tmpl-tab-ic"><AGIcon :name="x.icon || '📦'" /></span>
               <span class="tmpl-tab-name">{{ catName(x.name) }}</span>
               <span class="tmpl-tab-cnt">{{ (x.templates || []).length }}</span>
             </button>
@@ -46,7 +46,7 @@
               class="template-card-item"
               @click="openCreate(tp)"
             >
-              <span class="template-card-item-ic">{{ tp.icon || '📦' }}</span>
+              <span class="template-card-item-ic"><AGIcon :name="tp.icon || '📦'" /></span>
               <div class="template-card-item-info">
                 <div class="template-card-item-name" :title="tp.name || ''">
                   {{ tp.name || tp.id || '' }}
@@ -65,7 +65,7 @@
                   class="template-card-item-reason"
                   :title="tp.recommend_reason"
                 >
-                  💡 {{ tp.recommend_reason }}
+                  <AGIcon name="bulb" /> {{ tp.recommend_reason }}
                 </div>
               </div>
               <span
@@ -103,7 +103,7 @@
                 @click="onFeaturedClick(si)"
               >
                 <template v-if="x.templates && x.templates.length > 0">
-                  <span class="feat-item-ic">{{ x.templates[0].icon || '📄' }}</span>
+                  <span class="feat-item-ic"><AGIcon :name="x.templates[0].icon || '📄'" /></span>
                   <div class="feat-item-info">
                     <span class="feat-item-name">{{
                       x.templates[0].name || x.templates[0].display_name || x.templates[0].id || ''
@@ -112,7 +112,7 @@
                   </div>
                 </template>
                 <template v-else>
-                  <span class="feat-item-ic">⏳</span>
+                  <span class="feat-item-ic"><AGIcon name="hourglass" /></span>
                   <div class="feat-item-info">
                     <span class="feat-item-name" style="color: var(--t3); font-size: 12px">{{
                       t('templates.loading')
@@ -136,7 +136,7 @@
       <div class="cd tv-fork-modal">
         <div class="tv-modal-head">
           <div class="tv-modal-head-inner">
-            <span class="tv-modal-ic" style="font-size: 28px">{{ forkModal.t.icon || '📦' }}</span>
+            <span class="tv-modal-ic" style="font-size: 28px"><AGIcon :name="forkModal.t.icon || '📦'" /></span>
             <div class="tv-modal-title">
               <div class="tv-modal-name-row">
                 <span class="tv-modal-name" style="font-size: 16px">{{
@@ -169,7 +169,7 @@
       <div class="cd tv-modal">
         <div class="tv-modal-head">
           <div class="tv-modal-head-inner">
-            <span class="tv-modal-ic">{{ modal.t.icon || '📦' }}</span>
+            <span class="tv-modal-ic"><AGIcon :name="modal.t.icon || '📦'" /></span>
             <div class="tv-modal-title">
               <div class="tv-modal-name-row">
                 <span class="tv-modal-name">{{ modal.t.name || modal.t.id }}</span>
@@ -187,7 +187,7 @@
                 <span
                   v-if="modal.t.stats && modal.t.stats.show && modal.t.stats.stars"
                   class="tv-stars"
-                  >⭐ {{ fmtStars(modal.t.stats.stars) }}</span
+                  ><AGIcon name="star" /> {{ fmtStars(modal.t.stats.stars) }}</span
                 >
                 <span v-if="modal.t.stats && modal.t.stats.language" class="tv-lang-txt">{{
                   modal.t.stats.language
@@ -209,22 +209,22 @@
             <div v-if="localPreview(modal.t.id)" v-html="localPreview(modal.t.id)"></div>
             <div v-else-if="modal.fetchedPreview" v-html="modal.fetchedPreview"></div>
             <div v-else class="tv-preview-fallback">
-              <span style="font-size: 48px; opacity: 0.3">{{ modal.t.icon || '📦' }}</span>
+              <span style="font-size: 48px; opacity: 0.3"><AGIcon :name="modal.t.icon || '📦'" /></span>
             </div>
           </div>
-          <div class="tv-section-title">📝 {{ t('templates.section_desc') }}</div>
+          <div class="tv-section-title"><AGIcon name="edit" /> {{ t('templates.section_desc') }}</div>
           <p class="tv-desc">{{ modal.t.description || '' }}</p>
           <template v-if="modal.highlights.length">
-            <div class="tv-section-title">✨ {{ t('templates.section_highlights') }}</div>
+            <div class="tv-section-title"><AGIcon name="star" /> {{ t('templates.section_highlights') }}</div>
             <div v-for="h in modal.highlights" :key="h" class="tv-highlight">
               <span class="tv-hi-dot">◆</span><span>{{ h }}</span>
             </div>
           </template>
           <div class="tv-readme-wrap">
-            <div class="tv-section-title">📖 {{ t('templates.section_readme') }}</div>
+            <div class="tv-section-title"><AGIcon name="book" /> {{ t('templates.section_readme') }}</div>
             <div class="tv-readme">{{ modal.readme || t('templates.readme_loading') }}</div>
           </div>
-          <div class="tv-section-title">💡 {{ t('templates.section_pipeline', { id: modal.t.scene_id || 'default' }) }}</div>
+          <div class="tv-section-title"><AGIcon name="bulb" /> {{ t('templates.section_pipeline', { id: modal.t.scene_id || 'default' }) }}</div>
           <div class="tv-stages">
             <template v-for="(s, i) in pipelineStages(modal.t)" :key="i">
               <span class="tv-stage"
@@ -240,7 +240,7 @@
             >
           </div>
           <div v-if="modal.t.recommend_reason" class="tv-reason">
-            💡 {{ modal.t.recommend_reason }}
+            <AGIcon name="bulb" /> {{ modal.t.recommend_reason }}
           </div>
         </div>
         <div class="tv-modal-foot">
@@ -331,6 +331,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { selectRepo } from '../lib/selectRepo'
 import { getApi, useViewTimers } from '../lib/viewRuntime'
 const viewTimers = useViewTimers()
@@ -826,7 +827,7 @@ function forkOne() {
     .then((r) => {
       if (forkTimer) viewTimers.stop(forkTimer)
       forkModal.progress.pct = 100
-      forkModal.progress.text = tOr('templates.progress_done', '✅ 完成！')
+      forkModal.progress.text = tOr('templates.progress_done', '完成！')
       setTimeout(() => {
         forkModal.open = false
       }, 800)
@@ -854,10 +855,10 @@ function forkOne() {
       if (errMsg.indexOf('已存在') >= 0 || errMsg.indexOf('already exists') >= 0) {
         toastMsg = tOr(
           'templates.fork_exists',
-          '⚠️ 仓库已存在（可能已 Fork 过该模板），可直接在仓库管理中托管'
+          '仓库已存在（可能已 Fork 过该模板），可直接在仓库管理中托管'
         )
       } else if (errMsg.indexOf('权限') >= 0 || errMsg.indexOf('403') >= 0) {
-        toastMsg = tOr('templates.fork_no_permission', '⚠️ 无 Fork 权限，请检查 Token 权限设置')
+        toastMsg = tOr('templates.fork_no_permission', '无 Fork 权限，请检查 Token 权限设置')
       }
       forkModal.progress.pct = 0
       forkModal.progress.text =
@@ -907,7 +908,7 @@ defineExpose({ findTemplateById, openCreate })
   position: fixed;
   inset: 0;
   background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(6px);
+  backdrop-filter: none;
   display: flex;
   /* 满高排版：弹窗贴满上下边缘、只在两侧居中（对齐迁移前 weekly-11 的口径），
      内容多时不再把弹窗挤成"中间一块"，滚动的只有正文区。 */
@@ -921,7 +922,7 @@ defineExpose({ findTemplateById, openCreate })
    全局 §23 的规则带 !important，这里用 :root 前缀 + !important 压过它。 */
 :root .tv-modal,
 :root .tv-fork-modal {
-  border-radius: 16px !important;
+  border-radius: var(--r-card) !important;
   background: var(--glass-solid) !important;
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
@@ -935,7 +936,7 @@ defineExpose({ findTemplateById, openCreate })
   max-width: 900px;
   margin: 0 auto;
   padding: 0;
-  border-radius: 16px;
+  border-radius: var(--r-card);
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -1290,7 +1291,7 @@ select.tv-field-input {
   color: var(--a);
 }
 .tv-modal-foot .bt {
-  border-radius: 980px;
+  border-radius: var(--r-card);
   height: 34px;
   box-sizing: border-box;
   padding: 0 18px;
@@ -1390,7 +1391,7 @@ select.tv-field-input {
 .tv-fork-modal {
   width: 100%;
   max-width: 460px;
-  border-radius: 16px;
+  border-radius: var(--r-card);
   overflow: hidden;
   display: flex;
   flex-direction: column;

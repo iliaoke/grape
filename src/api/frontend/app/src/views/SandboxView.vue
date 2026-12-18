@@ -24,17 +24,17 @@
               class="bt bt-o bt-s"
               :title="t('sbx.provider_edit_tip')"
               @click="openEditProvider(selectedProvider)"
-            >✏ {{ t('sbx.edit') }}</button>
+            ><AGIcon name="edit" /> {{ t('sbx.edit') }}</button>
             <button
               class="bt bt-o bt-s"
               :title="t('sbx.provider_check_tip')"
               @click="healthCheck(selectedProvider)"
-            >🩺 {{ t('sbx.check') }}</button>
+            ><AGIcon name="shield" /> {{ t('sbx.check') }}</button>
             <button
               class="bt bt-o bt-s"
               :title="selectedProvider.enabled ? (t('sbx.provider_disable_tip')) : (t('sbx.provider_enable_tip'))"
               @click="toggleProvider(selectedProvider)"
-            >{{ selectedProvider.enabled ? '⏸ ' + (t('sbx.disable')) : '▶ ' + (t('sbx.enable')) }}</button>
+            >{{ selectedProvider.enabled ? ' ' + (t('sbx.disable')) : ' ' + (t('sbx.enable')) }}</button>
           </span>
         </div>
         <!-- 健康检查结果位 -->
@@ -61,24 +61,24 @@
               </div>
             </template>
           </template>
-          <div v-if="isAutoDevbox(selectedProvider)" :title="t('sbx.auto_managed_tip')" style="font-size: 12px; color: var(--t3)">🤖 {{ t('sbx.auto_managed') }}</div>
+          <div v-if="isAutoDevbox(selectedProvider)" :title="t('sbx.auto_managed_tip')" style="font-size: 12px; color: var(--t3)"><AGIcon name="agent" /> {{ t('sbx.auto_managed') }}</div>
         </div>
         <div style="margin-top: 10px">
-          <button class="bt bt-o bt-xs" @click="viewSandboxes(selectedProvider.id)">📦 {{ t('sbx.view_sandboxes') }}</button>
+          <button class="bt bt-o bt-xs" @click="viewSandboxes(selectedProvider.id)"><AGIcon name="box" /> {{ t('sbx.view_sandboxes') }}</button>
         </div>
       </div>
 
       <!-- 模板列表 -->
       <div class="apple-card" style="padding: 16px">
         <div class="cd-h" style="justify-content: space-between; margin-bottom: 12px">
-          <h2 style="font-size: 14px; font-weight: 600">📋 {{ t('sbx.engine_templates') }}</h2>
+          <h2 style="font-size: 14px; font-weight: 600"><AGIcon name="clipboard" /> {{ t('sbx.engine_templates') }}</h2>
           <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
             <div
               style="padding: 4px 10px; border-radius: 6px; font-size: 11px"
               :style="llmCredReady === false ? 'background:#fef3c7;color:#92400e' : 'background:var(--bg);color:var(--t3)'"
               :title="t('sbx.llm_route_hint')"
             >
-              <span>🤖 {{ t('sbx.llm_from') }}{{ llmCredSourceLabel }}{{ llmCredReady === false ? t('sbx.llm_not_ready') : '' }}<a v-if="llmCredReady === false" :href="(selectedProvider.scope === 'user') ? '#account/llm' : '#settings/llm'" style="color: var(--a); margin-left: 6px" :title="t('sbx.go_config')">{{ t('sbx.go_config') }} ↗</a></span>
+              <span><AGIcon name="agent" /> {{ t('sbx.llm_from') }}{{ llmCredSourceLabel }}{{ llmCredReady === false ? t('sbx.llm_not_ready') : '' }}<a v-if="llmCredReady === false" :href="(selectedProvider.scope === 'user') ? '#account/llm' : '#settings/llm'" style="color: var(--a); margin-left: 6px" :title="t('sbx.go_config')">{{ t('sbx.go_config') }} <AGIcon name="external" /></a></span>
             </div>
             <button
               v-if="scanCapable !== false"
@@ -86,13 +86,13 @@
               :disabled="scanningTemplates"
               :title="t('sbx.scan_tip')"
               @click="scanTemplates"
-            >{{ scanningTemplates ? (t('sbx.scanning')) : '🔍 ' + (t('sbx.scan_btn')) }}</button>
+            >{{ scanningTemplates ? (t('sbx.scanning')) : ' ' + (t('sbx.scan_btn')) }}</button>
             <button
               v-else
               class="bt bt-o bt-xs"
               disabled
               :title="t('sbx.scan_unsupported')"
-            >🔍 {{ t('sbx.scan_btn') }}</button>
+            ><AGIcon name="search" /> {{ t('sbx.scan_btn') }}</button>
           </div>
         </div>
         <div v-if="templateLoading" class="tx t2" style="padding: 16px; text-align: center">{{ t('sbx.loading') }}</div>
@@ -136,13 +136,13 @@
                 </td>
                 <td style="padding: 8px; font-size: 10px; max-width: 100px; overflow: hidden; text-overflow: ellipsis" :title="tpl.preinstalled">{{ truncate(tpl.preinstalled, 15) }}</td>
                 <td class="sbx-td">{{ tpl.disk_size_mb || 0 }}</td>
-                <td class="sbx-td"><span :style="{ color: tpl.enabled ? '#16a34a' : '#dc2626' }">{{ tpl.enabled ? '✅' : '❌' }}</span></td>
+                <td class="sbx-td"><span :style="{ color: tpl.enabled ? '#16a34a' : '#dc2626' }"><AGIcon :name="tpl.enabled ? '✅' : '❌'" /></span></td>
                 <td style="padding: 8px; font-size: 10px; color: var(--t3)">{{ tpl.last_check_status || '—' }}</td>
                 <td style="padding: 8px; display: flex; gap: 3px; flex-wrap: wrap">
-                  <button class="bt bt-o bt-xs" :title="t('sbx.tpl_edit_tip')" @click="openEditTemplate(tpl)">✏ {{ t('sbx.edit') }}</button>
-                  <button class="bt bt-o bt-xs" :title="tpl.enabled ? (t('sbx.tpl_disable_tip')) : (t('sbx.tpl_enable_tip'))" @click="toggleTemplate(tpl)">{{ tpl.enabled ? '⏸ ' + (t('sbx.disable')) : '▶ ' + (t('sbx.enable')) }}</button>
-                  <button class="bt bt-o bt-xs" :title="t('sbx.tpl_check_tip')" :disabled="checkingTemplateId === tpl.id" @click="checkTemplate(tpl)">{{ checkingTemplateId === tpl.id ? (t('sbx.checking')) : '🏥 ' + (t('sbx.check')) }}</button>
-                  <button class="bt bt-o bt-xs" style="color: #dc2626" :title="t('sbx.tpl_delete_tip')" @click="deleteTemplate(tpl)">🗑 {{ t('sbx.delete') }}</button>
+                  <button class="bt bt-o bt-xs" :title="t('sbx.tpl_edit_tip')" @click="openEditTemplate(tpl)"><AGIcon name="edit" /> {{ t('sbx.edit') }}</button>
+                  <button class="bt bt-o bt-xs" :title="tpl.enabled ? (t('sbx.tpl_disable_tip')) : (t('sbx.tpl_enable_tip'))" @click="toggleTemplate(tpl)">{{ tpl.enabled ? ' ' + (t('sbx.disable')) : ' ' + (t('sbx.enable')) }}</button>
+                  <button class="bt bt-o bt-xs" :title="t('sbx.tpl_check_tip')" :disabled="checkingTemplateId === tpl.id" @click="checkTemplate(tpl)">{{ checkingTemplateId === tpl.id ? (t('sbx.checking')) : ' ' + (t('sbx.check')) }}</button>
+                  <button class="bt bt-o bt-xs" style="color: #dc2626" :title="t('sbx.tpl_delete_tip')" @click="deleteTemplate(tpl)"><AGIcon name="trash" /> {{ t('sbx.delete') }}</button>
                 </td>
               </tr>
             </tbody>
@@ -180,7 +180,7 @@
           <label class="sbx-label">API Key {{ editingProvider ? '(' + (t('sbx.keep_empty')) + ')' : '' }}</label>
           <input v-model="providerForm.api_key" type="password" class="sbx-input">
         </div>
-        <div v-if="isAutoDevbox(editingProvider)" style="margin-bottom: 10px; padding: 8px; border: 1px solid var(--b); border-radius: 8px; background: var(--bg); font-size: 12px; color: var(--t3)" :title="t('sbx.auto_managed_tip')">🤖 {{ t('sbx.auto_managed') }}</div>
+        <div v-if="isAutoDevbox(editingProvider)" style="margin-bottom: 10px; padding: 8px; border: 1px solid var(--b); border-radius: 8px; background: var(--bg); font-size: 12px; color: var(--t3)" :title="t('sbx.auto_managed_tip')"><AGIcon name="agent" /> {{ t('sbx.auto_managed') }}</div>
         <div style="margin-bottom: 10px">
           <!-- 级别只读展示——范围在凭据上改（重新生成凭据），平台编辑只管接入配置 -->
           <label class="sbx-label">{{ t('sbx.scope_ro_label') }}</label>
@@ -244,7 +244,7 @@
         <div style="font-size: 10px; color: var(--t3); font-family: monospace; margin-bottom: 10px; word-break: break-all" :title="sandboxErrorModal.sandboxId">{{ sandboxErrorModal.sandboxId }}</div>
         <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 10px 12px; font-size: 12px; color: #b91c1c; line-height: 1.6; max-height: 260px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; user-select: text">{{ sandboxErrorModal.error }}</div>
         <div class="sbx-foot">
-          <button class="bt bt-o bt-s" @click="copySandboxError()">📋 {{ t('sbx.copy') }}</button>
+          <button class="bt bt-o bt-s" @click="copySandboxError()"><AGIcon name="clipboard" /> {{ t('sbx.copy') }}</button>
           <button class="bt bt-p bt-s" @click="sandboxErrorModal.visible = false">{{ t('sbx.close') }}</button>
         </div>
       </div>
@@ -255,7 +255,7 @@
       <div class="apple-card" style="padding: 24px; width: 400px; max-width: 90vw; max-height: calc(100vh - 40px); overflow-y: auto">
         <h2 style="font-size: 14px; margin-bottom: 12px">{{ editingTemplate ? (t('sbx.tpl_edit')) : (t('sbx.tpl_add')) }}</h2>
         <div v-if="editingTemplate" style="font-size: 10px; color: #92400e; background: #fef3c7; border: 1px solid #fde68a; border-radius: 6px; padding: 6px 10px; margin-bottom: 12px; line-height: 1.6" :title="t('sbx.tpl_rename_hint')">
-          ⚠ {{ t('sbx.tpl_rename_full') }}
+          <AGIcon name="warning" /> {{ t('sbx.tpl_rename_full') }}
         </div>
         <div style="margin-bottom: 8px">
           <label class="sbx-label">{{ t('sbx.name') }}</label>
@@ -319,6 +319,7 @@
 </template>
 
 <script>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { getApi } from '../lib/viewRuntime'
 // 沙箱平台管理页 — B2 移植（源 legacy static/js/pages/sandbox.js 711 行，Vue3 createApp
 // 字符串模板 → SFC 选项式直译）。18 个功能点全量保留（见
@@ -329,6 +330,7 @@ import { repoKeyOf } from '../lib/repo-provider.js'
 const G = globalThis
 
 export default {
+  components: { AGIcon },
   data() {
     return {
       activeTab: 'providers',

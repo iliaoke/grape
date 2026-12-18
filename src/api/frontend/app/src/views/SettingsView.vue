@@ -332,9 +332,9 @@ const healthClass = computed(() => {
 })
 const healthText = computed(() => {
   const h = health.value
-  if (h.state === 'expired') return '⚠️ ' + t('settings.credentials.health_expired')
+  if (h.state === 'expired') return t('settings.credentials.health_expired')
   if (h.state === 'soon')
-    return '⚠️ ' + t('settings.credentials.health_soon', { days: h.days })
+    return '' + t('settings.credentials.health_soon', { days: h.days })
   if (h.state === 'ok') return t('settings.credentials.health_ok')
   if (h.state === 'unknown') return t('settings.credentials.health_unknown')
   if (!h.hasCredential) return t('settings.credentials.health_missing')

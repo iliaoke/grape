@@ -2,7 +2,7 @@
   <div class="tsk-page isk">
     <!-- Issue #3734：会话失效软横幅（保留页面，给明确重新登录入口） -->
     <div v-if="sessionExpired" class="isk-session-banner">
-      <span>⚠ {{ t('board.session_expired') }}</span>
+      <span><AGIcon name="warning" /> {{ t('board.session_expired') }}</span>
       <button class="tsk-btn tsk-btn-primary" @click="relogin">
         {{ t('board.relogin') }}
       </button>
@@ -44,7 +44,7 @@
             @mouseup="deployLongPressEnd"
             @mouseleave="deployLongPressEnd"
             @touchend="deployLongPressEnd"
-            >🌐</a
+            ><AGIcon name="globe" /></a
           >
           <span
             v-else
@@ -52,7 +52,7 @@
             :title="td('deploy_hint')"
             @click="startDeployEdit"
             @contextmenu.prevent="startDeployEdit"
-            >🌐</span
+            ><AGIcon name="globe" /></span
           >
         </div>
         <div class="isk-viewtabs">
@@ -153,7 +153,7 @@
       <!-- ═══ 搜索框（列表/看板共用） ═══ -->
       <div class="isk-searchwrap">
         <div class="isk-searchbox">
-          <span class="isk-search-ic">🔍</span>
+          <span class="isk-search-ic"><AGIcon name="search" /></span>
           <input
             v-model="queryDraft"
             :placeholder="t('search_placeholder')"
@@ -174,7 +174,7 @@
               @click="sel = tasksById[tk.id] || tk"
               @dblclick="openTaskConversation(tk)"
             >
-              <div :class="['tsk-r-ic', statusInfo(tk).rIc]">{{ statusInfo(tk).ic }}</div>
+              <div :class="['tsk-r-ic', statusInfo(tk).rIc]"><AGIcon :name="statusInfo(tk).ic" /></div>
               <div class="tsk-r-main">
                 <div class="tsk-r-title">
                   {{
@@ -186,11 +186,11 @@
                 </div>
                 <div class="tsk-r-meta">
                   <span
-                    >⏱ {{ fmtLocal(tk.created_at).substring(0, 16) }} ·
+                    ><AGIcon name="clock" /> {{ fmtLocal(tk.created_at).substring(0, 16) }} ·
                     {{ bareRepo(tk.repo_key) }}</span
                   >
                   <span v-if="cardOwner(tk)" :title="cardOwner(tk)"
-                    >· 👤
+                    >· <AGIcon name="user" />
                     {{ displayPerson(cardOwner(tk), cardOwnerNickname(tk)) }}</span
                   >
                 </div>
@@ -204,7 +204,7 @@
             </div>
           </template>
           <div v-else class="tsk-empty">
-            <div>🗒</div>
+            <div><AGIcon name="file" /></div>
             <h3>{{ t('empty.no_tasks_title') }}</h3>
             <p>{{ t('empty.no_tasks_desc') }}</p>
           </div>
@@ -270,7 +270,7 @@
                   <div class="isk-dispatch-row">
                     <span>{{ t('dispatch.repo') }}</span>
                     <a class="isk-link" @click.prevent="openDispatchRepo(tgt)">
-                      {{ bareRepo(tgt.repo_key) }} ↗
+                      {{ bareRepo(tgt.repo_key) }} <AGIcon name="external" />
                     </a>
                   </div>
                   <div class="isk-dispatch-row">
@@ -288,7 +288,7 @@
                       :href="vcsUrl(tgt.repo_key, '/issues/' + tgt.child_issue_number)"
                       target="_blank"
                       rel="noopener"
-                      >#{{ tgt.child_issue_number }} ↗</a
+                      >#{{ tgt.child_issue_number }} <AGIcon name="external" /></a
                     >
                     <span v-else class="isk-muted">—</span>
                   </div>
@@ -299,7 +299,7 @@
                       :href="vcsUrl(tgt.repo_key, '/pull/' + tgt.pr_number)"
                       target="_blank"
                       rel="noopener"
-                      >#{{ tgt.pr_number }} ↗</a
+                      >#{{ tgt.pr_number }} <AGIcon name="external" /></a
                     >
                   </div>
                   <div v-if="tgt.error" class="isk-dispatch-row">
@@ -325,21 +325,21 @@
                 </div>
                 <div v-for="a in attachments.list" :key="a.filename" class="isk-attach-item">
                   <img v-if="a.is_image" :src="a.url" class="isk-attach-thumb" />
-                  <span v-else class="isk-attach-clip">📎</span>
+                  <span v-else class="isk-attach-clip"><AGIcon name="attachment" /></span>
                   <a :href="a.url" target="_blank" rel="noopener">{{ a.filename }}</a>
                   <span class="isk-muted">{{ formatSize(a.size) }}</span>
                   <button class="isk-attach-del" @click="deleteAttach(a.filename)">删除</button>
                 </div>
               </div>
               <label v-if="sel.status === 'active'" class="isk-upload-label">
-                ⬆ {{ td('upload_attach') }}
+                <AGIcon name="upload" /> {{ td('upload_attach') }}
                 <input type="file" style="display: none" @change="onAttachSelect" />
               </label>
             </div>
             <!-- 操作按钮行 -->
             <div class="isk-actions">
               <button class="tsk-btn tsk-btn-ghost" @click="openIssueLink(sel)">
-                ↗ {{ td('detail.view_issue') }}
+                <AGIcon name="external" /> {{ td('detail.view_issue') }}
               </button>
               <button class="tsk-btn tsk-btn-ghost" @click="openTaskConversation(sel)">
                 {{ td('detail.go_conversation') }}
@@ -364,7 +364,7 @@
                   :title="isRepoAdmin ? '' : t('admin_only_hint')"
                   @click="adminConfirmTaskDone(sel, $event)"
                 >
-                  🛡 {{ t('admin_confirm_done') }}
+                  <AGIcon name="shield" /> {{ t('admin_confirm_done') }}
                 </button>
                 <button
                   v-if="sel.status !== 'completed' && sel.status !== 'cancelled'"
@@ -386,14 +386,14 @@
                   class="tsk-btn tsk-btn-ghost"
                   @click="reopenTask(sel, $event)"
                 >
-                  ↩ {{ t('reopen_task') }}
+                  <AGIcon name="back" /> {{ t('reopen_task') }}
                 </button>
                 <button
                   v-if="canDeleteTask(sel)"
                   class="tsk-btn tsk-btn-ghost isk-danger"
                   @click="deleteTask(sel, $event)"
                 >
-                  🗑 删除
+                  <AGIcon name="trash" /> 删除
                 </button>
               </template>
             </div>
@@ -409,7 +409,7 @@
               <div v-else-if="activeIssueFlowRun" class="isk-card isk-flow-card">
                 <div class="isk-flow-hdr">
                   <div class="isk-card-tt" style="margin-bottom: 0">
-                    🔀 {{ activeIssueFlowRun.scene_name || 'Flow 流程' }}
+                    <AGIcon name="flow" /> {{ activeIssueFlowRun.scene_name || 'Flow 流程' }}
                     <span class="isk-run-badge" :class="'is-' + activeIssueFlowRun.status">
                       {{ issueRunStatusText(activeIssueFlowRun.status) }}
                     </span>
@@ -492,7 +492,7 @@
                     >
                       <div class="isk-fnd-bar" :style="{ background: fn.barColor }"></div>
                       <div class="isk-fnd-head">
-                        <span>{{ fn.icon }}</span>
+                        <span><AGIcon :name="fn.icon" /></span>
                         <span class="isk-fnd-name" :title="fn.label">{{ fn.label }}</span>
                       </div>
                       <div class="isk-fnd-sub">{{ fn.sub }}</div>
@@ -546,7 +546,7 @@
             </div>
           </template>
           <div v-else class="tsk-empty" style="border: none">
-            <div>🗒</div>
+            <div><AGIcon name="file" /></div>
             <h3>{{ t('empty.select_task_title') }}</h3>
             <p>{{ t('empty.select_task_desc') }}</p>
           </div>
@@ -557,7 +557,7 @@
       <div v-else class="isk-board-outer">
         <div v-if="!tasksLoading && !filtered.length && !pendingApprovalCount" class="isk-flow-onboard">
           <div class="isk-flow-onboard-l">
-            <span class="isk-flow-onboard-ico">🔀</span>
+            <span class="isk-flow-onboard-ico"><AGIcon name="flow" /></span>
             <div>
               <div class="isk-flow-onboard-t">当前暂无运行中的 Flow</div>
               <div class="isk-flow-onboard-sub">
@@ -577,7 +577,7 @@
         <div class="isk-boardwrap">
         <!-- Issue #2649：整刷失败保留旧帧，给可重试软横幅（不清空看板） -->
         <div v-if="boardRefreshFailed" class="isk-board-banner">
-          <span>⚠ {{ t('board.refresh_failed_keep') }}</span>
+          <span><AGIcon name="warning" /> {{ t('board.refresh_failed_keep') }}</span>
           <button class="tsk-btn tsk-btn-ghost" @click="retryBoardRefresh">
             ↻ {{ t('board.retry') }}
           </button>
@@ -616,7 +616,7 @@
                 <div class="isk-bcard-in">
                   <div class="isk-bcard-top">
                     <span class="isk-bcard-left">
-                      <span class="isk-apr-pill">✋ 待批准</span>
+                      <span class="isk-apr-pill"><AGIcon name="hand" /> 待批准</span>
                       <span v-if="ap.issue_number" class="isk-muted">#{{ ap.issue_number }}</span>
                       <span v-else-if="ap.pr_number" class="isk-muted">PR #{{ ap.pr_number }}</span>
                     </span>
@@ -675,16 +675,14 @@
                     <span class="isk-bcard-left"
                       ><span class="isk-muted">{{ tk.issue_number ? '#' + tk.issue_number : '' }}</span></span>
                     <span class="isk-bcard-right">
-                      <span class="isk-apr-pill">✋ 待批准</span>
+                      <span class="isk-apr-pill"><AGIcon name="hand" /> 待批准</span>
                     </span>
                   </div>
                   <p class="isk-bcard-title">{{ tk.title || '' }}</p>
                   <div class="isk-bcard-meta">
-                    <span class="isk-ellipsis">{{
-                      cardOwner(tk)
-                        ? '👤 ' + displayPerson(cardOwner(tk), cardOwnerNickname(tk))
-                        : bareRepo(tk.repo_key)
-                    }}</span>
+                    <span class="isk-ellipsis">{{ cardOwner(tk)
+                        ? ' ' + displayPerson(cardOwner(tk), cardOwnerNickname(tk))
+                        : bareRepo(tk.repo_key) }}</span>
                     <span>{{ (tk.created_at || '').substring(5, 10) }}</span>
                   </div>
                 </div>
@@ -726,17 +724,15 @@
                       title="删除需求卡片"
                       @click.stop="deleteTask(tk, $event)"
                     >
-                      🗑
+                      <AGIcon name="trash" />
                     </button>
                   </span>
                 </div>
                 <p class="isk-bcard-title">{{ tk.title || '' }}</p>
                 <div class="isk-bcard-meta">
-                  <span class="isk-ellipsis" :title="cardOwner(tk) || ''">{{
-                    cardOwner(tk)
-                      ? '👤 ' + displayPerson(cardOwner(tk), cardOwnerNickname(tk))
-                      : bareRepo(tk.repo_key)
-                  }}</span>
+                  <span class="isk-ellipsis" :title="cardOwner(tk) || ''">{{ cardOwner(tk)
+                      ? ' ' + displayPerson(cardOwner(tk), cardOwnerNickname(tk))
+                      : bareRepo(tk.repo_key) }}</span>
                   <span v-if="stepProgressText(tk)" class="isk-bcard-step">{{
                     stepProgressText(tk)
                   }}</span>
@@ -776,7 +772,7 @@
           <h1 class="isk-dp-title">{{ detailView.title || '' }}</h1>
         </div>
         <div class="isk-dp-actions">
-          <button class="tsk-btn tsk-btn-ghost" @click="openPrLink(detailView)">查看 PR ↗</button>
+          <button class="tsk-btn tsk-btn-ghost" @click="openPrLink(detailView)">查看 PR <AGIcon name="external" /></button>
           <button class="tsk-btn tsk-btn-ghost" @click="G.app.nav('event', detailView.pr_seq)">
             事件详情
           </button>
@@ -793,7 +789,7 @@
             <span>PR</span
             ><b
               ><a :href="prLink" target="_blank" rel="noopener" class="isk-link"
-                >#{{ detailView.issue_number }} ↗</a
+                >#{{ detailView.issue_number }} <AGIcon name="external" /></a
               ></b
             >
           </div>
@@ -831,7 +827,7 @@
         </div>
         <div class="isk-dp-actions">
           <button class="tsk-btn tsk-btn-ghost" @click="openIssueLink(detailView)">
-            ↗ {{ td('detail.view_issue') }}
+            <AGIcon name="external" /> {{ td('detail.view_issue') }}
           </button>
           <button class="tsk-btn tsk-btn-ghost" @click="openTaskConversation(detailView)">
             {{ td('detail.go_conversation') }}
@@ -851,7 +847,7 @@
               :title="isRepoAdmin ? '' : t('admin_only_hint')"
               @click="adminConfirmTaskDone(detailView, $event)"
             >
-              🛡 {{ t('admin_confirm_done') }}
+              <AGIcon name="shield" /> {{ t('admin_confirm_done') }}
             </button>
             <button
               class="tsk-btn tsk-btn-ghost isk-danger"
@@ -881,14 +877,14 @@
             class="tsk-btn tsk-btn-ghost"
             @click="reopenTask(detailView, $event)"
           >
-            ↩ {{ t('reopen_task') }}
+            <AGIcon name="back" /> {{ t('reopen_task') }}
           </button>
           <button
             v-if="canDeleteTask(detailView)"
             class="tsk-btn tsk-btn-ghost isk-danger"
             @click="deleteTask(detailView, $event)"
           >
-            🗑 删除
+            <AGIcon name="trash" /> 删除
           </button>
           <button
             class="tsk-btn tsk-btn-ghost isk-handoff"
@@ -911,14 +907,14 @@
             </div>
             <div v-for="a in attachments.list" :key="a.filename" class="isk-attach-item">
               <img v-if="a.is_image" :src="a.url" class="isk-attach-thumb" />
-              <span v-else class="isk-attach-clip">📎</span>
+              <span v-else class="isk-attach-clip"><AGIcon name="attachment" /></span>
               <a :href="a.url" target="_blank" rel="noopener">{{ a.filename }}</a>
               <span class="isk-muted">{{ formatSize(a.size) }}</span>
               <button class="isk-attach-del" @click="deleteAttach(a.filename)">删除</button>
             </div>
           </div>
           <label v-if="detailView.status === 'active'" class="isk-upload-label">
-            ⬆ {{ td('upload_attach') }}
+            <AGIcon name="upload" /> {{ td('upload_attach') }}
             <input type="file" style="display: none" @change="onAttachSelect" />
           </label>
         </div>
@@ -956,7 +952,7 @@
               <div class="isk-dispatch-row">
                 <span>{{ t('dispatch.repo') }}</span>
                 <a class="isk-link" @click.prevent="openDispatchRepo(tgt)">
-                  {{ bareRepo(tgt.repo_key) }} ↗
+                  {{ bareRepo(tgt.repo_key) }} <AGIcon name="external" />
                 </a>
               </div>
               <div class="isk-dispatch-row">
@@ -974,7 +970,7 @@
                   :href="vcsUrl(tgt.repo_key, '/issues/' + tgt.child_issue_number)"
                   target="_blank"
                   rel="noopener"
-                  >#{{ tgt.child_issue_number }} ↗</a
+                  >#{{ tgt.child_issue_number }} <AGIcon name="external" /></a
                 >
                 <span v-else class="isk-muted">—</span>
               </div>
@@ -985,7 +981,7 @@
                   :href="vcsUrl(tgt.repo_key, '/pull/' + tgt.pr_number)"
                   target="_blank"
                   rel="noopener"
-                  >#{{ tgt.pr_number }} ↗</a
+                  >#{{ tgt.pr_number }} <AGIcon name="external" /></a
                 >
               </div>
               <div v-if="tgt.error" class="isk-dispatch-row">
@@ -1002,7 +998,7 @@
           <div v-else-if="activeIssueFlowRun" class="isk-card isk-flow-card">
             <div class="isk-flow-hdr">
               <div class="isk-card-tt" style="margin-bottom: 0">
-                🔀 {{ activeIssueFlowRun.scene_name || 'Flow 流程' }}
+                <AGIcon name="flow" /> {{ activeIssueFlowRun.scene_name || 'Flow 流程' }}
                 <span class="isk-run-badge" :class="'is-' + activeIssueFlowRun.status">
                   {{ issueRunStatusText(activeIssueFlowRun.status) }}
                 </span>
@@ -1084,7 +1080,7 @@
                 >
                   <div class="isk-fnd-bar" :style="{ background: fn.barColor }"></div>
                   <div class="isk-fnd-head">
-                    <span>{{ fn.icon }}</span>
+                    <span><AGIcon :name="fn.icon" /></span>
                     <span class="isk-fnd-name" :title="fn.label">{{ fn.label }}</span>
                   </div>
                   <div class="isk-fnd-sub">{{ fn.sub }}</div>
@@ -1228,12 +1224,12 @@
                 {{ selectedSceneHint }}
               </div>
               <div v-if="modal.sceneWarn" class="isk-scene-warn">
-                ⚠️ {{ modal.sceneWarn.reason }}
+                <AGIcon name="warning" /> {{ modal.sceneWarn.reason }}
                 <a @click="goSceneRebind">去换绑 →</a>
               </div>
               <!-- Issue #3508：健康探测接口失败兜底——可读错误 + 重试，不白屏 -->
               <div v-else-if="modal.sceneHealth.error" class="isk-scene-warn">
-                ⚠️ {{ modal.sceneHealth.error }}
+                <AGIcon name="warning" /> {{ modal.sceneHealth.error }}
                 <a @click="retrySceneWarn">{{ td('retry') }}</a>
               </div>
               <div v-else-if="modal.sceneHealth.loading" class="isk-fld-hint">
@@ -1248,14 +1244,14 @@
               >
               <div class="isk-attach-row">
                 <div v-for="(a, i) in createAttachments" :key="i" class="isk-attach-chip">
-                  <span>📎 {{ a.filename }}</span>
+                  <span><AGIcon name="attachment" /> {{ a.filename }}</span>
                   <span v-if="!a.loading" class="isk-fld-hint">{{ formatSize(a.size) }}</span>
                   <span v-else class="isk-fld-hint">…</span>
                   <button @click="removeModalAttach(i)">✕</button>
                 </div>
               </div>
               <label class="isk-upload-label">
-                ⬆ 添加附件
+                <AGIcon name="upload" /> 添加附件
                 <input type="file" multiple style="display: none" @change="onModalAttachSelect" />
               </label>
             </div>
@@ -1276,6 +1272,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { selectRepo } from '../lib/selectRepo'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi, useViewTimers } from '../lib/viewRuntime'
@@ -2299,7 +2296,7 @@ const detailCardHtml = computed(() => {
   const tagText = isCancelled
     ? t('status.tag_cancelled') || '已取消'
     : isAwait && fr && fr.status === 'awaiting_approval'
-      ? '✋ 等待人工批准'
+      ? '等待人工批准'
       : isStopped
         ? (t('status.tag_stopped') || '已中止') + (tk.completed_reason === 'flow_stopped' ? '（流程中途停止）' : '')
         : isFailed
@@ -2442,10 +2439,10 @@ const issueFlowPreview = computed(() => {
     const icon = kind === 'trigger' ? '⚡' : kind === 'action' ? '📡' : '🤖'
     const barColor =
       kind === 'trigger'
-        ? 'linear-gradient(90deg, #f59e0b, #ef4444)'
+        ? 'var(--y)'
         : kind === 'action'
-          ? 'linear-gradient(90deg, #10b981, #14b8a6)'
-          : 'linear-gradient(90deg, #2563eb, #3b82f6)'
+          ? 'var(--g)'
+          : 'var(--a)'
     const sub =
       kind === 'trigger'
         ? n.event_type || 'trigger'
@@ -4422,7 +4419,7 @@ onBeforeUnmount(function () {
 .isk-deploy-btn {
   padding: 4px 14px;
   font-size: 12px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
 }
 .isk-deploy-link {
   font-size: 12px;
@@ -4443,13 +4440,13 @@ onBeforeUnmount(function () {
   gap: 2px;
   margin-top: 8px;
   padding: 2px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   background: var(--chip-bg);
   border-bottom: none;
 }
 .isk-viewtabs button {
   border: none;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   padding: 6px 16px;
   font-size: 13px;
   font-weight: 600;
@@ -4475,7 +4472,7 @@ onBeforeUnmount(function () {
 }
 .isk-filter-btn {
   border: 1px solid var(--b);
-  border-radius: 999px;
+  border-radius: var(--r-control);
   padding: 4px 14px;
   font-size: 11px;
   cursor: pointer;
@@ -4883,7 +4880,7 @@ onBeforeUnmount(function () {
 }
 .isk-actions .tsk-btn {
   padding: 4px 14px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   font-size: 12px;
 }
 .isk-admin-btn {
@@ -5178,7 +5175,7 @@ onBeforeUnmount(function () {
   color: var(--a);
   background: color-mix(in srgb, var(--a) 10%, transparent);
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--r-card);
   flex-shrink: 0;
 }
 .isk-boardwrap {
@@ -5219,12 +5216,12 @@ onBeforeUnmount(function () {
   align-items: center;
   gap: 8px;
   padding: 3px 12px;
-  border-radius: 999px;
+  border-radius: var(--r-card);
   background: color-mix(in srgb, var(--c-issue) 14%, transparent);
   color: var(--c-issue);
   font-size: 12px;
   white-space: nowrap;
-  backdrop-filter: blur(16px);
+  backdrop-filter: none;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
 }
 .isk-board-banner .tsk-btn {
@@ -5528,7 +5525,7 @@ onBeforeUnmount(function () {
 }
 .isk-dp-actions .tsk-btn {
   padding: 4px 14px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   font-size: 12px;
 }
 /* QA 审查 */
@@ -5626,7 +5623,7 @@ onBeforeUnmount(function () {
      撞在一起显得脏；按主人要求把两者对调 —— 弹窗改实心亮面（--c），输入框改浅底（--bg）。 */
   background: var(--c, #fff);
   border: 0.5px solid var(--b, #d2d2d7);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   padding: 18px 20px;
   box-shadow:
     0 18px 48px rgba(0, 0, 0, 0.28),
@@ -5844,7 +5841,7 @@ onBeforeUnmount(function () {
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   border: 1px solid var(--bd, rgba(0, 0, 0, 0.1));
   background: var(--bg2, #f8fafc);
   font-size: 11px;

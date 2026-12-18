@@ -58,8 +58,8 @@ defineEmits(['close'])
   display: flex;
   flex-direction: column;
   background: var(--glass-bg-strong, #fff);
-  -webkit-backdrop-filter: blur(var(--glass-blur, 6px));
-  backdrop-filter: blur(var(--glass-blur, 6px));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
   box-shadow: -16px 0 44px rgba(16, 23, 36, 0.14);
   color: var(--c-text, var(--t, #101724));
 }

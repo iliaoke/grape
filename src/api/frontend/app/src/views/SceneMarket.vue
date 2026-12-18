@@ -6,8 +6,8 @@
       <!-- 一级 Tab：场景 / 技能 -->
       <div class="sm__top">
         <div class="seg-bar sm__seg">
-          <a class="ac">🏪 {{ tt('scenes_tab') }}</a>
-          <a @click="G.app.nav('skills')">⚙ {{ tt('skills_tab') }}</a>
+          <a class="ac"><AGIcon name="store" /> {{ tt('scenes_tab') }}</a>
+          <a @click="G.app.nav('skills')"><AGIcon name="settings" /> {{ tt('skills_tab') }}</a>
         </div>
         <div class="sm__intro">
           <div class="sm__intro-line">
@@ -34,7 +34,7 @@
         <!-- 精选场景 -->
         <div v-if="activeScope === 'official' && featured.length" class="apple-card">
           <div class="cd-h">
-            <h2>🌟 {{ tt('featured_scenes') }}</h2>
+            <h2><AGIcon name="star" /> {{ tt('featured_scenes') }}</h2>
           </div>
           <div class="feat-row">
             <SceneCard
@@ -85,7 +85,7 @@
               :key="'l1-' + c.id"
               :class="['sm__pill', { ac: String(activeL1) === String(c.id) }]"
               @click="setL1(c.id)"
-              >{{ c.icon ? c.icon + ' ' : '' }}{{ c.name }}</a
+              ><AGIcon v-if="c.icon" :name="c.icon" /> {{ c.name }}</a
             >
           </div>
           <div v-if="activeL1 && l2Options.length" class="sm__axis">
@@ -100,7 +100,7 @@
               :key="'l2-' + c.id"
               :class="['sm__pill', { ac: String(activeL2) === String(c.id) }]"
               @click="setL2(c.id)"
-              >{{ c.icon ? c.icon + ' ' : '' }}{{ c.name }}</a
+              ><AGIcon v-if="c.icon" :name="c.icon" /> {{ c.name }}</a
             >
           </div>
           <div class="sm__gridwrap">
@@ -174,8 +174,8 @@
         <div class="sm__dhead">
           <div class="sm__dhead-top">
             <div :class="['scn-ic', catBg(detail), 'sm__dic']">
-              <img v-if="iconIsUrl(detail)" :src="detail.icon" alt="" @error="onIconErr" />
-              <template v-else>{{ detail.icon || '⚙' }}</template>
+              <img v-if="iconIsUrl(detail) && failedIcon !== detail.icon" :src="detail.icon" alt="" @error="onIconErr" />
+              <template v-else><AGIcon :name="detail.icon || '⚙'" /></template>
             </div>
             <div class="sm__dhead-info">
               <div class="sm__dtitle-row">
@@ -191,7 +191,7 @@
                   detail.category_name
                 }}</span>
                 <span v-if="isOfficial && detail.is_featured" class="tg sm__tgfeat"
-                  >🌟 {{ tt('featured_tag') }}</span
+                  ><AGIcon name="star" /> {{ tt('featured_tag') }}</span
                 >
                 <span v-if="detail.version" class="tg tg-d sm__tg9">v{{ detail.version }}</span>
               </div>
@@ -205,12 +205,12 @@
               <span
                 :class="['sm__vote', { ac: reaction.mine === 1 }]"
                 @click="onReaction(detail, 1)"
-                >👍 {{ detail.like_count || 0 }}</span
+                ><AGIcon name="thumb" /> {{ detail.like_count || 0 }}</span
               >
               <span
                 :class="['sm__vote', { ac: reaction.mine === -1 }]"
                 @click="onReaction(detail, -1)"
-                >👎 {{ detail.dislike_count || 0 }}</span
+                ><AGIcon name="thumb-down" /> {{ detail.dislike_count || 0 }}</span
               >
               <span class="sm__drepos">{{ detail.repo_count || 0 }} {{ tt('repos_in_use') }}</span>
             </template>
@@ -299,8 +299,8 @@
                 </div>
                 <div class="sm__sbody">
                   <div class="sm__sname">
-                    {{ agentMeta(sk).icon }} {{ skillName(sk) }}
-                    <span v-if="sk.skill_deleted" class="sm__fdel">⚠ {{ td('deleted') }}</span>
+                    <AGIcon :name="agentMeta(sk).icon" /> {{ skillName(sk) }}
+                    <span v-if="sk.skill_deleted" class="sm__fdel"><AGIcon name="warning" /> {{ td('deleted') }}</span>
                   </div>
                   <div class="sm__srole" :title="sk.role_desc || agentMeta(sk).label">
                     {{ sk.role_desc || agentMeta(sk).label }}
@@ -337,7 +337,7 @@
                 <div class="sm__story-sec">
                   <b>{{ tt('slot_result') }}</b><span>{{ p.result || '—' }}</span>
                 </div>
-                <div class="sm__story-useful">👍 {{ p.useful || 0 }} {{ tt('useful') }}</div>
+                <div class="sm__story-useful"><AGIcon name="thumb" /> {{ p.useful || 0 }} {{ tt('useful') }}</div>
               </div>
             </div>
           </div>
@@ -364,7 +364,7 @@
         </div>
         <!-- 华为云提示 -->
         <div v-if="applyCtx.isHwCloud" class="sm__hwhint">
-          ☁ {{ td('hw_hint') }}
+          <AGIcon name="cloud" /> {{ td('hw_hint') }}
           <a class="sm__hwlink" @click="G.app.nav('settings')">{{ td('hw_goto_settings') }}</a>
         </div>
         <!-- 工作分支 -->
@@ -408,7 +408,7 @@
                   type="button"
                   @click="f.reveal = !f.reveal"
                 >
-                  {{ f.reveal ? '🙈' : '👁' }}
+                  <AGIcon :name="f.reveal ? '🙈' : '👁'" />
                 </button>
               </div>
               <div v-if="!f.preset && !f.readOnlyKey" class="sm__cf-scope">
@@ -452,7 +452,7 @@
       @close="conflict.open = false"
     >
       <div class="sm__conf">
-        <span class="sm__warn-ic">⚠️</span>
+        <span class="sm__warn-ic"><AGIcon name="warning" /></span>
         <div>
           <div class="sm__conf-desc">{{ conflict.message || tt('scene_name_conflict_desc') }}</div>
         </div>
@@ -474,7 +474,7 @@
       @close="expConfirm.open = false"
     >
       <div class="sm__conf">
-        <span class="sm__warn-ic">⚠️</span>
+        <span class="sm__warn-ic"><AGIcon name="warning" /></span>
         <div class="sm__conf-desc">
           {{
             expConfirm.applied ? tt('exp_confirm_overwrite_desc') : tt('exp_confirm_exists_desc')
@@ -590,6 +590,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi, useViewTimers } from '../lib/viewRuntime'
 const viewTimers = useViewTimers()
@@ -727,9 +728,9 @@ function iconIsUrl(s) {
   const v = s.icon || ''
   return v.startsWith('http') || v.startsWith('/static/') || v.startsWith('/uploads/')
 }
+const failedIcon = ref(null)
 function onIconErr(e) {
-  e.target.style.display = 'none'
-  e.target.parentElement.innerText = e.target.dataset.fallback || '⚙'
+  failedIcon.value = e.target.getAttribute('src')
 }
 function skillName(sk) {
   return sk.display_name || sk.name || sk.skill || ''
@@ -1193,7 +1194,7 @@ const applyCtx = reactive({
 })
 const branchOpts = computed(() =>
   applyCtx.branches.map(function (b) {
-    return { value: b.name, label: b.name + (b.protected ? ' 🔒' : '') }
+    return { value: b.name, label: b.name + (b.protected ? ' · ' + G.I18N.t('app.branch_protected') : '') }
   })
 )
 const branchRefOpts = computed(() =>
@@ -1778,12 +1779,12 @@ onMounted(function () {
 .sm__dhead {
   padding: 28px 32px;
   margin-bottom: 20px;
-  border-radius: 18px;
+  border-radius: var(--r-card);
   /* 2026-11-16：72% 玻璃叠在 --bg 页面上与背景同色，区块里的卡片没有轮廓；
      改实心亮面 + 发丝描边（与 dashboard 场景详情同口径）。 */
   background: var(--c);
   border: 1px solid var(--hairline);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  box-shadow: none;
 }
 .sm__dhead-top {
   display: flex;
@@ -1888,7 +1889,7 @@ onMounted(function () {
      改实心亮面 + 发丝描边（与 dashboard 场景详情同口径）。 */
   background: var(--c);
   border: 1px solid var(--hairline);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   padding: 24px;
   margin-bottom: 16px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
@@ -1910,7 +1911,7 @@ onMounted(function () {
   min-height: 260px;
   background: color-mix(in srgb, var(--c) 62%, var(--bg));
   border: none;
-  border-radius: 18px;
+  border-radius: var(--r-card);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -2050,7 +2051,7 @@ onMounted(function () {
 .sm__scard {
   background: color-mix(in srgb, var(--c) 62%, var(--bg));
   border: none;
-  border-radius: 18px;
+  border-radius: var(--r-card);
   padding: 16px;
   display: flex;
   align-items: flex-start;
@@ -2596,8 +2597,9 @@ onMounted(function () {
   margin-top: 16px;
   padding: 20px 24px;
   border-radius: 16px;
-  border: 1px solid var(--hairline, #e5e7eb);
-  background: linear-gradient(135deg, #eef3fd 0%, #f6f7fa 50%, #faf9f6 100%);
+  border: 1px solid var(--b);
+  background: var(--c);
+  box-shadow: none;
 }
 .sm__cta-ic {
   font-size: 22px;

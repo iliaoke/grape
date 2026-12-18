@@ -12,7 +12,7 @@
                 <span class="stat-label">{{ t('stats_system') }}</span>
               </div>
               <div class="stat-icon" style="background: rgba(0, 113, 227, 0.1); color: #0071e3">
-                ⚙
+                <AGIcon name="settings" />
               </div>
             </div>
             <div class="stat-card" @click="switchTab('agent')">
@@ -21,7 +21,7 @@
                 <span class="stat-label">{{ t('stats_agent') }}</span>
               </div>
               <div class="stat-icon" style="background: rgba(255, 149, 0, 0.1); color: #ff9500">
-                🤖
+                <AGIcon name="agent" />
               </div>
             </div>
             <div class="stat-card" @click="switchTab('user')">
@@ -30,7 +30,7 @@
                 <span class="stat-label">{{ t('stats_user') }}</span>
               </div>
               <div class="stat-icon" style="background: rgba(52, 199, 89, 0.1); color: #34c759">
-                👤
+                <AGIcon name="user" />
               </div>
             </div>
           </div>
@@ -108,7 +108,7 @@
                 <div class="scn-card-body">
                   <div class="scn-card-head">
                     <div class="scn-ic" :class="sourceBarClass(k.source)">
-                      {{ sourceIcon(k.source) }}
+                      <AGIcon :name="sourceIcon(k.source)" />
                     </div>
                     <div class="scn-card-title">{{ k.name || knowledgeTitle(k) }}</div>
                   </div>
@@ -289,7 +289,7 @@
                 :class="{ show: sceneScrollLeft }"
                 @click="scrollSceneTrack(-314)"
               >
-                ◀
+                <AGIcon name="chevron-left" />
               </button>
               <transition-group
                 ref="sceneTrack"
@@ -311,7 +311,7 @@
                   <div class="scn-card-bar" :class="sourceBarClass(detail.source)"></div>
                   <div class="scn-card-body">
                     <div class="scn-card-head">
-                      <div class="scn-ic bg-default">📦</div>
+                      <div class="scn-ic bg-default"><AGIcon name="box" /></div>
                       <div class="scn-card-title">
                         {{ tag.ref.scene_display_name || tag.label }}
                       </div>
@@ -333,7 +333,7 @@
                 :class="{ show: sceneScrollRight }"
                 @click="scrollSceneTrack(314)"
               >
-                ▶
+                <AGIcon name="play" />
               </button>
             </div>
           </div>
@@ -503,7 +503,7 @@
               :class="{ show: sceneScrollLeft }"
               @click="scrollSceneTrack(-314)"
             >
-              ◀
+              <AGIcon name="chevron-left" />
             </button>
             <transition-group
               ref="sceneTrack"
@@ -524,7 +524,7 @@
                 <div class="scn-card-bar bg-default"></div>
                 <div class="scn-card-body">
                   <div class="scn-card-head">
-                    <div class="scn-ic bg-default">📦</div>
+                    <div class="scn-ic bg-default"><AGIcon name="box" /></div>
                     <div class="scn-card-title">{{ getSceneName(sid) }}</div>
                   </div>
                   <div v-if="getSceneDesc(sid)" class="scn-card-desc">{{ getSceneDesc(sid) }}</div>
@@ -542,7 +542,7 @@
               :class="{ show: sceneScrollRight }"
               @click="scrollSceneTrack(314)"
             >
-              ▶
+              <AGIcon name="play" />
             </button>
           </div>
         </div>
@@ -669,6 +669,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi } from '../lib/viewRuntime'
 // Batch 15 (knowledge): 收编 legacy knowledge.js (Issue #67 散装 Vue app) into the
@@ -1369,7 +1370,8 @@ defineExpose({ viewContent, quickEdit })
 .kv-head-card {
   padding: 28px 32px;
   margin-bottom: 20px;
-  border-radius: 20px;
+  border-radius: var(--r-card);
+  box-shadow: none;
 }
 .kv-head-main {
   display: flex;
@@ -1420,7 +1422,8 @@ defineExpose({ viewContent, quickEdit })
 .kv-content-card {
   padding: 24px;
   margin-bottom: 20px;
-  border-radius: 18px;
+  border-radius: var(--r-card);
+  box-shadow: none;
 }
 .kv-card-title {
   font-size: 16px;

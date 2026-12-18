@@ -239,7 +239,7 @@
                     color: cur.color,
                     borderColor: 'color-mix(in srgb, ' + cur.color + ' 55%, transparent)',
                   }"
-                  >{{ imt('guide_url_' + current) }} ↗</a
+                  >{{ imt('guide_url_' + current) }} <AGIcon name="external" /></a
                 >
                 <button
                   v-if="current === 'slack'"
@@ -308,7 +308,7 @@
             <div class="imc__ob-warn">{{ ct('chat.onboard.close_warning') }}</div>
           </template>
           <template v-else-if="ob.status === 'connected'">
-            <div class="imc__ob-big">✅</div>
+            <div class="imc__ob-big"><AGIcon name="check" /></div>
             <div class="imc__ob-t">{{ ct('chat.onboard.success_title') }}</div>
             <div class="imc__ob-t2">
               App ID: <span class="imc__mono">{{ ob.appId || '' }}</span>
@@ -318,7 +318,7 @@
             <AGButton @click="closeOnboard(true)">{{ ct('chat.onboard.close') }}</AGButton>
           </template>
           <template v-else-if="ob.status === 'failed'">
-            <div class="imc__ob-big">❌</div>
+            <div class="imc__ob-big"><AGIcon name="x" /></div>
             <div class="imc__ob-r">{{ ct('chat.onboard.failed_title') }}</div>
             <div class="imc__ob-t2">{{ onboardError }}</div>
             <div class="imc__ob-btns">
@@ -334,6 +334,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { getApi, useViewTimers } from '../lib/viewRuntime'
 const viewTimers = useViewTimers()
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue'
@@ -966,7 +967,7 @@ load()
   color: var(--c-danger);
 }
 .imc__banner {
-  border-radius: 16px;
+  border-radius: var(--r-card);
   padding: 20px 24px;
   margin-bottom: 20px;
   display: flex;
@@ -999,7 +1000,7 @@ load()
 }
 .imc__active {
   padding: 7px 16px;
-  border-radius: 20px;
+  border-radius: var(--r-card);
   background: var(--c-bg-elevated);
   color: var(--c-success);
   font-size: 11px;
@@ -1038,7 +1039,7 @@ load()
 }
 .imc__pcard {
   padding: 18px;
-  border-radius: 16px;
+  border-radius: var(--r-card);
   border: 2px solid var(--glass-border);
   background: var(--c-bg-elevated);
   transition: all 0.25s cubic-bezier(0.25, 0.1, 0.25, 1);
@@ -1133,7 +1134,7 @@ load()
 }
 .imc__cfg {
   padding: 22px 24px;
-  border-radius: 16px;
+  border-radius: var(--r-card);
 }
 .imc__cfg-head {
   display: flex;

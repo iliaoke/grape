@@ -8,6 +8,7 @@
 <link rel="icon" type="image/png" sizes="48x48" href="/static/favicon-48.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon-180.png">
 <link rel="stylesheet" href="/static-vue/assets/css/tokens.css">
+<link rel="stylesheet" href="/static-vue/assets/css/icons.css">
 <link rel="stylesheet" href="/static-vue/assets/css/workspace.css">
 <link rel="stylesheet" href="/static-vue/assets/css/auth.css">
 <link rel="stylesheet" href="/static-vue/vendor/select2.min.css">
@@ -134,7 +135,6 @@ html.i18n-loading [data-i18n-placeholder]::placeholder{color:transparent}
 <div class="sb" id="sidebar">
 <div class="sb-h">
 <div class="logo-s" style="cursor:pointer" onclick="window.open('/','_blank')" data-i18n-title="app.back_to_website" title="返回官网"><img class="sq" src="/static/img/grape-logo.jpg" alt="A"><h1>Grape</h1></div>
-<div class="tagline">AI Native DevOps</div>
 </div>
 <div style="padding:0 12px;margin-top:8px">
 <div style="display:flex;align-items:center;gap:6px;margin-bottom:4px">
@@ -151,27 +151,27 @@ html.i18n-loading [data-i18n-placeholder]::placeholder{color:transparent}
 </div>
 <div class="sb-nav">
 <div class="grp" data-i18n="app.sidebar.workspace">工作区</div>
-<a id="nav-tasks" onclick="app.nav('tasks')"><span class="ic">📋</span><span data-i18n="app.nav.tasks">需求中心</span></a>
-<a id="nav-dash" class="act" onclick="app.nav('dash')"><span class="ic">■</span><span data-i18n="app.nav.scene_center">项目场景</span></a>
-<a id="nav-pipe" onclick="app.nav('pipe')"><span class="ic">▶</span><span data-i18n="app.nav.pipeline">流水线</span></a>
-<a id="nav-autopilot" onclick="app.nav('autopilot')"><span class="ic">⏰</span><span data-i18n="app.nav.autopilot">自动化</span></a>
+<a id="nav-tasks" onclick="app.nav('tasks')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 12 2.5 2.5L16 9"/></svg></span><span data-i18n="app.nav.tasks">需求中心</span></a>
+<a id="nav-dash" class="act" onclick="app.nav('dash')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></span><span data-i18n="app.nav.scene_center">项目场景</span></a>
+<a id="nav-pipe" onclick="app.nav('pipe')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="12" r="2.5"/><path d="M6 7.5v9m0-4.5h9.5"/></svg></span><span data-i18n="app.nav.pipeline">流水线</span></a>
+<a id="nav-autopilot" onclick="app.nav('autopilot')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 5 13h6l-1 9 9-12h-7z"/></svg></span><span data-i18n="app.nav.autopilot">自动化</span></a>
 <div class="grp">主 Agent</div>
-<a id="nav-coding" onclick="app.nav('coding')"><span class="ic" style="color:var(--a)">●</span><span>项目主 Agent</span></a>
+<a id="nav-coding" onclick="app.nav('coding')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="7" width="16" height="13" rx="3"/><path d="M12 7V3M9 3h6M8 12h.01M16 12h.01M9 16h6"/></svg></span><span>项目主 Agent</span></a>
 <div class="grp" data-i18n="app.sidebar.devops_market">市场中心</div>
-<a id="nav-scene-market" class="act" onclick="app.nav('scene-market')"><span class="ic">◈</span><span data-i18n="app.nav.scene_skill_market">市场</span></a>
+<a id="nav-scene-market" class="act" onclick="app.nav('scene-market')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></svg></span><span data-i18n="app.nav.scene_skill_market">市场</span></a>
 <!-- 插件入口已并入「市场」（原独立导航，保留可恢复） -->
 <div class="grp" data-i18n="app.sidebar.knowledge">知识库</div>
-<a id="nav-knowledge" onclick="app.nav('knowledge')"><span class="ic">❖</span><span data-i18n="app.nav.knowledge">项目知识库</span></a>
+<a id="nav-knowledge" onclick="app.nav('knowledge')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6C8 3 5 4 3 5v14c3-1 6-1 9 2 3-3 6-3 9-2V5c-2-1-5-2-9 1Zm0 0v15"/></svg></span><span data-i18n="app.nav.knowledge">项目知识库</span></a>
 <div class="grp" data-i18n="app.sidebar.account">用户设置</div>
-<a id="nav-chat" onclick="app.nav('chat')"><span class="ic">☎</span><span data-i18n="app.nav.chat">Chat Agent</span></a>
-<a id="nav-im-channel" onclick="app.nav('im-channel')"><span class="ic"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span><span data-i18n="app.nav.im_channel">IM渠道</span></a>
-<a id="nav-my-feedback" style="display:none"><span class="ic">💬</span><span data-i18n="app.feedback.my_feedback">我的反馈</span></a>
+<a id="nav-chat" onclick="app.nav('chat')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v13H9l-5 4V4Z"/></svg></span><span data-i18n="app.nav.chat">Chat Agent</span></a>
+<a id="nav-im-channel" onclick="app.nav('im-channel')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h13v11H9l-5 4V5Zm16 3h1v12h-8"/></svg></span><span data-i18n="app.nav.im_channel">IM渠道</span></a>
+<a id="nav-my-feedback" style="display:none"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16v13h-7l-4 4v-4H4zM8 8h8M8 12h5"/></svg></span><span data-i18n="app.feedback.my_feedback">我的反馈</span></a>
 <div class="grp" data-i18n="app.sidebar.device_center">设备中心</div>
-<a id="nav-runtimes" onclick="app.nav('runtimes')"><span class="ic">⚡</span><span data-i18n="app.nav.runtimes">Agent 运行时</span></a>
+<a id="nav-runtimes" onclick="app.nav('runtimes')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 9 5v8l-9 5-9-5V8l9-5Zm0 10 9-5M12 13v8M3 8l9 5"/></svg></span><span data-i18n="app.nav.runtimes">Agent 运行时</span></a>
 <div class="grp" data-i18n="app.sidebar.observability">可观测性</div>
-<a id="nav-obs-cockpit" onclick="app.nav('observability')"><span class="ic">🧭</span><span data-i18n="app.nav.obs_cockpit">运行驾驶舱</span></a>
+<a id="nav-obs-cockpit" onclick="app.nav('observability')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V5m0 15h16M8 16v-4m4 4V8m4 8v-6m4 6V4"/></svg></span><span data-i18n="app.nav.obs_cockpit">运行驾驶舱</span></a>
 <div class="grp" data-i18n="app.sidebar.settings">设置</div>
-<a id="nav-settings-gitcode" onclick="app.nav('settings','gitcode')"><span class="ic">⎘</span><span data-i18n="app.nav.gitcode_repo">仓库设置</span></a>
+<a id="nav-settings-gitcode" onclick="app.nav('settings','gitcode')"><span class="ic" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1"/><circle cx="12" cy="12" r="7"/></svg></span><span data-i18n="app.nav.gitcode_repo">仓库设置</span></a>
 </div>
 <div class="sb-ft" id="sbFooter" style="position:relative">
 <div class="av" id="userAvatar" onclick="app._toggleUserMenu()" style="cursor:pointer">U</div>
@@ -201,13 +201,13 @@ html.i18n-loading [data-i18n-placeholder]::placeholder{color:transparent}
 <button onclick="_setAppLang('en')" class="lang-btn" style="padding:3px 12px;border-radius:999px;font-size:12px;font-weight:500;border:none;cursor:pointer;background:none;color:var(--t3)">EN</button>
 </div>
 <a id="tbOrgBtn" onclick="app._toggleOrgDropdown()" style="display:flex;align-items:center;gap:6px;padding:5px 12px;border:0.5px solid var(--b);border-radius:10px;background:var(--c);color:var(--t1);font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;max-width:200px" title="切换组织">
-  <span style="font-size:14px">🏢</span>
+  <span style="font-size:14px"><span class="ui-icon ui-icon--building" aria-hidden="true"></span></span>
   <span id="tbOrgName" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-i18n="organizations.my_orgs">我的组织</span>
   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><polyline points="6 9 12 15 18 9"/></svg>
 </a>
 <div id="tbOrgMenu" style="display:none;position:fixed;top:52px;right:0;min-width:260px;max-height:480px;overflow-y:auto;background:var(--c);border:0.5px solid var(--b);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.12);z-index:10001;padding:4px"></div>
 <a id="tbUserBtn" onclick="app._toggleTbUserMenu()" style="display:flex;align-items:center;gap:6px;padding:5px 12px;border:0.5px solid var(--b);border-radius:10px;background:var(--c);color:var(--t1);font-size:13px;font-weight:500;cursor:pointer;white-space:nowrap;max-width:180px" title="用户设置">
-  <span id="tbUserAvatar" style="width:20px;height:20px;border-radius:50%;background:var(--a);color:#fff;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:600;flex-shrink:0">U</span>
+  <span id="tbUserAvatar" style="width:20px;height:20px;border-radius:50%;background:var(--action-bg);color:#fff;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:600;flex-shrink:0">U</span>
   <span id="tbUserName" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">User</span>
   <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0"><polyline points="6 9 12 15 18 9"/></svg>
 </a>
@@ -411,7 +411,7 @@ function _toggleAppLang(){
   <div class="help-drawer-hdr">
     <h2 data-i18n="app.help.drawer_title">📖 使用帮助 & FAQ</h2>
     <div class="help-drawer-hdr-actions">
-      <button class="help-drawer-close" id="helpNewTabBtn" onclick="app.openHelpNewTab()" data-i18n-title="app.help.open_new_tab" title="在新标签页打开">↗</button>
+      <button class="help-drawer-close" id="helpNewTabBtn" onclick="app.openHelpNewTab()" data-i18n-title="app.help.open_new_tab" title="在新标签页打开"><span class="ui-icon ui-icon--external" aria-hidden="true"></span></button>
       <button class="help-drawer-close" id="helpFullscreenBtn" onclick="app.toggleHelpFullscreen()" data-i18n-title="app.help.fullscreen" title="全屏">⛶</button>
       <button class="help-drawer-close" onclick="app.closeHelp()" data-i18n-title="common.close" title="关闭">✕</button>
     </div>

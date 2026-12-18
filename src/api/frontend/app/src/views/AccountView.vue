@@ -255,7 +255,7 @@
                   :title="hwAkRevealed ? t('hide_plaintext') : t('reveal_plaintext')"
                   @click="onRevealClick('ak')"
                 >
-                  {{ hwAkRevealed ? '🙈' : '👁' }}
+                  <AGIcon :name="hwAkRevealed ? '🙈' : '👁'" />
                 </button>
               </div>
             </div>
@@ -276,7 +276,7 @@
                   :title="hwSkRevealed ? t('hide_plaintext') : t('reveal_plaintext')"
                   @click="onRevealClick('sk')"
                 >
-                  {{ hwSkRevealed ? '🙈' : '👁' }}
+                  <AGIcon :name="hwSkRevealed ? '🙈' : '👁'" />
                 </button>
               </div>
             </div>
@@ -496,6 +496,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { getApi, useViewTimers } from '../lib/viewRuntime'
 const viewTimers = useViewTimers()
 // Issue #1477：API Key 时间统一走本地时区格式化（后端返回 UTC ISO 串）
@@ -956,7 +957,7 @@ function showBindSuccessToast(provider) {
   overlay.style.cssText =
     'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:1002;background:var(--c);border-radius:16px;padding:28px 40px;box-shadow:0 16px 48px rgba(0,0,0,0.18);text-align:center;animation:bindToastIn .3s cubic-bezier(.34,1.56,.64,1)'
   overlay.innerHTML =
-    '<div style="font-size:38px;margin-bottom:10px">🎉</div><div style="font-size:15px;font-weight:600;color:var(--t);margin-bottom:4px">' +
+    '<div style="font-size:24px;margin-bottom:10px;color:var(--g)"><span class="ui-icon ui-icon--check" aria-hidden="true"></span></div><div style="font-size:15px;font-weight:600;color:var(--t);margin-bottom:4px">' +
     esc(pName(provider)) +
     ' ' +
     esc(G.I18N.t('app.account.bind_success_title')) +
@@ -2610,7 +2611,7 @@ onMounted(function () {
 }
 .ac__modebtn {
   padding: 10px 22px;
-  border-radius: 980px;
+  border-radius: var(--r-control);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -2663,7 +2664,7 @@ onMounted(function () {
   inset: 0;
   z-index: 1001;
   background: rgba(0, 0, 0, 0.35);
-  backdrop-filter: blur(6px);
+  backdrop-filter: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2672,7 +2673,7 @@ onMounted(function () {
   width: 440px;
   max-width: 92vw;
   background: var(--c);
-  border-radius: 16px;
+  border-radius: var(--r-card);
   padding: 26px;
   max-height: 90vh;
   overflow-y: auto;

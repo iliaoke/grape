@@ -20,7 +20,7 @@
         <div class="mfd__grid">
           <div>
             <span class="mfd__label">{{ t('field_type') }}</span>
-            {{ catIcon(item.category) }} {{ catLabel(item.category) }}
+            <AGIcon :name="catIcon(item.category)" /> {{ catLabel(item.category) }}
           </div>
           <div>
             <span class="mfd__label">{{ t('field_status') }}</span>
@@ -90,7 +90,7 @@
             @click="openAttach"
           />
           <div class="mfd__attach-link">
-            <span class="mfd__attach-icon">{{ isImg(item.attachment_url) ? '🖼️' : '📎' }}</span>
+            <span class="mfd__attach-icon"><AGIcon :name="isImg(item.attachment_url) ? '🖼️' : '📎'" /></span>
             <a :href="item.attachment_url" target="_blank">{{
               item.attachment_name || t('attachment_label')
             }}</a>
@@ -116,6 +116,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { getApi } from '../lib/viewRuntime'
 import { ref, onMounted } from 'vue'
 const G = globalThis
