@@ -1877,7 +1877,6 @@ def apply_market_scene(market_id: int, user: dict = Depends(require_no_session_t
     _validate_scene_skill_scope(nodes, repo_key)
 
     # 检查场景引用的 skill 是否都存在（基于 scene_skill_ref 的 skill_id 查 skill 表）
-    from src.kernel.session_manager import db, db_lock
     with db_lock:
         c = db.cursor()
         c.execute("SELECT skill_name, skill_id FROM scene_skill_ref WHERE scene_id=?", (market_id,))
@@ -2824,10 +2823,7 @@ def update_market_scene(market_id: int, body: UpdateMarketSceneRequest,
         log.warning(f"update_market_scene: rebuild scene_skill_ref failed: {e}")
 
     log.info(f"Market scene updated: id={market_id} by user={user.get('id')}")
-    result = {"message": "场景更新成功"}
-    if _norm_flow_graph is not None:
-        result["flow_graph"] = _norm_flow_graph
-    return result
+    return {"message": "场景更新成功"}
 
 @router.delete("/market/{market_id}", operation_id="scenes_market_delete", summary="Delete market scene", description="Hard-deletes a custom market scene (scope != official).")
 def delete_market_scene(market_id: int, user: dict = Depends(require_no_session_token)):

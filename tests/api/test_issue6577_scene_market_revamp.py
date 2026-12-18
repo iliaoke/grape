@@ -7,7 +7,8 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from src.domains.mgmt.user import db as user_db
 from src.domains.mgmt.migrations import scene_market_detail_v2 as mig
@@ -44,6 +45,20 @@ def test_reaction_one_vote_mutually_exclusive_and_toggle_off():
         assert user_db.set_scene_reaction(sid, "u-6577", -1) == {"mine": -1, "up": 0, "down": 1}
         assert user_db.set_scene_reaction(sid, "u-6577", -1) == {"mine": 0, "up": 0, "down": 0}
         assert user_db.get_scene_reaction(sid, "u-6577") == {"mine": 0, "up": 0, "down": 0}
+    finally:
+        _cleanup(sid)
+
+
+def test_market_scene_update_returns_success_after_saving():
+    sid = user_db.create_scene_market("issue6577-update", scope="user")
+    app = FastAPI()
+    app.include_router(scenes_mod.router)
+    app.dependency_overrides[scenes_mod.require_no_session_token] = lambda: {"id": "u-6577"}
+    try:
+        with TestClient(app) as client:
+            response = client.put(f"/api/scenes/market/{sid}", json={"display_name": "新名称"})
+        assert response.status_code == 200, response.text
+        assert user_db.get_scene_market_by_id(sid)["display_name"] == "新名称"
     finally:
         _cleanup(sid)
 
