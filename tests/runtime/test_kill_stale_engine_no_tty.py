@@ -9,18 +9,16 @@
   不抛 ENXIO、pgrep 分支执行、模拟引擎进程（独立会话 + cwd 匹配 + "opencode run" 命令行）被终止
 """
 import os
-import pwd
-import signal
 import subprocess
 import sys
 import textwrap
-import time
+from pathlib import Path
 
 import pytest
 
-from src.domains.runtime.engine import agent as ra
+pwd = pytest.importorskip("pwd", reason="POSIX-only: pgrep/setsid/killpg")
 
-_is_win = sys.platform == "win32"
+from src.domains.runtime.engine import agent as ra
 
 # 在无 TTY 子进程内执行的验证脚本：spawn victim → 调 _kill_stale_engine → 报告结果
 _CHILD_CODE = textwrap.dedent(
@@ -54,7 +52,7 @@ _CHILD_CODE = textwrap.dedent(
 
 def _run_no_tty_child(env_extra: dict, tmp_path):
     """start_new_session=True 模拟 setsid：子进程脱离控制终端（tty_nr=0）。"""
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(ra.__file__), "..", ".."))
+    repo_root = str(Path(__file__).resolve().parents[2])
     victim_cwd = str(tmp_path / "task")
     os.makedirs(victim_cwd, exist_ok=True)
     code = _CHILD_CODE.format(repo_root=repo_root, victim_cwd=victim_cwd)
@@ -67,7 +65,6 @@ def _run_no_tty_child(env_extra: dict, tmp_path):
     )
 
 
-@pytest.mark.skipif(_is_win, reason="POSIX-only: pgrep/setsid/killpg")
 class TestCurrentUsername:
     def test_user_env_set(self, monkeypatch):
         monkeypatch.setenv("USER", "someuser")
@@ -91,7 +88,6 @@ class TestCurrentUsername:
         assert ra._current_username() == str(os.getuid())
 
 
-@pytest.mark.skipif(_is_win, reason="POSIX-only: pgrep/setsid/killpg")
 class TestKillStaleEngineNoTty:
     def test_kill_without_tty_user_set(self, tmp_path):
         r = _run_no_tty_child({"USER": pwd.getpwuid(os.getuid()).pw_name}, tmp_path)

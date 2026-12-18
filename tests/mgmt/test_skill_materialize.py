@@ -63,6 +63,7 @@ def test_materialize_zip_atomic_success(skills_root):
     assert os.path.isfile(os.path.join(skills_root, "demo-skill", "SKILL.md"))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not expose POSIX execute bits")
 def test_materialize_zip_restores_unix_mode(skills_root):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
@@ -389,9 +390,10 @@ def test_write_skill_fallback_logs_structured_warning(skills_root, caplog):
     assert "zip_b64" in txt and "conn refused" in txt
 
 
-def test_write_skill_fallback_survives_bad_root():
-    # 兜底自身失败仅 log.error 静默降级，不抛异常
-    assert sm.write_skill_fallback("/proc/definitely/not/writable", "demo-skill",
+def test_write_skill_fallback_survives_bad_root(tmp_path):
+    root = tmp_path / "not-a-directory"
+    root.touch()
+    assert sm.write_skill_fallback(str(root), "demo-skill",
                                     "x", stage="x") is False
 
 
