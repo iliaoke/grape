@@ -1,5 +1,21 @@
 # 部署（四进程 / 分域库）
 
+## Compose 网关与静态资源
+
+在 `deploy` 目录执行 `docker compose up -d --build`。Nginx 通过 Compose 的 `additional_contexts` 从 grape-server 镜像复制同一次构建的 assets 和 viewjs。发布或回滚时一起更新这两个服务。页面渲染时读取当前构建的样式清单。
+
+默认由外部网关终止 TLS，在该网关启用 HTTP/2。若由 Compose 内的 Nginx 直接终止 TLS，将证书链 fullchain.pem 和私钥 privkey.pem 放在同一个专用目录，设置 GRAPE_TLS_DIR 为该目录的绝对路径。以下命令保留 80 端口供 HTTP 访问和健康检查。
+
+```sh
+export GRAPE_TLS_DIR=/etc/grape/certs
+docker compose -f docker-compose.yml -f docker-compose.tls.yml config --quiet
+docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
+docker compose exec nginx nginx -t
+docker compose stats --no-stream
+```
+
+用支持 HTTP/2 的 curl 执行 `curl --http2 -I https://你的域名/`，检查响应协议。浏览器中带内容哈希的 CSS 应返回长期缓存头，固定文件名继续重新验证。Uvicorn 上游日志仍可显示 HTTP/1.1。
+
 ## 网关端口事实源与上游归属（Issue #3764）
 
 四进程端口只有一个事实源：`scripts/deploy_preflight.py::UPSTREAM_ROLE_PORT`

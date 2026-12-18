@@ -151,7 +151,11 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:38083/api/health')"]
 
   nginx:
-    image: nginx:1.27-alpine
+    build:
+      context: .
+      dockerfile: Dockerfile.nginx
+      additional_contexts:
+        grape_assets: service:grape-server
     container_name: grape-nginx
     depends_on:
       - grape-server

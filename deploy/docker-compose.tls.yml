@@ -1,0 +1,7 @@
+services:
+  nginx:
+    ports:
+      - "443:443"
+    volumes:
+      - ./nginx-grape-tls.inc:/etc/nginx/grape/tls.inc:ro
+      - ${GRAPE_TLS_DIR:?Set GRAPE_TLS_DIR to the certificate directory}:/etc/nginx/certs:ro

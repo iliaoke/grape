@@ -1,0 +1,5 @@
+FROM nginx:1.27-alpine
+RUN rm /etc/nginx/conf.d/default.conf
+COPY --from=grape_assets /app/src/api/frontend/static-dist/assets/ /srv/grape/static-vue/assets/
+COPY --from=grape_assets /app/src/api/frontend/static-dist/viewjs/ /srv/grape/static-vue/viewjs/
+COPY --from=grape_assets /app/src/api/frontend/shell-dist/js/ /srv/grape/static/js/
