@@ -6,7 +6,7 @@
 
     <template v-else>
       <div v-if="hostBanner" :class="['dbv-hostbanner', { error: hostBanner.error }]">
-        ⚠️ {{ hostBanner.text }}
+        <AGIcon name="warning" /> {{ hostBanner.text }}
         <button @click="repairHost()">{{ hostBanner.btn }}</button>
       </div>
 
@@ -22,7 +22,7 @@
       </div>
 
         <div v-if="sceneEngineHealth.error" class="dbv-enghealth-err">
-        ⚠️ {{ sceneEngineHealth.error }}
+        <AGIcon name="warning" /> {{ sceneEngineHealth.error }}
         <a @click="retrySceneEngineHealth">{{ t('retry') }}</a>
       </div>
 
@@ -66,7 +66,7 @@
             :class="['dbv-branch-tab', { active: tab.name === homeActiveBranch, custom: tab.hasCustomGraph }]"
             @click="switchHomeBranch(tab.name)"
           >
-            <span class="dbv-branch-icon">🌿</span>
+            <span class="dbv-branch-icon"><AGIcon name="branch" /></span>
             <span class="dbv-branch-name">{{ tab.name }}</span>
             <span class="dbv-branch-meta">{{ tab.stepCount }} 步</span>
           </button>
@@ -148,7 +148,7 @@
                   @input="onFieldInput(f)"
                 />
                 <button class="dbv-cfeye" @click="f.keepValue ? openReveal(f) : (f.show = !f.show)">
-                  {{ f.show ? '🙈' : '👁' }}
+                  <AGIcon :name="f.show ? '🙈' : '👁'" />
                 </button>
                 <span v-if="!f.preset" class="dbv-cfscope">
                   <label
@@ -224,7 +224,7 @@
                 <select v-model="lr.branch" class="dbv-lrbranch">
                   <option value="">分支（默认 main）</option>
                   <option v-for="br in lr.branches" :key="br.name" :value="br.name">
-                    {{ br.name }}{{ br.protected ? ' 🔒' : '' }}
+                    {{ br.name }}{{ br.protected ? ' · ' + G.I18N.t('app.branch_protected') : '' }}
                   </option>
                 </select>
                 <button class="dbv-cfdel" @click="linkedRepos.splice(i, 1)">×</button>
@@ -288,7 +288,7 @@
                     v-if="p.status === 'running' || p.executing"
                     class="tg tg-c"
                     style="color: var(--on-accent); background: var(--g-fill)"
-                    >⚡</span
+                    ><AGIcon name="bolt" /></span
                   >
                 </td>
                 <td>
@@ -540,7 +540,7 @@
                 :style="{ borderBottom: engineModal.collapse[sec.key] ? 'none' : '1px solid ' + sec.border }"
                 @click="engineModal.collapse[sec.key] = !engineModal.collapse[sec.key]"
               >
-                <span class="dbv-secarrow" :style="{ background: engineModal.collapse[sec.key] ? '#e8e8ed' : 'rgba(0,0,0,.06)' }" :title="engineModal.collapse[sec.key] ? t('dv2.expand_group') : t('dv2.collapse_group')">{{ engineModal.collapse[sec.key] ? '▶' : '▼' }}</span>
+                <span class="dbv-secarrow" :style="{ background: engineModal.collapse[sec.key] ? '#e8e8ed' : 'rgba(0,0,0,.06)' }" :title="engineModal.collapse[sec.key] ? t('dv2.expand_group') : t('dv2.collapse_group')"><AGIcon :name="engineModal.collapse[sec.key] ? '▶' : '▼'" /></span>
                 <span class="dbv-sectitle" :class="sec.key">{{ sec.title }}</span>
                 <span v-if="engineModal.collapse[sec.key]" class="dbv-seccollapsed">（已折叠）</span>
                 <span class="dbv-seccount">{{ sec.list.length }} 台</span>
@@ -580,7 +580,7 @@
                       t('selector_hit')
                     }}</span>
                     <template v-else-if="sec.key === 'offline'">
-                      <span class="dbv-prevmark off">⚠ {{ reasonLabel(p.reason) }}</span>
+                      <span class="dbv-prevmark off"><AGIcon name="warning" /> {{ reasonLabel(p.reason) }}</span>
                       <span class="dbv-prevmarkoff">恢复后可承接</span>
                     </template>
                     <template v-else>
@@ -871,6 +871,7 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi } from '../lib/viewRuntime'
 import { providerFromRepoKey } from '../lib/repo-provider.js'
@@ -1114,11 +1115,13 @@ async function loadBranchCanvases() {
     savedCanvases.value = response.canvases
     editedBranches.clear()
     loadSavedCanvasGraphs()
-    reconcileCanvasBranch()
   } catch (e) {
     if (path === canvasPath()) canvasLoadError.value = e?.message || t('load_failed')
   } finally {
-    if (path === canvasPath()) canvasesLoading.value = false
+    if (path === canvasPath()) {
+      canvasesLoading.value = false
+      reconcileCanvasBranch()
+    }
   }
 }
 
@@ -1355,7 +1358,7 @@ const branchOptions = computed(() =>
     .map((br) => ({
       value: String(br.name),
       name: String(br.name),
-      label: String(br.name) + (br.protected ? ' 🔒' : ''),
+      label: String(br.name) + (br.protected ? ' · ' + G.I18N.t('app.branch_protected') : ''),
     }))
 )
 const advWorkBranch = ref('main')
@@ -2826,6 +2829,8 @@ function loadBranches(owner, name) {
 }
 
 function reconcileCanvasBranch() {
+  // Restore the saved selection before choosing a fallback branch.
+  if (canvasesLoading.value || canvasLoadError.value) return
   const tabs = homeBranchTabs.value
   if (tabs.some(tab => tab.name === homeActiveBranch.value)) return
   if (homeActiveBranch.value && !branchListComplete.value) return

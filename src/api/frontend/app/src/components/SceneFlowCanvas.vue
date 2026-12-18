@@ -22,6 +22,7 @@ function fetchFlowMetadataOnce() {
 </script>
 
 <script setup>
+import AGIcon from './ui/AGIcon.vue'
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 
 const props = defineProps({
@@ -46,20 +47,47 @@ const emit = defineEmits([
 
 // 首帧降级兜底；挂载后从 /api/pipeline/flow-metadata 权威覆盖（SSOT）
 const TRIGGER_OPTIONS = ref([
-  { value: 'issue_opened', label: '监听 Issue', icon: '📥' },
-  { value: 'issue_comment', label: '监听 Issue 评论', icon: '💬' },
-  { value: 'pull_request_opened', label: '监听 PR', icon: '🔀' },
-  { value: 'note_hook_pr', label: '监听 PR 评论', icon: '💭' },
-  { value: 'pull_request_merged', label: 'PR 合并', icon: '🚀' },
-  { value: 'a2a_message', label: '监听跨仓 A2A', icon: '🤝' },
-  { value: 'manual', label: '手动触发', icon: '▶' },
+  { value: 'issue_opened', label: '监听 Issue' },
+  { value: 'issue_comment', label: '监听 Issue 评论' },
+  { value: 'pull_request_opened', label: '监听 PR' },
+  { value: 'note_hook_pr', label: '监听 PR 评论' },
+  { value: 'pull_request_merged', label: 'PR 合并' },
+  { value: 'a2a_message', label: '监听跨仓 A2A' },
+  { value: 'manual', label: '手动触发' },
 ])
 
 const AGENT_CAPABILITIES = ref([
-  { id: 'workspace', label: '代码仓库', icon: '📂', fields: [] },
+  { id: 'workspace', label: '代码仓库', fields: [] },
 ])
 
 const BUILTIN_SKILL_CHIPS = ref([])
+
+const FLOW_ICONS = {
+  issue_opened: 'inbox',
+  issue_comment: 'message',
+  pull_request_opened: 'pull-request',
+  note_hook_pr: 'message',
+  pull_request_merged: 'merge',
+  a2a_message: 'link',
+  manual: 'play',
+  workspace: 'folder',
+  'vcs-comment': 'message',
+  'vcs-label': 'tag',
+  'vcs-fetch-comments': 'inbox',
+  'vcs-fetch-attachments': 'attachment',
+  'vcs-create-branch': 'branch',
+  'vcs-create-pr': 'pull-request',
+  'vcs-merge-pr': 'merge',
+  'vcs-create-issue': 'edit',
+  'http-post': 'send',
+  'register-deploy-url': 'globe',
+  'manual-approval': 'hand',
+  'a2a-send': 'link',
+}
+
+function flowIcon(item) {
+  return FLOW_ICONS[item.value || item.id] || item.icon
+}
 
 const CONTEXT_KEY_OPTIONS = ref([
   { key: 'issue.title', label: 'Issue 标题' },
@@ -80,7 +108,7 @@ onMounted(() => {
       BUILTIN_SKILL_CHIPS.value = meta.builtin_skills.map((s) => ({
         id: s.id,
         label: s.label || s.id,
-        icon: s.icon || '⚡',
+        icon: s.icon || 'bolt',
       }))
     }
     if (Array.isArray(meta.context_keys) && meta.context_keys.length) {
@@ -172,7 +200,7 @@ function commitGraph(next) {
 }
 
 function triggerMeta(ev) {
-  return TRIGGER_OPTIONS.value.find((o) => o.value === ev) || { value: ev, label: ev, icon: '⚡' }
+  return TRIGGER_OPTIONS.value.find((o) => o.value === ev) || { value: ev, label: ev, icon: 'bolt' }
 }
 
 function nodeDims(node) {
@@ -236,7 +264,7 @@ const renderedEdges = computed(() => {
       const pillText = condText
         ? (condText.length > 10 ? condText.slice(0, 10) + '…' : condText)
         : isDecide
-        ? `🤖 决策·${(e.pass_context || []).length}`
+        ? `决策·${(e.pass_context || []).length}`
         : `上下文·${(e.pass_context || []).length}`
       const pillW = Math.max(76, Math.min(148, pillText.length * 11 + 20))
       return {
@@ -946,7 +974,7 @@ onBeforeUnmount(() => {
           @change="updateEdgeField(selectedEdge.id, 'route_mode', $event.target.value)"
         >
           <option value="always">自动流转</option>
-          <option value="agent_decide">🤖 Agent 决策</option>
+          <option value="agent_decide"> Agent 决策</option>
         </select>
         <input
           v-if="selectedEdge.route_mode === 'agent_decide'"
@@ -985,7 +1013,7 @@ onBeforeUnmount(() => {
 
     <!-- 连线提示条与拦截原因 -->
     <div v-if="editing && linkError" class="sfc-linkbar is-error">
-      <span>⚠️ {{ linkError }}</span>
+      <span><AGIcon name="warning" /> {{ linkError }}</span>
       <button type="button" class="sfc-icon-btn" @click="linkError = ''">✕</button>
     </div>
     <div v-else-if="editing && linkingFrom" class="sfc-linkbar">
@@ -1005,7 +1033,7 @@ onBeforeUnmount(() => {
               class="sfc-pal-item is-trigger"
               @click="addTriggerNode(tr.value)"
             >
-              <span>{{ tr.icon }}</span>
+              <AGIcon :name="flowIcon(tr)" />
               <span>{{ tr.label }}</span>
             </button>
           </div>
@@ -1019,7 +1047,7 @@ onBeforeUnmount(() => {
               class="sfc-pal-item is-agent"
               @click="addAgentStepNode('项目主 Agent')"
             >
-              <span>🤖</span>
+              <AGIcon name="agent" />
               <span>主 Agent 节点</span>
             </button>
           </div>
@@ -1123,7 +1151,7 @@ onBeforeUnmount(() => {
               <template v-if="node.kind === 'trigger'">
                 <div class="sfc-node-bar sfc-bar-trigger"></div>
                 <div class="sfc-node-head">
-                  <span class="sfc-node-icon">{{ triggerMeta(node.event_type).icon }}</span>
+                  <span class="sfc-node-icon"><AGIcon :name="flowIcon(triggerMeta(node.event_type))" /></span>
                   <select
                     v-if="editing"
                     class="sfc-select"
@@ -1154,7 +1182,7 @@ onBeforeUnmount(() => {
               <template v-else>
                 <div class="sfc-node-bar sfc-bar-agent"></div>
                 <div class="sfc-node-head">
-                  <span class="sfc-node-icon">🤖</span>
+                  <span class="sfc-node-icon"><AGIcon name="agent" /></span>
                   <input
                     v-if="editing"
                     class="sfc-title-input"
@@ -1177,7 +1205,7 @@ onBeforeUnmount(() => {
                     :title="node.enabled === false ? '启用' : '停用'"
                     @click.stop="toggleNodeEnabled(node.id)"
                   >
-                    {{ node.enabled === false ? '✓' : '⏸' }}
+                    <AGIcon :name="node.enabled === false ? 'check' : 'pause'" />
                   </button>
                   <button
                     v-if="editing"
@@ -1222,17 +1250,19 @@ onBeforeUnmount(() => {
 
                 <div class="sfc-row sfc-row-col">
                   <span class="sfc-lbl">运行环境</span>
-                  <div class="sfc-cap-grid">
+                  <div class="sfc-cap-grid sfc-cap-grid--environment">
                     <button
                       v-for="cap in AGENT_CAPABILITIES"
                       :key="cap.id"
                       type="button"
                       class="sfc-cap-chip"
                       :class="{ active: nodeCapabilities(node).includes(cap.id) }"
+                      :aria-pressed="nodeCapabilities(node).includes(cap.id)"
+                      :title="cap.label"
                       :disabled="!editing"
                       @click.stop="editing && toggleNodeCapability(node.id, cap.id)"
                     >
-                      <span>{{ cap.icon }}</span>
+                      <AGIcon :name="flowIcon(cap)" />
                       <span>{{ cap.label }}</span>
                     </button>
                   </div>
@@ -1240,17 +1270,19 @@ onBeforeUnmount(() => {
 
                 <div class="sfc-row sfc-row-col">
                   <span class="sfc-lbl">能力 Skill</span>
-                  <div class="sfc-cap-grid">
+                  <div class="sfc-cap-grid sfc-cap-grid--skills">
                     <button
                       v-for="sk in BUILTIN_SKILL_CHIPS"
                       :key="sk.id"
                       type="button"
                       class="sfc-cap-chip"
                       :class="{ active: nodeSkills(node).includes(sk.id) }"
+                      :aria-pressed="nodeSkills(node).includes(sk.id)"
+                      :title="sk.label"
                       :disabled="!editing"
                       @click.stop="editing && toggleNodeSkill(node.id, sk.id)"
                     >
-                      <span>{{ sk.icon }}</span>
+                      <AGIcon :name="flowIcon(sk)" />
                       <span>{{ sk.label }}</span>
                     </button>
                   </div>
@@ -1291,8 +1323,8 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 8px 12px;
   border-radius: 10px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.1));
-  background: var(--bg1, #fff);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
 }
 .sfc-main-left {
   display: flex;
@@ -1315,8 +1347,8 @@ onBeforeUnmount(() => {
   font-size: 12px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(59, 130, 246, 0.12);
-  color: #2563eb;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
 }
 .sfc-main-actions {
   display: flex;
@@ -1331,9 +1363,9 @@ onBeforeUnmount(() => {
   gap: 5px;
   padding: 5px 10px;
   border-radius: 7px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.14));
-  background: var(--bg1, #fff);
-  color: var(--t1, #1f2937);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+  color: var(--c-text);
   font-size: 12px;
   cursor: pointer;
 }
@@ -1343,8 +1375,8 @@ onBeforeUnmount(() => {
   background: rgba(139, 92, 246, 0.09);
 }
 .sfc-btn-save {
-  border-color: #2563eb;
-  background: #2563eb;
+  border-color: var(--c-accent);
+  background: var(--c-accent);
   color: #fff;
   font-weight: 600;
 }
@@ -1366,24 +1398,24 @@ onBeforeUnmount(() => {
 .sfc-zoom-group {
   display: inline-flex;
   align-items: center;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.14));
+  border: 1px solid var(--c-border);
   border-radius: 7px;
   overflow: hidden;
-  background: var(--bg1, #fff);
+  background: var(--c-bg-elevated);
 }
 .sfc-zoom-btn,
 .sfc-zoom-val {
   border: none;
   background: transparent;
-  color: var(--t1, #1f2937);
+  color: var(--c-text);
   font-size: 12px;
   padding: 4px 7px;
   cursor: pointer;
 }
 .sfc-zoom-val {
   min-width: 44px;
-  border-left: 1px solid var(--bd, rgba(0, 0, 0, 0.08));
-  border-right: 1px solid var(--bd, rgba(0, 0, 0, 0.08));
+  border-left: 1px solid var(--c-border);
+  border-right: 1px solid var(--c-border);
 }
 .sfc-edgebar {
   display: flex;
@@ -1402,8 +1434,8 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   padding: 6px 12px;
   border-radius: 8px;
-  background: rgba(59, 130, 246, 0.12);
-  color: #1d4ed8;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
   font-size: 12px;
   font-weight: 500;
 }
@@ -1428,14 +1460,14 @@ onBeforeUnmount(() => {
   gap: 4px;
   padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.15));
-  background: var(--bg1, #fff);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
   cursor: pointer;
 }
 .sfc-ctx-chip.active {
-  border-color: #2563eb;
-  background: rgba(59, 130, 246, 0.12);
-  color: #1d4ed8;
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
 }
 .sfc-ctx-chip.is-stale {
   border-style: dashed;
@@ -1459,12 +1491,12 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   overflow-y: auto;
   padding: 10px;
-  border-radius: 12px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.1));
-  background: var(--bg1, #fff);
+  border-radius: var(--r-card);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
 }
 .sfc-pal-sec {
   display: flex;
@@ -1472,49 +1504,64 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 .sfc-pal-title {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--t3, #64748b);
-  letter-spacing: 0.03em;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-text-2);
+  padding: 0 6px;
 }
 .sfc-pal-grid {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 2px;
 }
 .sfc-pal-item {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 9px;
   width: 100%;
+  min-height: 32px;
   text-align: left;
-  padding: 6px 9px;
-  border-radius: 8px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.1));
-  background: var(--bg2, #f8fafc);
-  color: var(--t1, #1f2937);
+  padding: 6px 8px;
+  border-radius: var(--r-control);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--c-text);
   font-size: 12px;
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease;
 }
-.sfc-pal-item:hover {
-  border-color: #2563eb;
-  background: rgba(59, 130, 246, 0.07);
+.sfc-pal-item .ui-icon {
+  width: 15px;
+  height: 15px;
+  color: var(--c-text-2);
 }
-.sfc-pal-item.is-trigger {
-  border-left: 3px solid #f59e0b;
+.sfc-pal-item:hover {
+  border-color: var(--c-border);
+  background: var(--hover-row);
+}
+.sfc-pal-item:active {
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
 }
 .sfc-pal-item.is-agent {
-  border-left: 3px solid #2563eb;
+  border-color: var(--c-border);
+}
+.sfc-pal-item.is-agent .ui-icon {
+  color: var(--c-accent);
+}
+.sfc-pal-item:focus-visible,
+.sfc-cap-chip:focus-visible {
+  outline: 2px solid var(--c-accent);
+  outline-offset: 2px;
 }
 .sfc-stage-scroll {
   position: relative;
   flex: 1;
   overflow: auto;
-  border-radius: 12px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.1));
-  background-color: var(--bg2, #f8fafc);
-  background-image: radial-gradient(rgba(100, 116, 139, 0.24) 1px, transparent 1px);
+  border-radius: var(--r-card);
+  border: 1px solid var(--c-border);
+  background-color: var(--c-bg);
+  background-image: radial-gradient(var(--c-border) 1px, transparent 1px);
   background-size: 20px 20px;
   cursor: grab;
 }
@@ -1541,7 +1588,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .sfc-edge-g.selected {
-  color: #2563eb;
+  color: var(--c-accent);
 }
 .sfc-edge-g.is-decide {
   color: #7c3aed;
@@ -1560,7 +1607,7 @@ onBeforeUnmount(() => {
   stroke-width: 2;
 }
 .sfc-edge-pill {
-  fill: var(--bg1, #fff);
+  fill: var(--c-bg-elevated);
   stroke: currentColor;
   stroke-width: 1;
 }
@@ -1571,10 +1618,10 @@ onBeforeUnmount(() => {
 }
 .sfc-node {
   position: absolute;
-  border-radius: 12px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.12));
-  background: var(--bg1, #fff);
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+  border-radius: var(--r-card);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+  box-shadow: var(--sh);
   padding: 10px 12px;
   user-select: none;
   cursor: move;
@@ -1584,13 +1631,13 @@ onBeforeUnmount(() => {
   opacity: 0.52;
 }
 .sfc-node.is-linking {
-  border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+  border-color: var(--c-accent);
+  box-shadow: 0 0 0 3px var(--c-accent-soft);
 }
 .sfc-node.can-link-target {
   border-style: dashed;
-  border-color: #2563eb;
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.16);
+  border-color: var(--c-accent);
+  box-shadow: 0 0 0 3px var(--c-accent-soft);
 }
 .sfc-node.is-link-blocked {
   opacity: 0.36;
@@ -1602,13 +1649,13 @@ onBeforeUnmount(() => {
   right: 0;
   top: 0;
   height: 4px;
-  border-radius: 12px 12px 0 0;
+  border-radius: var(--r-card) var(--r-card) 0 0;
 }
 .sfc-bar-trigger {
-  background: linear-gradient(90deg, #f59e0b, #ef4444);
+  background: var(--y);
 }
 .sfc-bar-agent {
-  background: linear-gradient(90deg, #2563eb, #3b82f6);
+  background: var(--a);
 }
 .sfc-node-head {
   display: flex;
@@ -1635,13 +1682,13 @@ onBeforeUnmount(() => {
   font-size: 12px;
   padding: 2px 6px;
   border-radius: 6px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.15));
-  background: var(--bg2, #f8fafc);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg);
   color: inherit;
 }
 .sfc-trigger-sub {
   font-size: 11px;
-  color: var(--t3, #64748b);
+  color: var(--c-text-3);
   font-family: monospace;
 }
 .sfc-row {
@@ -1658,7 +1705,7 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 .sfc-lbl {
-  color: var(--t3, #64748b);
+  color: var(--c-text-3);
   flex-shrink: 0;
   font-size: 11px;
 }
@@ -1673,7 +1720,7 @@ onBeforeUnmount(() => {
   font-size: 11px;
 }
 .sfc-muted {
-  color: var(--t2, #475569);
+  color: var(--c-text-2);
 }
 .sfc-select {
   flex: 1;
@@ -1681,8 +1728,8 @@ onBeforeUnmount(() => {
   font-size: 12px;
   padding: 2px 6px;
   border-radius: 6px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.15));
-  background: var(--bg1, #fff);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
   color: inherit;
 }
 .sfc-select-sm {
@@ -1694,8 +1741,8 @@ onBeforeUnmount(() => {
   font-size: 11px;
   padding: 3px 6px;
   border-radius: 6px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.15));
-  background: var(--bg2, #f8fafc);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg);
   color: inherit;
   font-family: monospace;
 }
@@ -1705,8 +1752,8 @@ onBeforeUnmount(() => {
   font-size: 11px;
   padding: 4px 6px;
   border-radius: 6px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.15));
-  background: var(--bg2, #f8fafc);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg);
   color: inherit;
   font-family: monospace;
   resize: vertical;
@@ -1718,14 +1765,14 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   padding: 2px 8px;
   border-radius: 6px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.15));
-  background: var(--bg2, #f8fafc);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg);
   color: inherit;
   font-size: 11px;
   cursor: pointer;
 }
 .sfc-chip-muted {
-  color: #2563eb;
+  color: var(--c-accent);
   border-color: rgba(59, 130, 246, 0.3);
 }
 .sfc-chip-decide {
@@ -1735,27 +1782,57 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 .sfc-cap-grid {
-  display: flex;
-  flex-wrap: wrap;
   gap: 4px;
 }
+.sfc-cap-grid--environment {
+  display: flex;
+  flex-wrap: wrap;
+}
+.sfc-cap-grid--skills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .sfc-cap-chip {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 3px;
-  padding: 2px 6px;
-  border-radius: 6px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.12));
-  background: var(--bg2, #f8fafc);
-  color: var(--t3, #64748b);
+  justify-content: flex-start;
+  min-width: 0;
+  min-height: 28px;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--c-border);
+  background: var(--c-bg-elevated);
+  color: var(--c-text-2);
   font-size: 11px;
+  line-height: 1.25;
+  text-align: left;
   cursor: pointer;
 }
+.sfc-cap-chip .ui-icon {
+  width: 13px;
+  height: 13px;
+}
+.sfc-cap-chip > span:not(.ui-icon) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sfc-cap-chip:not(:disabled):hover {
+  border-color: var(--c-accent);
+  background: var(--hover-row);
+}
 .sfc-cap-chip.active {
-  border-color: rgba(37, 99, 235, 0.55);
-  background: rgba(37, 99, 235, 0.12);
-  color: #1d4ed8;
-  font-weight: 600;
+  border-color: var(--c-accent);
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
+  font-weight: 500;
+}
+.sfc-cap-chip:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.sfc-cap-chip:disabled:not(.active) {
+  color: var(--c-text-3);
 }
 .sfc-cap-params {
   display: flex;
@@ -1764,8 +1841,8 @@ onBeforeUnmount(() => {
   margin-top: 4px;
   padding: 6px 7px;
   border-radius: 7px;
-  background: var(--bg2, #f8fafc);
-  border: 1px dashed var(--bd, rgba(0, 0, 0, 0.12));
+  background: var(--c-bg);
+  border: 1px dashed var(--c-border);
 }
 .sfc-cap-prow {
   display: flex;
@@ -1798,7 +1875,7 @@ onBeforeUnmount(() => {
 .sfc-icon-btn {
   border: none;
   background: transparent;
-  color: var(--t3, #64748b);
+  color: var(--c-text-3);
   cursor: pointer;
   padding: 2px 4px;
   font-size: 12px;
@@ -1811,7 +1888,7 @@ onBeforeUnmount(() => {
   height: 13px;
   border-radius: 50%;
   border: 2px solid #64748b;
-  background: var(--bg1, #fff);
+  background: var(--c-bg-elevated);
   cursor: pointer;
   padding: 0;
 }
@@ -1823,8 +1900,8 @@ onBeforeUnmount(() => {
 }
 .sfc-port.is-active,
 .sfc-port.is-ready {
-  border-color: #2563eb;
-  background: #2563eb;
-  box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.22);
+  border-color: var(--c-accent);
+  background: var(--c-accent);
+  box-shadow: 0 0 0 4px var(--c-accent-soft);
 }
 </style>

@@ -9,7 +9,7 @@
 /* 按钮 */
 .ap-btn {
   padding: 7px 18px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
@@ -20,26 +20,24 @@
   font-family: inherit;
 }
 .ap-btn:hover {
-  background: var(--a);
+  background: var(--hover-accent);
   border-color: var(--a);
-  color: var(--on-accent);
+  color: var(--a);
 }
 .ap-btn-d {
   border: 1px solid color-mix(in srgb, var(--r) 55%, transparent);
   color: var(--r);
 }
 .ap-btn-d:hover {
-  background: var(--r);
+  background: var(--c-danger-soft);
   border-color: var(--r);
-  color: var(--on-accent);
+  color: var(--r);
 }
 /* Hero */
 .ap-hero {
   background: var(--glass-hero);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: none;
-  border-radius: 18px;
+  border: 1px solid var(--b);
+  border-radius: var(--r-card);
   padding: 24px 32px;
   margin-bottom: 16px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
@@ -53,7 +51,7 @@
   width: 44px;
   height: 44px;
   border-radius: 12px;
-  background: linear-gradient(135deg, #5ac8fa, #0071e3);
+  background: var(--action-bg);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -110,7 +108,6 @@
   align-items: center;
   gap: 10px;
   background: color-mix(in srgb, var(--y) 14%, transparent);
-  backdrop-filter: blur(8px);
   border: none;
   border-radius: 14px;
   padding: 10px 14px;
@@ -128,7 +125,7 @@
   background: color-mix(in srgb, var(--y) 15%, transparent);
   color: var(--y);
   border: 1px solid color-mix(in srgb, var(--y) 30%, transparent);
-  border-radius: 999px;
+  border-radius: var(--r-card);
   padding: 6px 16px;
   cursor: pointer;
   font-size: 12px;
@@ -151,10 +148,8 @@
 .dbv-marketcard {
   margin-bottom: 16px;
   background: color-mix(in srgb, var(--c) 62%, transparent);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
   border: none;
-  border-radius: 18px;
+  border-radius: var(--r-card);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
 }
 .dbv-marketrow {
@@ -177,10 +172,8 @@
 /* 场景卡 */
 .dbv-scenecard {
   background: color-mix(in srgb, var(--c) 62%, transparent);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
   border: none;
-  border-radius: 18px;
+  border-radius: var(--r-card);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
 }
 .dbv-scenehead {
@@ -209,9 +202,8 @@
   gap: 16px;
   padding: 16px 20px;
   background: color-mix(in srgb, var(--c) 62%, transparent);
-  backdrop-filter: blur(16px);
   border: none;
-  border-radius: 18px;
+  border-radius: var(--r-card);
   cursor: pointer;
   transition: all 0.25s ease;
   position: relative;
@@ -359,7 +351,7 @@
 .dbv-emptycard {
   background: var(--c);
   border: 1px solid #d2d2d7;
-  border-radius: 18px;
+  border-radius: var(--r-card);
   padding: 48px 24px;
   margin-bottom: 16px;
   box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
@@ -491,7 +483,7 @@
      改为实心亮面(--c) + 发丝描边，卡片才有可立界的父面。 */
   background: var(--c);
   border: 1px solid var(--hairline);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   padding: 24px;
   margin-bottom: 16px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
@@ -539,7 +531,7 @@
      仍可分辨；抬升感留给 hover 的阴影/位移（不动布局）。 */
   background: color-mix(in srgb, var(--c) 62%, var(--bg));
   border: none;
-  border-radius: 18px;
+  border-radius: var(--r-card);
   padding: 18px;
   display: flex;
   flex-direction: column;
@@ -853,7 +845,7 @@
   font-size: 12px;
   padding: 3px 12px;
   border: 1px solid var(--hairline);
-  border-radius: 999px;
+  border-radius: var(--r-control);
   background: transparent;
   color: var(--t2);
   cursor: pointer;
@@ -1137,7 +1129,7 @@
 .dbv-detect-btn {
   font-size: 12px;
   padding: 4px 12px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   white-space: nowrap;
 }
 
@@ -1165,7 +1157,7 @@
   height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   background: transparent;
   color: var(--t2);
   cursor: pointer;
@@ -1437,7 +1429,7 @@
   flex-direction: column;
   background: var(--c);
   border: 1px solid var(--hairline);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   box-shadow:
     0 32px 80px rgba(0, 0, 0, 0.32),
     0 2px 10px rgba(0, 0, 0, 0.14);
@@ -2199,8 +2191,7 @@
 
 .dbv-engmodal {
   background: var(--glass-hero-strong);
-  backdrop-filter: blur(20px);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   padding: 28px;
   /* Issue #1208 用户口径 2026-11-09：两模式同尺寸（640×min(90vh,760)），切换只换内容不跳尺寸 */
   width: min(640px, calc(100vw - 32px));
@@ -2465,7 +2456,7 @@
 /* 复制/删除弹窗 */
 .dbv-copymodal {
   background: var(--c);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   padding: 28px;
   min-width: 320px;
   max-width: 400px;
@@ -2527,7 +2518,7 @@
   width: 180px;
   padding: 7px 26px 7px 12px;
   border: 1px solid var(--hairline);
-  border-radius: 999px;
+  border-radius: var(--r-control);
   background: var(--bg);
   font-size: 12px;
   outline: none;
@@ -2570,8 +2561,7 @@
   max-height: 85vh;
   overflow-y: auto;
   background: color-mix(in srgb, var(--c) 92%, transparent);
-  backdrop-filter: blur(28px) saturate(200%);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   border: 1px solid var(--hairline);
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.12);
   padding: 28px;
@@ -2660,7 +2650,7 @@
   -webkit-backdrop-filter: none !important;
   backdrop-filter: none !important;
   border: 1px solid var(--hairline) !important;
-  border-radius: 18px !important;
+  border-radius: var(--r-card) !important;
   box-shadow:
     0 32px 80px rgba(0, 0, 0, 0.32),
     0 2px 10px rgba(0, 0, 0, 0.14) !important;
@@ -2892,7 +2882,7 @@
   align-items: center;
   gap: 6px;
   padding: 6px 12px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   border: 1px solid var(--bd, rgba(0, 0, 0, 0.12));
   background: var(--bg2, #f8fafc);
   color: var(--t, #1d1d1f);
