@@ -2,169 +2,191 @@
   <div class="pl">
     <!-- ═══ 视图 A：触发记录列表（默认视图，每行一条独立触发） ═══ -->
     <template v-if="viewMode === 'list'">
-      <div class="pl__list-hdr">
-        <div>
-          <div class="pl__flow-title">
-            {{ t('pipeline.page_title') }} · {{ data.repo || '' }}
-          </div>
-          <div class="pl__flow-sub">按单次工作流触发记录查看；点击任意触发进入该次执行的拓扑与日志工作台</div>
+      <header class="pl__list-hdr">
+        <h1>{{ t('pipeline.page_title') }}</h1>
+        <AGButton size="sm" :disabled="refreshing" @click="refreshPipeline">{{ t('pipeline.refresh') }}</AGButton>
+      </header>
+      <div class="pl__stats">
+        <div class="pl__stat">
+          <div class="l"><span class="pl__stat-dot is-active"></span>{{ t('pipeline.stat_active') }}</div>
+          <div class="v">{{ pipeData.active_count || 0 }}</div>
         </div>
-        <div class="pl__stats">
-          <div class="pl__stat">
-            <div class="v ok">{{ data.active_count || 0 }}</div>
-            <div class="l">{{ t('pipeline.stat_active') }}</div>
-          </div>
-          <div class="pl__stat">
-            <div class="v accent">{{ data.today_count || 0 }}</div>
-            <div class="l">Flow 触发</div>
-          </div>
-          <div class="pl__stat">
-            <div class="v err">{{ data.failed_count || 0 }}</div>
-            <div class="l">{{ t('pipeline.stat_failed') }}</div>
-          </div>
+        <div class="pl__stat">
+          <div class="l"><span class="pl__stat-dot"></span>{{ t('pipeline.stat_today') }}</div>
+          <div class="v">{{ pipeData.today_count || 0 }}</div>
+        </div>
+        <div class="pl__stat">
+          <div class="l"><span class="pl__stat-dot is-failed"></span>{{ t('pipeline.stat_failed') }}</div>
+          <div class="v">{{ pipeData.failed_count || 0 }}</div>
         </div>
       </div>
-
-      <!-- 搜索框与状态筛选 -->
-      <div class="pl__search-bar">
-        <div class="pl__search-wrap">
-          <span class="pl__search-ic">🔍</span>
-          <input
-            v-model="query"
-            placeholder="搜索 Issue 编号、标题、触发事件、步骤或场景..."
-            @input="applySearch"
-            @keyup.enter="applySearch"
-          />
-        </div>
-        <div class="pl__filter-chips" role="tablist">
-          <button
-            v-for="f in statusFilterOptions"
-            :key="f.key"
-            type="button"
-            class="pl__fchip"
-            :class="['is-' + f.key, { 'is-active': statusFilter === f.key }]"
-            @click="setStatusFilter(f.key)"
-          >
-            <span>{{ f.label }}</span>
-            <span class="pl__fchip-cnt">{{ f.count }}</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Flow 触发记录表格（每次触发一条） -->
-      <div class="pl__table-card pl__table-card--full">
-        <div class="pl__table-wrap">
-          <table class="pl__table">
-            <thead>
-              <tr>
-                <th>Issue</th>
-                <th>{{ t('pipeline.th_title') }}</th>
-                <th>触发事件</th>
-                <th>当前步骤</th>
-                <th>进度</th>
-                <th>{{ t('pipeline.th_duration') }}</th>
-                <th>{{ t('pipeline.th_scene') }}</th>
-                <th style="width: 175px; text-align: right">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="fr in pageRuns"
-                :key="fr.run_id"
-                :class="{ sel: activeFlowRun && activeFlowRun.run_id === fr.run_id }"
-                @click="openRunDetail(fr)"
+      <div class="pl__workspace" :class="{ 'has-selection': visibleRun }">
+        <section class="pl__list-panel">
+          <div class="pl__search-bar">
+            <div class="pl__search-wrap">
+              <span class="pl__search-ic"><AGIcon name="search" /></span>
+              <input
+                v-model="query"
+                :placeholder="t('pipeline.search_placeholder')"
+                @input="applySearch"
+                @keyup.enter="applySearch"
+              />
+            </div>
+            <div class="pl__filter-chips">
+              <button
+                v-for="f in statusFilterOptions"
+                :key="f.key"
+                type="button"
+                class="pl__fchip"
+                :aria-pressed="statusFilter === f.key"
+                :class="['is-' + f.key, { 'is-active': statusFilter === f.key }]"
+                @click="setStatusFilter(f.key)"
               >
-                <td>
-                  <b>{{ fr.issue_id || '?' }}</b><br />
-                  <span class="pl__run-badge is-sm" :class="'is-' + fr.status">{{ runStatusText(fr.status) }}</span>
-                </td>
-                <td>
-                  <a
-                    v-if="rowIssueUrl(fr)"
-                    :href="rowIssueUrl(fr)"
-                    target="_blank"
-                    rel="noopener"
-                    @click.stop
-                  >{{ fr.title || '—' }}</a>
-                  <span v-else>{{ fr.title || '—' }}</span>
-                </td>
-                <td><span class="pl__trig-pill">{{ fr.trigger_label || fr.trigger_event }}</span></td>
-                <td>
-                  <b>{{ fr.current_step_label || '—' }}</b>
-                  <div v-if="runErrorPreview(fr)" class="pl__row-err" :title="runErrorPreview(fr)">
-                    {{ runErrorPreview(fr) }}
-                  </div>
-                </td>
-                <td>
-                  <span class="pl__prog-txt">{{ fr.steps_completed }}/{{ fr.steps_total }}</span>
-                </td>
-                <td>{{ fmtDur(fr.duration) }}</td>
-                <td>
-                  <span v-if="fr.scene_name" class="tg tg-i">{{ fr.scene_name }}</span>
-                  <span v-else class="dim">—</span>
-                  <span v-if="isSceneDeletedForRun(fr)" class="pl__snap-mini" title="原工作流已删除，查看时使用执行快照">快照</span>
-                </td>
-                <td class="pl__act-cell" @click.stop>
-                  <button
-                    type="button"
-                    class="pl__act-btn is-view"
-                    title="进入本次触发详情工作台"
-                    @click.stop="openRunDetail(fr)"
-                  >
-                    查看
-                  </button>
-                  <button
-                    v-if="canStopRun(fr)"
-                    type="button"
-                    class="pl__act-btn is-stop"
-                    :disabled="busyRunId === fr.run_id"
-                    @click.stop="stopFlowRun(fr)"
-                  >
-                    {{ busyRunId === fr.run_id && busyAction === 'stop' ? '终止中…' : '终止' }}
-                  </button>
-                  <button
-                    type="button"
-                    class="pl__act-btn is-del"
-                    :disabled="!canDeleteRun(fr) || busyRunId === fr.run_id"
-                    :title="canDeleteRun(fr) ? '删除工作流记录' : '仅已完成、已中止或失败的工作流可删除'"
-                    @click.stop="deleteFlowRun(fr)"
-                  >
-                    {{ busyRunId === fr.run_id && busyAction === 'delete' ? '删除中…' : '删除' }}
-                  </button>
-                </td>
-              </tr>
-              <tr v-if="pageRuns.length === 0" class="pl__empty-row">
-                <td colspan="8">
-                  <div class="pl__empty">
-                    <div class="pl__empty-title">{{ emptyState.title }}</div>
-                    <div v-if="emptyState.hint" class="pl__empty-hint">{{ emptyState.hint }}</div>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
+                <span>{{ f.label }}</span>
+                <span class="pl__fchip-cnt">{{ f.count }}</span>
+              </button>
+            </div>
+          </div>
 
-      <!-- 分页 -->
-      <div v-if="totalPages > 1" class="pl__pager">
-        <button class="pl__pbtn" :disabled="page <= 1" @click="prevPage()">‹</button>
-        <template v-for="n in pageButtons" :key="n">
-          <span v-if="n === '...'" class="dots">…</span>
-          <button v-else :class="['pl__pbtn', { act: n === page }]" @click="goPage(n)">
-            {{ n }}
-          </button>
-        </template>
-        <button class="pl__pbtn" :disabled="page >= totalPages" @click="nextPage()">›</button>
-        <span class="pager-info">
-          {{
-            t('pipeline.pagination_total', {
-              total: totalRuns,
-              page,
-              pages: totalPages,
-            })
-          }}
-        </span>
+          <!-- Flow 触发记录表格（每次触发一条） -->
+          <div class="pl__table-card pl__table-card--full">
+            <div class="pl__table-wrap">
+              <table class="pl__table">
+                <colgroup>
+                  <col />
+                  <col class="pl__col-status" />
+                  <col class="pl__col-stage" />
+                  <col class="pl__col-duration" />
+                  <col class="pl__col-actions" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>{{ t('pipeline.th_title') }}</th>
+                    <th class="pl__status-cell">{{ t('pipeline.status') }}</th>
+                    <th class="pl__stage-cell">{{ t('pipeline.th_stage') }}</th>
+                    <th class="pl__duration-cell">{{ t('pipeline.th_duration') }}</th>
+                    <th class="pl__actions-heading">{{ t('pipeline.actions') }}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="fr in pageRuns"
+                    :key="fr.run_id"
+                    :class="{ sel: activeFlowRun && activeFlowRun.run_id === fr.run_id }"
+                    @click="selectFlowRun(fr)"
+                  >
+                    <td class="pl__task-cell">
+                      <div class="pl__task-heading">
+                        <a v-if="rowIssueUrl(fr)" :href="rowIssueUrl(fr)" target="_blank" rel="noopener" @click.stop>{{ fr.issue_id }}</a>
+                        <span v-else class="pl__task-id">{{ fr.issue_id || '?' }}</span>
+                        <button class="pl__task-select" type="button" :aria-pressed="visibleRun?.run_id === fr.run_id" @click.stop="selectFlowRun(fr)">{{ fr.title || '—' }}</button>
+                      </div>
+                      <div class="pl__task-meta">
+                        <span>{{ fr.trigger_label || fr.trigger_event }}</span>
+                        <span v-if="fr.scene_name">{{ fr.scene_name }}</span>
+                        <span v-if="isSceneDeletedForRun(fr)" class="pl__snap-mini">{{ t('pipeline.snapshot') }}</span>
+                      </div>
+                    </td>
+                    <td class="pl__status-cell"><span class="pl__run-badge is-sm" :class="'is-' + fr.status">{{ runStatusText(fr.status) }}</span></td>
+                    <td class="pl__stage-cell">
+                      <b>{{ fr.current_step_label || '—' }}</b>
+                      <div class="pl__task-meta">{{ fr.steps_completed }}/{{ fr.steps_total }}</div>
+                      <div v-if="runErrorPreview(fr)" class="pl__row-err" :title="runErrorPreview(fr)">{{ runErrorPreview(fr) }}</div>
+                    </td>
+                    <td class="pl__duration-cell">{{ fmtDur(fr.duration) }}</td>
+                    <td class="pl__act-cell" @click.stop>
+                      <button
+                        type="button"
+                        class="pl__act-btn is-view"
+                        title="进入本次触发详情工作台"
+                        @click.stop="openRunDetail(fr)"
+                      >
+                        查看
+                      </button>
+                      <button
+                        v-if="canStopRun(fr)"
+                        type="button"
+                        class="pl__act-btn is-stop"
+                        :disabled="busyRunId === fr.run_id"
+                        @click.stop="stopFlowRun(fr)"
+                      >
+                        {{ busyRunId === fr.run_id && busyAction === 'stop' ? '终止中…' : '终止' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="pl__act-btn is-del"
+                        :disabled="!canDeleteRun(fr) || busyRunId === fr.run_id"
+                        :title="canDeleteRun(fr) ? '删除工作流记录' : '仅已完成、已中止或失败的工作流可删除'"
+                        @click.stop="deleteFlowRun(fr)"
+                      >
+                        {{ busyRunId === fr.run_id && busyAction === 'delete' ? '删除中…' : '删除' }}
+                      </button>
+                    </td>
+                  </tr>
+                  <tr v-if="pageRuns.length === 0" class="pl__empty-row">
+                    <td colspan="5">
+                      <div class="pl__empty">
+                        <div class="pl__empty-title">{{ emptyState.title }}</div>
+                        <div v-if="emptyState.hint" class="pl__empty-hint">{{ emptyState.hint }}</div>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 分页 -->
+          <div v-if="totalPages > 1" class="pl__pager">
+            <button class="pl__pbtn" :disabled="page <= 1" @click="prevPage()">‹</button>
+            <template v-for="n in pageButtons" :key="n">
+              <span v-if="n === '...'" class="dots">…</span>
+              <button v-else :class="['pl__pbtn', { act: n === page }]" @click="goPage(n)">
+                {{ n }}
+              </button>
+            </template>
+            <button class="pl__pbtn" :disabled="page >= totalPages" @click="nextPage()">›</button>
+            <span class="pager-info">
+              {{
+                t('pipeline.pagination_total', {
+                  total: totalRuns,
+                  page,
+                  pages: totalPages,
+                })
+              }}
+            </span>
+          </div>
+        </section>
+        <aside v-if="visibleRun" class="pl__preview">
+          <header class="pl__preview-header">
+            <h2>{{ visibleRun.issue_id }} {{ visibleRun.title }}</h2>
+            <span class="pl__run-badge" :class="'is-' + visibleRun.status">{{ runStatusText(visibleRun.status) }}</span>
+          </header>
+          <div class="pl__preview-meta">
+            <span v-if="visibleRun.actor">{{ t('pipeline.triggered_by') }}: {{ visibleRun.actor }}</span>
+            <span>{{ t('pipeline.th_duration') }}: {{ fmtDur(visibleRun.duration) }}</span>
+            <span>{{ visibleRun.steps_completed }}/{{ visibleRun.steps_total }}</span>
+          </div>
+          <div v-if="visibleRun.scene_name" class="pl__preview-scene">{{ visibleRun.scene_name }}</div>
+          <ul v-if="flowPreview && flowPreview.nodes.length" class="pl__preview-steps">
+            <li v-for="node in flowPreview.nodes" :key="node.id">
+              <button type="button" class="pl__preview-step" :aria-pressed="selectedStepId === node.id" :class="{ 'is-selected': selectedStepId === node.id }" @click="flowNodeClick(node)">
+                <span class="pl__preview-dot" :class="'is-' + node.status"></span>
+                <span class="pl__preview-step-label">{{ node.label }}</span>
+                <span class="pl__preview-step-status">{{ node.statusText }}<template v-if="node.duration"> · {{ fmtDur(node.duration) }}</template></span>
+              </button>
+            </li>
+          </ul>
+          <section v-if="selectedStep && (selectedStep.summary || selectedStep.error || selectedStep.result)" class="pl__preview-result">
+            <h3>{{ selectedStep.label }}</h3>
+            <pre v-if="selectedStep.error" class="pl__preview-error">{{ selectedStep.error }}</pre>
+            <pre v-else>{{ selectedStep.summary || selectedStep.result }}</pre>
+          </section>
+          <div class="pl__preview-actions">
+            <AGButton variant="plain" size="sm" @click="viewMode = 'detail'">{{ t('pipeline.view_details') }}</AGButton>
+            <AGButton v-if="selectedStep && selectedStep.seq" size="sm" @click="openPreviewLogs">{{ t('pipeline.view_logs') }}</AGButton>
+          </div>
+        </aside>
       </div>
     </template>
 
@@ -172,54 +194,45 @@
     <template v-else>
       <div class="pl__detail-topbar">
         <button type="button" class="pl__back-btn" @click="backToList">
-          ← 返回触发列表
+          <AGIcon name="back" /> 返回触发列表
         </button>
         <span v-if="isActiveSceneDeleted || props.snapshotOnly" class="pl__snap-banner">
-          📸 快照只读视图 · 原工作流已删除或归档，当前按触发时快照还原
+          <AGIcon name="camera" /> 快照只读视图 · 原工作流已删除或归档，当前按触发时快照还原
         </span>
         <span v-else-if="activeFlowRun && activeFlowRun.graph_snapshot" class="pl__snap-tag">
-          📸 执行时快照
+          <AGIcon name="camera" /> 执行时快照
         </span>
       </div>
 
       <div v-if="activeFlowRun" class="pl__flow-card">
         <div class="pl__flow-hdr">
-          <div>
-            <div class="pl__flow-title">
-              {{ activeFlowSceneName }}
-              <span class="pl__run-badge" :class="'is-' + activeFlowRun.status">
-                {{ runStatusText(activeFlowRun.status) }}
-              </span>
+          <div class="pl__flow-identity">
+            <div class="pl__flow-context">
+              <span><AGIcon name="branch" /> {{ activeFlowSceneName }}</span>
+              <span class="pl__run-badge" :class="'is-' + activeFlowRun.status">{{ runStatusText(activeFlowRun.status) }}</span>
             </div>
-            <div class="pl__flow-sub">
+            <h1 class="pl__flow-title">
               <a v-if="issueUrl" :href="issueUrl" target="_blank" rel="noopener">{{ activeFlowRun.issue_id }}</a>
-              <template v-else>{{ activeFlowRun.issue_id || '#?' }}</template>
-              <template v-if="activeFlowRun.title">
-                · <span class="sub-title">{{ activeFlowRun.title }}</span>
-              </template>
-              · <span>触发: <b>{{ activeFlowRun.trigger_label }}</b></span>
-              <template v-if="activeFlowRun.actor">
-                · <span>触发人: <b>{{ activeFlowRun.actor }}</b></span>
-              </template>
-              · <span>当前步骤: <b>{{ activeFlowRun.current_step_label }}</b></span>
-              · <span>进度: <b>{{ activeFlowRun.steps_completed }}/{{ activeFlowRun.steps_total }}</b></span>
-              <template v-if="activeFlowRun.duration">
-                · <span>耗时: <b>{{ fmtDur(activeFlowRun.duration) }}</b></span>
-              </template>
-              <template v-if="activeFlowRun.started_at || activeFlowRun.created_at">
-                · <span>时间: <b>{{ fmtTime(activeFlowRun.started_at || activeFlowRun.created_at) }}</b></span>
-              </template>
-              <template v-if="activeFlowRun.run_id">
-                · <button
-                    type="button"
-                    class="pl__runid-btn"
-                    :title="'点击复制完整 Run ID: ' + activeFlowRun.run_id"
-                    @click="copyRunId(activeFlowRun.run_id)"
-                  >
-                    Run {{ String(activeFlowRun.run_id).slice(0, 8) }}
-                  </button>
-              </template>
-            </div>
+              <span v-else>{{ activeFlowRun.issue_id || '#?' }}</span>
+              <span v-if="activeFlowRun.title">{{ activeFlowRun.title }}</span>
+            </h1>
+            <dl class="pl__flow-meta">
+              <div><dt>触发</dt><dd>{{ activeFlowRun.trigger_label || activeFlowRun.trigger_event || '—' }}</dd></div>
+              <div v-if="activeFlowRun.actor"><dt>{{ t('pipeline.triggered_by') }}</dt><dd>{{ activeFlowRun.actor }}</dd></div>
+              <div><dt>当前步骤</dt><dd>{{ activeFlowRun.current_step_label || '—' }}</dd></div>
+              <div><dt>进度</dt><dd>{{ activeFlowRun.steps_completed }}/{{ activeFlowRun.steps_total }}</dd></div>
+              <div><dt>{{ t('pipeline.th_duration') }}</dt><dd>{{ fmtDur(activeFlowRun.duration) }}</dd></div>
+              <div v-if="activeFlowRun.started_at || activeFlowRun.created_at"><dt>时间</dt><dd>{{ fmtTime(activeFlowRun.started_at || activeFlowRun.created_at) }}</dd></div>
+              <div v-if="activeFlowRun.run_id">
+                <dt>Run ID</dt>
+                <dd><button
+                  type="button"
+                  class="pl__runid-btn"
+                  :title="'点击复制完整 Run ID: ' + activeFlowRun.run_id"
+                  @click="copyRunId(activeFlowRun.run_id)"
+                >{{ String(activeFlowRun.run_id).slice(0, 8) }} <AGIcon name="clipboard" /></button></dd>
+              </div>
+            </dl>
           </div>
           <div v-if="!props.snapshotOnly" class="pl__flow-hdr-right">
             <div class="pl__flow-actions">
@@ -230,7 +243,7 @@
                 :disabled="busyRunId === activeFlowRun.run_id"
                 @click="stopFlowRun(activeFlowRun)"
               >
-                {{ busyRunId === activeFlowRun.run_id && busyAction === 'stop' ? '终止中…' : '⏹ 终止工作流' }}
+                {{ busyRunId === activeFlowRun.run_id && busyAction === 'stop' ? '终止中…' : ' 终止工作流' }}
               </button>
               <button
                 type="button"
@@ -239,7 +252,7 @@
                 :title="canDeleteRun(activeFlowRun) ? '删除工作流记录' : '仅已完成、已中止或失败的工作流可删除'"
                 @click="deleteFlowRun(activeFlowRun)"
               >
-                {{ busyRunId === activeFlowRun.run_id && busyAction === 'delete' ? '删除中…' : '🗑 删除记录' }}
+                {{ busyRunId === activeFlowRun.run_id && busyAction === 'delete' ? '删除中…' : ' 删除记录' }}
               </button>
             </div>
           </div>
@@ -257,15 +270,15 @@
             class="pl__run-diag-btn"
             @click="jumpToFailedStep(activeRunFailureSummary.stepId)"
           >
-            🎯 定位到失败步骤
+            <AGIcon name="target" /> 定位到失败步骤
           </button>
         </div>
 
         <!-- 本次触发的 Flow 拓扑图（点击节点在本次触发内切换步骤） -->
         <div v-if="flowPreview && flowPreview.nodes.length" class="pl__flow-canvas-wrap">
           <div class="pl__flow-canvas-bar">
-            <span class="pl__flow-scene-pill">🔀 {{ activeFlowSceneName }}</span>
-            <span class="pl__flow-hint">点击本次触发的任意步骤节点查看执行结论与实时日志</span>
+            <span class="pl__flow-scene-pill"><AGIcon name="flow" /> {{ t('pipeline.page_title') }}</span>
+
             <button
               v-if="!isActiveSceneDeleted && !props.snapshotOnly"
               type="button"
@@ -290,7 +303,7 @@
                     refY="3.5"
                     orient="auto"
                   >
-                    <path d="M0,0 L9,3.5 L0,7 z" fill="currentColor" />
+                    <path d="M0,0 L9,3.5 L0,7 z" fill="context-stroke" />
                   </marker>
                 </defs>
                 <g
@@ -345,15 +358,19 @@
                   height: fn.h + 'px',
                 }"
                 :title="fn.error ? '失败原因: ' + fn.error : (fn.seq ? 'Event #' + fn.seq : fn.label)"
+                role="button"
+                tabindex="0"
+                :aria-pressed="selectedStepId === fn.id"
                 @click="flowNodeClick(fn)"
+                @keydown.enter.prevent="flowNodeClick(fn)"
+                @keydown.space.prevent="flowNodeClick(fn)"
               >
-                <div v-if="fn.status === 1" class="pl__nd-radar" :style="fn.radarStyle"></div>
-                <div class="pl__fnd-bar" :style="{ background: fn.barColor }"></div>
+
                 <div class="pl__fnd-head">
-                  <span class="pl__fnd-ic">{{ fn.icon }}</span>
+                  <span class="pl__fnd-ic"><AGIcon :name="fn.icon" /></span>
                   <span class="pl__fnd-name" :title="fn.label">{{ fn.label }}</span>
                 </div>
-                <div class="pl__fnd-sub">{{ fn.sub }}</div>
+                <div class="pl__fnd-sub" :title="fn.sub"><span>{{ fn.sub }}</span><AGIcon v-if="fn.hasWorkspace" name="folder" /></div>
                 <div class="pl__fnd-status">
                   <span class="d" :style="{ background: fn.dotColor }"></span>
                   <span>{{ fn.statusText }}</span>
@@ -372,7 +389,7 @@
                 <b>{{ selectedStep.label }}</b>
                 <span class="pl__step-kind">{{ stepKindLabel(selectedStep.kind) }}</span>
                 <span class="pl__step-st" :style="{ color: selectedStep.dotColor }">{{ selectedStep.statusText }}</span>
-                <span v-if="selectedStep.seq" class="pl__step-seq">Event #{{ selectedStep.seq }}</span>
+
               </div>
               <div class="pl__step-detail-actions">
                 <button
@@ -382,9 +399,9 @@
                   title="复制该步骤深链接"
                   @click="copyStepLink(selectedStep.seq)"
                 >
-                  🔗 复制链接
+                  <AGIcon name="link" /> 复制链接
                 </button>
-                <button type="button" class="pl__step-close" @click="selectedStepId = ''">✕</button>
+                <button type="button" class="pl__step-close" @click="selectedStepId = ''"><AGIcon name="x" /></button>
               </div>
             </div>
 
@@ -430,7 +447,7 @@
                   :class="{ 'is-active': stepDetailTab === 'output' }"
                   @click="stepDetailTab = 'output'"
                 >
-                  📋 概览与执行日志
+                  <AGIcon name="clipboard" /> 概览与执行日志
                 </button>
                 <button
                   v-if="selectedStep.input_context"
@@ -439,7 +456,7 @@
                   :class="{ 'is-active': stepDetailTab === 'context' }"
                   @click="stepDetailTab = 'context'"
                 >
-                  📥 上游上下文
+                  <AGIcon name="inbox" /> 上游上下文
                   <span v-if="(selectedStep.input_context.direct_upstreams || []).length" class="pl__ctx-badge">
                     {{ selectedStep.input_context.direct_upstreams.length }}
                   </span>
@@ -499,7 +516,7 @@
                 </div>
               </div>
               <details v-if="selectedStepRawJson" class="pl__ctx-raw pl__step-rawjson">
-                <summary>🧪 原始步骤状态数据 (JSON)</summary>
+                <summary><AGIcon name="test" /> 原始步骤状态数据 (JSON)</summary>
                 <pre class="pl__step-pre">{{ selectedStepRawJson }}</pre>
               </details>
             </template>
@@ -519,12 +536,14 @@
 </template>
 
 <script setup>
+import AGIcon from '../components/ui/AGIcon.vue'
 import { workspaceState } from '../lib/workspaceState'
 import { getApi, useViewTimers } from '../lib/viewRuntime'
 const viewTimers = useViewTimers()
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { stripRepoPrefix } from '../lib/repo-key.js'
 import EventView from './EventView.vue'
+import AGButton from '../components/ui/AGButton.vue'
 
 const G = globalThis
 
@@ -544,13 +563,13 @@ const repoFlowScenes = ref([])
 let pollTimer = null
 
 const FLOW_TRIGGER_ICONS = {
-  issue_opened: '📥',
-  pull_request_opened: '🔀',
-  issue_comment: '💬',
-  note_hook_pr: '💬',
-  pull_request_merged: '🚀',
-  a2a_message: '🔗',
-  manual: '▶',
+  issue_opened: 'inbox',
+  pull_request_opened: 'pull-request',
+  issue_comment: 'message',
+  note_hook_pr: 'message',
+  pull_request_merged: 'merge',
+  a2a_message: 'link',
+  manual: 'play',
 }
 
 function loadRepoFlowScenes() {
@@ -587,7 +606,7 @@ const stepFullEventCache = ref(
 )
 
 function runStatusText(st) {
-  if (st === 'awaiting_approval') return '✋ 待批准'
+  if (st === 'awaiting_approval') return '待批准'
   if (st === 'running') return '运行中'
   if (st === 'completed') return '已完成'
   if (st === 'stopped') return '已中止'
@@ -637,15 +656,10 @@ const activeFlowSceneName = computed(function () {
 })
 
 function flowStatusColor(sc) {
-  return sc === 2
-    ? '#22c55e'
-    : sc === 1
-      ? '#3b82f6'
-      : sc === 4
-        ? '#f59e0b'
-        : sc === 3
-          ? '#ef4444'
-          : '#94a3b8'
+  return sc === 2 ? 'var(--c-success)'
+    : sc === 1 ? 'var(--c-accent)'
+      : sc === 4 ? 'var(--c-warning)'
+        : sc === 3 ? 'var(--c-danger)' : 'var(--c-text-3)'
 }
 
 function flowStatusLabel(sc, kind) {
@@ -714,20 +728,14 @@ const flowPreview = computed(function () {
     const ss = stepStates[n.id] || {}
     const status = typeof ss.status === 'number' ? ss.status : 0
 
-    let icon = '🤖'
-    let barColor = '#3b82f6'
+    let icon = 'agent'
     let sub = '—'
 
     if (kind === 'trigger') {
-      icon = FLOW_TRIGGER_ICONS[n.event_type] || '⚡'
-      barColor = 'linear-gradient(90deg, #f59e0b, #ef4444)'
+      icon = FLOW_TRIGGER_ICONS[n.event_type] || 'bolt'
       sub = n.event_type || 'trigger'
     } else {
-      icon = '🤖'
-      barColor = 'linear-gradient(90deg, #2563eb, #3b82f6)'
-      const caps = Array.isArray(n.capabilities) ? n.capabilities : []
-      const capStr = caps.includes('workspace') ? '📂' : ''
-      sub = (n.skill_display_name || n.skill || (n.custom_prompt ? n.custom_prompt.slice(0, 18) : '主 Agent')) + (capStr ? ' ' + capStr : '')
+      sub = (n.skill_display_name || n.skill || (n.custom_prompt ? n.custom_prompt.slice(0, 18) : '主 Agent'))
     }
 
     return {
@@ -741,7 +749,7 @@ const flowPreview = computed(function () {
       h,
       status,
       icon,
-      barColor,
+      hasWorkspace: Array.isArray(n.capabilities) && n.capabilities.includes('workspace'),
       sub,
       seq: ss.seq || 0,
       started_at: ss.started_at || '',
@@ -760,9 +768,6 @@ const flowPreview = computed(function () {
       action_type: ss.action_type || n.action_type || '',
       dotColor: flowStatusColor(status),
       statusText: flowStatusLabel(status, kind),
-      radarStyle: {
-        background: 'conic-gradient(from 0deg, transparent 0deg, #3b82f626 40deg, transparent 90deg)',
-      },
     }
   })
 
@@ -801,7 +806,7 @@ const flowPreview = computed(function () {
       const pathD = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`
       const isDecide = e.route_mode === 'agent_decide'
       const cond = String(e.condition || '').trim()
-      const pillText = cond ? (cond.length > 8 ? cond.slice(0, 8) + '…' : cond) : isDecide ? '🤖 决策' : ''
+      const pillText = cond ? (cond.length > 8 ? cond.slice(0, 8) + '…' : cond) : isDecide ? '决策' : ''
       const pillW = pillText ? Math.max(54, pillText.length * 10 + 14) : 0
       return {
         id: e.id,
@@ -922,6 +927,7 @@ function selectFlowRun(fr) {
   const idx = flowRuns.value.findIndex((r) => r.run_id === fr.run_id)
   if (idx >= 0) activeRunIdx.value = idx
   const stepId = pickBestStepForRun(fr)
+  requestedEventTab.value = ''
   selectedStepId.value = stepId
   if (stepId && fr.step_states && fr.step_states[stepId] && fr.step_states[stepId].seq) {
     fetchStepFullEvent(fr.step_states[stepId].seq)
@@ -995,7 +1001,7 @@ const activeRunFailureSummary = computed(function () {
     const msg = first.error
     return {
       kind: 'err',
-      title: `❌ 步骤「${first.label}」执行失败` + (failedSteps.length > 1 ? `（共 ${failedSteps.length} 个步骤异常）` : ''),
+      title: `步骤「${first.label}」执行失败` + (failedSteps.length > 1 ? `（共 ${failedSteps.length} 个步骤异常）` : ''),
       reason: msg ? (msg.length > 180 ? msg.slice(0, 180) + '…' : msg) : '点击右侧按钮查看该步骤的详细失败原因与完整日志',
       stepId: first.id,
     }
@@ -1003,7 +1009,7 @@ const activeRunFailureSummary = computed(function () {
   if (fr.status === 'failed' || fr.status === 'stopped') {
     return {
       kind: fr.status === 'failed' ? 'err' : 'warn',
-      title: fr.status === 'failed' ? '❌ 本次工作流执行失败' : '⏹ 本次工作流已中止',
+      title: fr.status === 'failed' ? '本次工作流执行失败' : '本次工作流已中止',
       reason: String(fr.error || fr.stop_reason || '请点击下方对应步骤节点查看上下文与日志'),
       stepId: fr.current_step_id || '',
     }
@@ -1130,6 +1136,17 @@ const pageRuns = computed(function () {
   const s = (page.value - 1) * PER_PAGE
   return filteredRuns.value.slice(s, s + PER_PAGE)
 })
+const visibleRun = computed(() => pageRuns.value.find((run) => run.run_id === activeFlowRun.value?.run_id))
+watch([pageRuns, viewMode], ([runs, mode]) => {
+  if (mode === 'list' && runs.length && !visibleRun.value) selectFlowRun(runs[0])
+}, { immediate: true })
+
+function openPreviewLogs() {
+  requestedEventTab.value = 'logs'
+  requestedEventTabTick.value++
+  viewMode.value = 'detail'
+}
+
 const pageButtons = computed(function () {
   if (totalPages.value <= 1) return []
   let s = Math.max(1, page.value - 3)
@@ -1324,14 +1341,23 @@ function anyRunning() {
     return fr.status === 'running' || fr.status === 'pending' || fr.status === 'awaiting_approval'
   })
 }
-function refreshFirstScreen() {
+const refreshing = ref(false)
+async function refreshPipeline() {
+  refreshing.value = true
+  try {
+    await refreshFirstScreen(true)
+  } finally {
+    refreshing.value = false
+  }
+}
+function refreshFirstScreen(manual = false) {
   const d = pipeData.value
   if (!d) return
   const pair = ownerRepo()
   if (!pair[0] || !pair[1]) return
   const rk = d.repo_key || (pair[0] + '/' + pair[1])
   const prevRunId = activeFlowRun.value && activeFlowRun.value.run_id
-  getApi().get('/pipeline/flow-runs?repo_key=' + encodeURIComponent(rk))
+  return getApi().get('/pipeline/flow-runs?repo_key=' + encodeURIComponent(rk))
     .then(function (r) {
       if ((workspaceState.view !== 'pipe' && workspaceState.view !== 'event') || !r) return
       const nextRuns = Array.isArray(r.flow_runs) ? r.flow_runs : d.flow_runs || []
@@ -1363,7 +1389,7 @@ function refreshFirstScreen() {
       }
     })
     .catch(function () {
-      /* 静默：下一轮再试 */
+      if (manual) G.app?.showToast?.(t('pipeline.load_failed'))
     })
 }
 function goPage(p) {
@@ -1428,6 +1454,7 @@ watch(
 )
 onMounted(function () {
   loadRepoFlowScenes()
+  if (viewMode.value === 'list' && visibleRun.value) selectFlowRun(visibleRun.value)
   if (props.initialFocusSeq) {
     focusEventSeq(props.initialFocusSeq)
   } else if (props.snapshotOnly && activeFlowRun.value) {
@@ -1438,7 +1465,7 @@ onMounted(function () {
   pollTimer = viewTimers.start(function () {
     if (props.snapshotOnly) return
     if (workspaceState.view !== 'pipe' && workspaceState.view !== 'event') return
-    if (anyRunning()) refreshFirstScreen()
+    if (anyRunning()) return refreshFirstScreen()
   }, 5000)
 })
 onBeforeUnmount(function () {
@@ -1460,58 +1487,20 @@ onBeforeUnmount(function () {
   padding-bottom: 24px;
   font-family: var(--f-family);
 }
-.pl__flow-card {
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--glass-border);
-  border-radius: 18px;
-  box-shadow: var(--shadow-1);
-  flex-shrink: 0;
-  overflow: hidden;
+.pl__flow-card {display:flex;flex-direction:column;gap:var(--s-3);min-width:0;flex-shrink:0;
 }
-.pl__flow-hdr {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 14px 24px 6px;
+.pl__flow-hdr {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:var(--s-3);padding:var(--s-4);background:var(--c-bg-elevated);border:1px solid var(--c-border);border-radius:var(--r-card);
 }
-.pl__flow-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--c-text);
+.pl__flow-title {display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px;font-size:var(--f-head-2);font-weight:650;color:var(--c-text);line-height:1.45;min-width:0;margin:6px 0 14px;overflow-wrap:anywhere;
 }
-.pl__flow-title a,
-.pl__flow-sub a {
-  color: var(--c-accent);
-  text-decoration: underline;
+.pl__flow-title a {color:var(--c-accent);text-decoration:none;white-space:nowrap;
 }
-.pl__flow-sub {
-  font-size: 11px;
-  color: var(--c-text-3);
-  margin-top: 3px;
-}
-.pl__flow-sub .sub-title {
-  color: var(--c-text-2);
-  font-weight: 500;
-}
-.pl__flow-sub b {
-  color: var(--c-accent);
-}
-.pl__stats {
-  display: flex;
-  gap: 6px;
-}
-.pl__stat {
-  text-align: center;
-  padding: 4px 14px;
-  background: var(--c-bg);
-  border-radius: 10px;
-  min-width: 56px;
-}
-.pl__stat .v {
-  font-size: 16px;
-  font-weight: 700;
-  line-height: 1.1;
-}
+.pl__stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-3); }
+.pl__stat { display: flex; flex-direction: column; gap: 8px; padding: var(--s-4); background: var(--c); border: 1px solid var(--b); border-radius: var(--r-card); min-width: 0; }
+.pl__stat-dot { width: 8px; height: 8px; display: inline-block; background: var(--c-text-3); border-radius: 50%; }
+.pl__stat-dot.is-active { background: var(--c-accent); }
+.pl__stat-dot.is-failed { background: var(--c-danger); }
+.pl__stat .v { font-size: var(--f-head-1); font-weight: 700; line-height: 1.1; color: var(--c-text); font-variant-numeric: tabular-nums; }
 .pl__stat .v.ok {
   color: var(--c-success);
 }
@@ -1521,27 +1510,7 @@ onBeforeUnmount(function () {
 .pl__stat .v.err {
   color: var(--c-danger);
 }
-.pl__stat .l {
-  font-size: 9px;
-  color: var(--c-text-3);
-  margin-top: 1px;
-}
-.pl__nd-radar {
-  position: absolute;
-  inset: 0;
-  border-radius: 14px;
-  pointer-events: none;
-  z-index: 0;
-  animation: plRadar 3s linear infinite;
-}
-@keyframes plRadar {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
+.pl__stat .l { display: flex; align-items: center; gap: 8px; font-size: var(--f-caption); color: var(--c-text-2); }
 .pl__search-bar {
   display: flex;
   align-items: center;
@@ -1562,7 +1531,7 @@ onBeforeUnmount(function () {
   align-items: center;
   gap: 5px;
   padding: 4px 10px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   border: 1px solid var(--glass-border);
   background: var(--c-bg-elevated);
   color: var(--c-text-2);
@@ -1575,9 +1544,9 @@ onBeforeUnmount(function () {
   color: var(--c-accent);
 }
 .pl__fchip.is-active {
-  background: var(--c-accent);
+  background: var(--c-accent-soft);
   border-color: var(--c-accent);
-  color: var(--on-accent, #fff);
+  color: var(--c-accent);
   font-weight: 600;
 }
 .pl__fchip.is-active .pl__fchip-cnt {
@@ -1622,7 +1591,7 @@ onBeforeUnmount(function () {
 .pl__table-card {
   background: var(--c-bg-elevated);
   border: 1px solid var(--glass-border);
-  border-radius: 18px;
+  border-radius: var(--r-card);
   box-shadow: var(--shadow-1);
   display: flex;
   flex-direction: column;
@@ -1639,26 +1608,46 @@ onBeforeUnmount(function () {
 }
 .pl__table {
   width: 100%;
+  min-width: 740px;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12px;
 }
+.pl__col-status { width: 86px; }
+.pl__col-stage { width: 150px; }
+.pl__col-duration { width: 100px; }
+.pl__col-actions { width: 202px; }
 .pl__table th {
   text-align: left;
+  white-space: nowrap;
   padding: 10px 14px;
   font-weight: 500;
   color: var(--c-text-3);
   border-bottom: 1px solid var(--glass-border);
-  font-size: 10px;
+  font-size: var(--f-caption);
   text-transform: uppercase;
   letter-spacing: 0.4px;
   position: sticky;
   top: 0;
-  background: var(--c-bg-elevated);
+  background: var(--c-bg);
   z-index: 1;
 }
 .pl__table td {
   padding: 10px 14px;
+  vertical-align: middle;
   border-bottom: 1px solid var(--glass-border);
+}
+.pl__table .pl__status-cell,
+.pl__table .pl__duration-cell {
+  text-align: center;
+  white-space: nowrap;
+  padding-inline: 8px;
+}
+.pl__duration-cell {
+  font-variant-numeric: tabular-nums;
+}
+.pl__stage-cell {
+  overflow-wrap: anywhere;
 }
 .pl__table tbody tr {
   cursor: pointer;
@@ -1780,41 +1769,15 @@ onBeforeUnmount(function () {
   }
 }
 /* 流水线顶部动态 Flow 图 */
-.pl__flow-canvas-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.pl__flow-canvas-wrap {display:flex;flex-direction:column;gap:var(--s-3);min-width:0;
 }
-.pl__flow-canvas-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+.pl__flow-canvas-bar {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--s-2);padding:10px 14px;margin-bottom:calc(-1 * var(--s-3));border:1px solid var(--c-border);border-bottom:0;border-radius:var(--r-card) var(--r-card) 0 0;background:var(--c-bg-elevated);
 }
-.pl__flow-scene-pill {
-  font-size: 12px;
-  font-weight: 600;
-  padding: 2px 10px;
-  border-radius: 999px;
-  background: rgba(59, 130, 246, 0.1);
-  color: #2563eb;
+.pl__flow-scene-pill {display:inline-flex;align-items:center;gap:6px;font-size:var(--f-body);font-weight:600;color:var(--c-text);
 }
-.pl__flow-edit-btn {
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.12));
-  background: var(--bg1, #fff);
-  color: var(--t2, #475569);
-  font-size: 12px;
-  padding: 3px 10px;
-  border-radius: 7px;
-  cursor: pointer;
+.pl__flow-edit-btn {display:inline-flex;align-items:center;gap:5px;border:1px solid var(--c-border);background:var(--c-bg-elevated);color:var(--c-text-2);font-size:12px;padding:5px 9px;border-radius:var(--r-control);cursor:pointer;white-space:nowrap;
 }
-.pl__flow-stage-scroll {
-  overflow: auto;
-  border-radius: 10px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.08));
-  background: var(--bg2, rgba(15, 23, 42, 0.02));
-  background-image: radial-gradient(rgba(100, 116, 139, 0.18) 1px, transparent 1px);
-  background-size: 16px 16px;
+.pl__flow-stage-scroll {overflow:auto;border:1px solid var(--c-border);border-radius:0 0 var(--r-card) var(--r-card);background-color:var(--c-bg);background-image:radial-gradient(var(--c-border) 1px,transparent 1px);background-size:16px 16px;
 }
 .pl__flow-stage {
   position: relative;
@@ -1824,14 +1787,11 @@ onBeforeUnmount(function () {
   inset: 0;
   pointer-events: none;
 }
-.pl__flow-edge {
-  color: #94a3b8;
+.pl__flow-edge {color:var(--c-text-3);
 }
-.pl__flow-edge.is-active {
-  color: #2563eb;
+.pl__flow-edge.is-active {color:var(--c-text-2);
 }
-.pl__flow-edge.is-decide {
-  color: #7c3aed;
+.pl__flow-edge.is-decide {color:var(--c-accent);
 }
 .pl__flow-edge.is-decide .pl__flow-edge-line {
   stroke-dasharray: 5 4;
@@ -1841,50 +1801,29 @@ onBeforeUnmount(function () {
   stroke: currentColor;
   stroke-width: 1.8;
 }
-.pl__flow-edge-pill {
-  fill: var(--bg1, #fff);
-  stroke: currentColor;
-  stroke-width: 1;
+.pl__flow-edge-pill {fill:var(--c-bg-elevated);stroke:currentColor;stroke-width:1;
 }
 .pl__flow-edge-txt {
   font-size: 10px;
   fill: currentColor;
 }
-.pl__fnd {
-  position: absolute;
-  border-radius: 10px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.1));
-  background: var(--bg1, #fff);
-  padding: 9px 11px;
-  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
-  overflow: hidden;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
+.pl__fnd {position:absolute;border-radius:var(--r-card);border:1px solid var(--c-border);background:var(--c-bg-elevated);padding:10px 11px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column;justify-content:space-between;box-sizing:border-box;transition:border-color .15s,background .15s;
 }
-.pl__fnd.is-dim {
-  opacity: 0.62;
+.pl__fnd.is-dim {background:var(--c-bg);
 }
-.pl__fnd.is-run {
-  border-color: rgba(59, 130, 246, 0.55);
-  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.16);
+.pl__fnd.is-run {border-color:var(--c-accent);
 }
-.pl__fnd.is-done {
-  border-color: rgba(34, 197, 94, 0.45);
+.pl__fnd.is-done {border-color:var(--c-border);
 }
-.pl__fnd.is-err {
-  border-color: rgba(239, 68, 68, 0.5);
+.pl__fnd.is-err {border-color:var(--c-danger);
 }
-.pl__fnd.is-off {
-  opacity: 0.38;
+.pl__fnd.is-off {opacity:.55;
 }
-.pl__fnd.is-selected {
-  border-color: #2563eb;
-  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.28);
+.pl__fnd.is-selected {border-color:var(--c-accent);background:var(--c-accent-soft);outline:1px solid var(--c-accent);
 }
 .pl__run-badge {
   display: inline-block;
+  white-space: nowrap;
   margin-left: 6px;
   padding: 2px 8px;
   border-radius: 999px;
@@ -1894,79 +1833,54 @@ onBeforeUnmount(function () {
   color: var(--t2, #475569);
 }
 .pl__run-badge.is-sm {
-  margin-left: 0;
-  margin-top: 3px;
-  padding: 1px 6px;
-  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  min-height: 22px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 2px 6px;
+  font-size: 11px;
 }
 .pl__run-badge.is-running {
-  background: rgba(59, 130, 246, 0.12);
-  color: #2563eb;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
 }
 .pl__run-badge.is-completed {
-  background: rgba(34, 197, 94, 0.12);
-  color: #15803d;
+  background: var(--c-success-soft);
+  color: var(--c-success);
 }
+.pl__run-badge.is-awaiting_approval,
 .pl__run-badge.is-stopped {
-  background: rgba(245, 158, 11, 0.14);
-  color: #b45309;
+  background: var(--c-warning-soft);
+  color: var(--c-warning);
 }
 .pl__run-badge.is-failed {
-  background: rgba(239, 68, 68, 0.12);
-  color: #dc2626;
+  background: var(--c-danger-soft);
+  color: var(--c-danger);
 }
-.pl__flow-hint {
-  font-size: 11px;
-  color: var(--t3, #64748b);
+.pl__step-detail {min-width:0;padding:0;border-radius:var(--r-card);border:1px solid var(--c-border);background:var(--c-bg-elevated);
 }
-.pl__step-detail {
-  margin-top: 12px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--bd, rgba(0, 0, 0, 0.08));
-  background: var(--bg1, #fff);
+.pl__step-detail-hdr {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--s-2);padding:12px 16px;border-bottom:1px solid var(--c-border);
 }
-.pl__step-detail-hdr {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.pl__step-detail-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
+.pl__step-detail-title {display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:var(--f-body);min-width:0;overflow-wrap:anywhere;
 }
 .pl__step-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
 }
-.pl__step-kind {
-  font-size: 11px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--bg2, #f1f5f9);
-  color: var(--t2, #475569);
+.pl__step-kind {font-size:12px;color:var(--c-text-3);
 }
-.pl__step-st {
-  font-size: 12px;
-  font-weight: 600;
+.pl__step-st {font-size:12px;font-weight:600;white-space:nowrap;
 }
 .pl__step-detail-actions {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.pl__step-close {
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  color: var(--t3, #64748b);
-  font-size: 13px;
-  padding: 2px 6px;
+.pl__step-close {display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border:1px solid transparent;border-radius:var(--r-control);background:transparent;cursor:pointer;color:var(--c-text-2);font-size:14px;
 }
 .pl__step-meta {
   display: flex;
@@ -2004,7 +1918,7 @@ onBeforeUnmount(function () {
 }
 .pl__step-err {
   font-size: 12px;
-  color: #dc2626;
+  color: var(--c-danger);
   margin-top: 6px;
 }
 .pl__trig-pill {
@@ -2013,54 +1927,27 @@ onBeforeUnmount(function () {
   border-radius: 6px;
   font-size: 11px;
   background: rgba(245, 158, 11, 0.1);
-  color: #b45309;
+  color: var(--c-warning);
 }
 .pl__prog-txt {
   font-size: 12px;
   font-weight: 600;
   color: var(--t2, #475569);
 }
-.pl__fnd-bar {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 3px;
+.pl__fnd-head {display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--c-text);min-width:0;
 }
-.pl__fnd-head {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.pl__fnd-ic {
-  font-size: 13px;
-  flex-shrink: 0;
+.pl__fnd-ic {font-size:14px;flex-shrink:0;color:var(--c-text-2);
 }
 .pl__fnd-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pl__fnd-sub {
-  font-size: 11px;
-  color: var(--t3, #64748b);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.pl__fnd-sub {display:flex;align-items:center;gap:6px;font-size:11px;color:var(--c-text-2);min-width:0;
 }
-.pl__fnd-status {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--t2, #475569);
+.pl__fnd-status {display:flex;align-items:center;gap:5px;font-size:11px;color:var(--c-text-2);white-space:nowrap;
 }
-.pl__fnd-status .d {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
+.pl__fnd-status .d {width:7px;height:7px;flex-shrink:0;border-radius:50%;
 }
 .pl__flow-hdr-right {
   display: flex;
@@ -2103,7 +1990,7 @@ onBeforeUnmount(function () {
   cursor: not-allowed;
 }
 .pl__act-btn.is-stop {
-  color: #b45309;
+  color: var(--c-warning);
   border-color: rgba(245, 158, 11, 0.4);
   background: rgba(245, 158, 11, 0.1);
 }
@@ -2112,7 +1999,7 @@ onBeforeUnmount(function () {
   border-color: rgba(245, 158, 11, 0.65);
 }
 .pl__act-btn.is-del {
-  color: #dc2626;
+  color: var(--c-danger);
   border-color: rgba(239, 68, 68, 0.35);
   background: rgba(239, 68, 68, 0.08);
 }
@@ -2120,9 +2007,7 @@ onBeforeUnmount(function () {
   background: rgba(239, 68, 68, 0.16);
   border-color: rgba(239, 68, 68, 0.6);
 }
-.pl__fnd.is-stopped {
-  border-color: rgba(245, 158, 11, 0.55);
-  background: rgba(245, 158, 11, 0.06);
+.pl__fnd.is-stopped {border-color:var(--c-warning);
 }
 .pl__ctx-box {
   margin-top: 8px;
@@ -2240,8 +2125,8 @@ onBeforeUnmount(function () {
   background: transparent;
 }
 .pl__act-btn.is-view:hover {
-  background: var(--c-accent, #0071e3);
-  color: #fff;
+  background: var(--c-accent-soft);
+  color: var(--c-accent);
 }
 .pl__step-seq {
   font-size: 11px;
@@ -2251,10 +2136,7 @@ onBeforeUnmount(function () {
   border-radius: 999px;
   background: rgba(120, 120, 128, 0.12);
 }
-.pl__step-workbench {
-  margin-top: 8px;
-  min-width: 0;
-  max-width: 100%;
+.pl__step-workbench {min-width:0;max-width:100%;
 }
 .pl__flow-edge-pill-g.is-clickable {
   cursor: pointer;
@@ -2286,7 +2168,7 @@ onBeforeUnmount(function () {
 }
 .pl__dec-pill.is-fail {
   background: rgba(239, 68, 68, 0.14);
-  color: #dc2626;
+  color: var(--c-danger);
 }
 .pl__dec-pill.is-wait {
   background: rgba(245, 158, 11, 0.14);
@@ -2396,14 +2278,45 @@ onBeforeUnmount(function () {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding: 14px 20px;
-  background: var(--c-bg-elevated);
-  border: 1px solid var(--glass-border);
-  border-radius: 16px;
-  box-shadow: var(--shadow-1);
+  gap: var(--s-3);
 }
+.pl__list-hdr h1 { font-size: var(--f-head-1); font-weight: 650; color: var(--c-text); }
+.pl__workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-3); align-items: start; }
+.pl__workspace.has-selection { grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); }
+.pl__list-panel, .pl__preview { background: var(--c); border: 1px solid var(--b); border-radius: var(--r-card); min-width: 0; }
+.pl__list-panel { overflow: hidden; }
+.pl__list-panel .pl__search-bar { padding: var(--s-3); }
+.pl__list-panel .pl__table-card { border: 0; border-radius: 0; min-height: 0; }
+.pl__list-panel .pl__pager { padding: var(--s-3); }
+.pl__table .pl__actions-heading { text-align: right; }
+.pl__task-cell { overflow-wrap: anywhere; }
+.pl__task-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; }
+.pl__task-select { display: block; min-width: 0; max-width: 100%; white-space: normal; text-align: left; padding: 0; border: 0; background: none; color: var(--c-text); font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.pl__task-id { color: var(--c-text-2); font-weight: 600; }
+.pl__task-meta { display: flex; flex-wrap: wrap; gap: 3px 8px; color: var(--c-text-3); font-size: var(--f-caption); margin-top: 4px; overflow-wrap: anywhere; }
+.pl__preview { padding: var(--s-4); display: flex; flex-direction: column; gap: var(--s-3); }
+.pl__preview-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-2); }
+.pl__preview-header h2 { font-size: var(--f-head-3); font-weight: 650; min-width: 0; overflow-wrap: anywhere; }
+.pl__preview-header .pl__run-badge { flex-shrink: 0; }
+.pl__preview-meta { display: flex; flex-wrap: wrap; gap: var(--s-3); font-size: var(--f-caption); color: var(--c-text-2); }
+.pl__preview-scene { font-size: var(--f-caption); color: var(--c-text-2); overflow-wrap: anywhere; }
+.pl__preview-steps { list-style: none; padding: 0; margin: 0; }
+.pl__preview-step { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: var(--s-2); width: 100%; text-align: left; padding: 10px 8px; border: 0; border-radius: var(--r-control); background: transparent; color: var(--c-text); cursor: pointer; font: inherit; }
+.pl__preview-step:hover, .pl__preview-step.is-selected { background: var(--c-accent-soft); }
+.pl__preview-dot { width: 12px; height: 12px; border: 2px solid var(--b-strong); border-radius: 50%; }
+.pl__preview-dot.is-1 { border-color: var(--c-accent); background: var(--c-accent-soft); }
+.pl__preview-dot.is-2 { border-color: var(--c-success); background: var(--c-success); }
+.pl__preview-dot.is-3 { border-color: var(--c-danger); background: var(--c-danger); }
+.pl__preview-step-label { font-size: var(--f-body); font-weight: 550; overflow-wrap: anywhere; }
+.pl__preview-step-status { color: var(--c-text-2); font-size: var(--f-caption); text-align: right; }
+.pl__preview-result { border-top: 1px solid var(--b); padding-top: var(--s-3); min-width: 0; }
+.pl__preview-result h3 { font-size: var(--f-body); margin-bottom: var(--s-2); }
+.pl__preview-result pre { background: var(--bg); border: 1px solid var(--b); border-radius: var(--r-control); padding: var(--s-3); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 200px; overflow: auto; font-size: var(--f-caption); color: var(--c-text-2); }
+.pl__preview-result .pl__preview-error { color: var(--c-danger); }
+.pl__preview-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
+@media (max-width: 1200px) { .pl__workspace.has-selection { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) { .pl__stat { padding: 8px; } .pl__stats { gap: 6px; } .pl__preview-step { grid-template-columns: 14px minmax(0, 1fr); } .pl__preview-step-status { grid-column: 2; text-align: left; } }
+
 .pl__table-card--full {
   flex: 1;
   max-height: none;
@@ -2420,7 +2333,7 @@ onBeforeUnmount(function () {
   align-items: center;
   gap: 4px;
   padding: 5px 12px;
-  border-radius: 999px;
+  border-radius: var(--r-control);
   border: 1px solid var(--glass-border);
   background: var(--c-bg-elevated);
   color: var(--c-text);
@@ -2438,11 +2351,11 @@ onBeforeUnmount(function () {
   align-items: center;
   gap: 6px;
   padding: 4px 12px;
-  border-radius: 999px;
+  border-radius: var(--r-card);
   font-size: 12px;
   font-weight: 600;
   background: rgba(245, 158, 11, 0.14);
-  color: #b45309;
+  color: var(--c-warning);
   border: 1px solid rgba(245, 158, 11, 0.3);
 }
 .pl__snap-tag {
@@ -2464,54 +2377,28 @@ onBeforeUnmount(function () {
   font-size: 10px;
   font-weight: 600;
   background: rgba(245, 158, 11, 0.14);
-  color: #b45309;
+  color: var(--c-warning);
 }
 .pl__row-err {
   margin-top: 2px;
   font-size: 11px;
-  color: #dc2626;
-  max-width: 240px;
+  color: var(--c-danger);
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pl__runid-btn {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--glass-border);
-  background: transparent;
-  color: var(--c-text-2, #6e6e73);
-  font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  cursor: pointer;
+.pl__runid-btn {display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:transparent;color:var(--c-text);font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;cursor:pointer;
 }
 .pl__runid-btn:hover {
   border-color: var(--c-accent);
   color: var(--c-accent);
 }
-.pl__run-diagbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 14px;
-  margin: 0 0 12px;
-  border-radius: 12px;
-  font-size: 12px;
-  line-height: 1.5;
+.pl__run-diagbar {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:12px 16px;border-radius:var(--r-card);font-size:12px;line-height:1.5;
 }
-.pl__run-diagbar.is-err {
-  background: rgba(239, 68, 68, 0.09);
-  border: 1px solid rgba(239, 68, 68, 0.28);
-  color: #b91c1c;
+.pl__run-diagbar.is-err {background:var(--c-danger-soft);border:1px solid var(--c-border);color:var(--c-danger);
 }
-.pl__run-diagbar.is-warn {
-  background: rgba(245, 158, 11, 0.1);
-  border: 1px solid rgba(245, 158, 11, 0.3);
-  color: #b45309;
+.pl__run-diagbar.is-warn {background:var(--c-warning-soft);border:1px solid var(--c-border);color:var(--c-warning);
 }
 .pl__run-diag-main {
   display: flex;
@@ -2548,4 +2435,22 @@ onBeforeUnmount(function () {
 .pl__step-rawjson {
   margin-top: 10px;
 }
+.pl__flow-identity { min-width: 0; }
+.pl__flow-context { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; color:var(--c-text-2); }
+.pl__flow-context > span:first-child { display:inline-flex; align-items:center; gap:6px; }
+.pl__flow-context .pl__run-badge { margin:0; }
+.pl__flow-title > span { min-width:0; }
+.pl__flow-meta { display:flex; flex-wrap:wrap; gap:12px 24px; margin:0; min-width:0; }
+.pl__flow-meta > div { display:flex; flex-direction:column; gap:4px; min-width:0; max-width:100%; }
+.pl__flow-meta dt { font-size:11px; font-weight:500; color:var(--c-text-3); }
+.pl__flow-meta dd { margin:0; font-size:12px; color:var(--c-text); font-weight:500; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.pl__flow-edit-btn:hover, .pl__step-close:hover { color:var(--c-accent); background:var(--hover-row); }
+.pl__fnd:hover { border-color:var(--c-accent); }
+.pl__fnd:focus-visible { outline:2px solid var(--c-accent); outline-offset:2px; }
+.pl__fnd-sub > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pl__fnd-sub .ui-icon { color:var(--c-text-3); }
+.pl__step-detail-title b { min-width:0; font-weight:650; }
+.pl__step-detail > .pl__step-meta, .pl__step-detail > .pl__step-tabs, .pl__step-detail > .pl__step-summary, .pl__step-detail > .pl__step-logs, .pl__step-detail > .pl__step-muted, .pl__step-detail > .pl__ctx-box, .pl__step-detail > .pl__step-rawjson { margin-inline:16px; }
+.pl__step-detail > :last-child:not(.pl__step-workbench) { margin-bottom:16px; }
+@media (max-width: 760px) { .pl__flow-hdr { grid-template-columns:minmax(0,1fr); } .pl__flow-hdr-right { justify-content:flex-start; } }
 </style>

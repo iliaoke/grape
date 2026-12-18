@@ -24,8 +24,24 @@ for (const k of [
 ])
   global[k] = w[k]
 w.I18N = global.I18N = { t: (k) => k, getLang: () => 'zh' }
-w.API = global.API = { get: async () => [], post: async () => ({}) }
-w.app = global.app = { currentRepo: () => null }
+const flowMetadata = {
+  triggers: [
+    { value: 'issue_opened', label: 'Issue', icon: '\u{1fce5}' },
+    { value: 'pull_request_merged', label: 'PR merge', icon: '\u{1f680}' },
+    { value: 'manual', label: 'Manual', icon: '\u25b6' },
+  ],
+  agent_capabilities: [{ id: 'workspace', label: 'Repository', icon: '\u{1f4c2}' }],
+  builtin_skills: [
+    { id: 'vcs-label', label: 'Label', icon: '\u{1f3f7}' },
+    { id: 'vcs-create-pr', label: 'Create PR', icon: '\u{1f500}' },
+    { id: 'manual-approval', label: 'Approval', icon: '\u270b' },
+  ],
+}
+w.API = global.API = {
+  get: async path => path === '/pipeline/flow-metadata' ? flowMetadata : [],
+  post: async () => ({}),
+}
+w.app = global.app = { currentRepo: () => null, _blurValidateLogin: () => {} }
 global.fetch = w.fetch = async () => ({ ok: true, json: async () => [] })
 global._AGENT_TYPES = {}
 for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent'])
@@ -33,7 +49,7 @@ for (const k of ['addEventListener', 'removeEventListener', 'dispatchEvent'])
 global.requestAnimationFrame = w.requestAnimationFrame = (fn) => setTimeout(fn, 1)
 const append = w.document.head.appendChild.bind(w.document.head)
 w.document.head.appendChild = (el) => {
-  if (el.href.includes('/static-vue/'))
+  if (el.href?.includes('/static-vue/'))
     assert(fs.existsSync('../static-dist/' + el.href.split('/static-vue/')[1]), el.href)
   const r = append(el)
   setTimeout(() => el.dispatchEvent(new Event('load')), 1)
@@ -127,59 +143,245 @@ console.error = (...args) => errors.push(args.map(String).join(' '))
     assert.notEqual(host.textContent, 'Loading')
     assert.strictEqual(ws, w.grapeWorkspace)
   }
+  {
+    ws.leave()
+    const pipeline = await ws.navigate('pipe')
+    ws.state.view = 'pipe'
+    const oldVcsUrl = global._vcsUrl
+    const oldEventGet = w.API.get
+    w.API.get = async path => {
+      if (path === '/events/detail/42') return { seq: 42, status: 'completed', task: { task_id: 'test-log-task', task_status: 'completed' }, agent_type: 'coding', result: 'Completed task' }
+      if (path === '/task-logs/test-log-task/info') return { agent_name: 'test agent', model: 'test model', prompt: 'Long prompt line\n'.repeat(300) + 'END OF PROMPT' }
+      if (path === '/task-logs/test-log-task/messages?since=0') return [
+        { seq: 1, type: 'log', content: '\u23f3 Preparing workspace', created_at: '2026-12-18 11:00:00' },
+        { seq: 2, type: 'log', content: '\u2705 Workspace ready', created_at: '2026-12-18 11:00:01' },
+        { seq: 3, type: 'step_start', content: 'Step 1' },
+        { seq: 4, type: 'tool_use', tool: 'grep', input: { pattern: 'needle' } },
+        { seq: 5, type: 'text', content: '\u{1f680} User output' },
+      ]
+      return oldEventGet(path)
+    }
+    global._vcsUrl = (_, suffix) => 'https://example.invalid' + suffix
+    const run = (id, title, status) => ({
+      run_id: id, issue_id: '#' + id, title, status, current_step_id: 'code',
+      current_step_label: 'Coding', steps_completed: 0, steps_total: 1,
+      flow_graph: { nodes: [{ id: 'code', kind: 'agent_step', label: 'Coding' }], edges: [] },
+      step_states: { code: { id: 'code', status: status === 'failed' ? 3 : 1, seq: id === '1' ? 42 : 0 } },
+    })
+    pipeline.renderPipeline({ flow_runs: [run('1', 'First task', 'running'), run('2', 'Second task', 'failed')] })
+    await tick()
+    assert(host.querySelector('.pl__search-ic .ui-icon--search'))
+    assert(host.querySelector('.pl__preview-header').textContent.includes('First task'))
+    host.querySelector('.pl__fchip.is-failed').click()
+    await tick()
+    assert(host.querySelector('.pl__preview-header').textContent.includes('Second task'))
+    host.querySelector('.pl__fchip.is-all').click()
+    await tick()
+    host.querySelector('.pl__task-select').click()
+    await tick()
+    assert(host.querySelector('.pl__preview-header').textContent.includes('First task'))
+    host.querySelector('.pl__preview-actions button').click()
+    await tick()
+    assert(host.querySelector('.pl__detail-topbar'))
+    assert(!host.querySelector('.pl__preview'))
+    assert(host.querySelector('.pl__flow-title').textContent.includes('First task'))
+    assert(host.querySelector('.pl__flow-meta'))
+    assert(host.querySelector('.pl__fnd[aria-pressed="true"]'))
+    host.querySelector('.pl__fnd').click()
+    await tick()
+    assert(!host.querySelector('.ev--embedded'))
+    host.querySelector('.pl__fnd').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await tick()
+    await tick()
+    const embedded = host.querySelector('.ev--embedded')
+    assert(embedded)
+    const tabs = embedded.querySelectorAll('.ev__tab')
+    assert.equal(tabs.length, 3)
+    tabs[2].click()
+    await tick()
+    assert.equal(tabs[2].getAttribute('aria-selected'), 'true')
+    const css = require('postcss').parse(fs.readFileSync('../static-dist/assets/css/workspace.css', 'utf8'))
+    const contextStyles = document.createElement('style')
+    contextStyles.textContent = css.nodes.filter(rule => rule.type === 'rule' && /ev__grid|ev__main|ev__tabbody|ev__promptbody|ev__prompt-dialog|ev__promptcontent|ev__upctx-card-txt|ev__rawjson-pre|ev__io-out-txt/.test(rule.selector)).map(rule => rule.toString()).join('\n')
+    document.head.appendChild(contextStyles)
+    embedded.querySelector('.ev__prompt-toggle').click()
+    await tick()
+    assert.equal(embedded.querySelector('.ev__prompt-toggle').getAttribute('aria-expanded'), 'true')
+    assert(embedded.querySelector('.ev__promptcontent').textContent.endsWith('END OF PROMPT'))
+    assert.equal(w.getComputedStyle(embedded.querySelector('.ev__grid')).height, 'auto')
+    assert.equal(w.getComputedStyle(embedded.querySelector('.ev__grid')).overflow, 'visible')
+    assert.equal(w.getComputedStyle(embedded.querySelector('.ev__main')).overflow, 'visible')
+    assert.equal(w.getComputedStyle(embedded.querySelector('.ev__tabbody')).overflow, 'visible')
+    assert.equal(w.getComputedStyle(embedded.querySelector('.ev__promptbody')).maxHeight, 'none')
+    const prompt = embedded.querySelector('.ev__promptcontent').textContent
+    let copiedPrompt = ''
+    Object.defineProperty(w.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (text) => { copiedPrompt = text } },
+    })
+    embedded.querySelector('.ev__prompt-card .ev__prompt-btn:has(.ui-icon--clipboard)').click()
+    await tick()
+    assert.equal(copiedPrompt, prompt)
+    embedded.querySelector('.ev__prompt-card .ev__prompt-btn:has(.ui-icon--maximize)').click()
+    await tick()
+    const promptDialog = embedded.querySelector('.ev__prompt-dialog')
+    assert(promptDialog.hasAttribute('open'))
+    assert.equal(promptDialog.querySelector('.ev__promptcontent').textContent, prompt)
+    assert.equal(w.getComputedStyle(promptDialog.querySelector('.ev__promptbody')).overflowY, 'auto')
+    promptDialog.querySelector('.ev__prompt-btn:has(.ui-icon--minimize)').click()
+    await tick()
+    assert(!promptDialog.hasAttribute('open'))
+    assert.equal(embedded.querySelector('.ev__prompt-toggle').getAttribute('aria-expanded'), 'true')
+    embedded.querySelector('.ev__prompt-card .ev__prompt-btn:has(.ui-icon--maximize)').click()
+    document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await tick()
+    assert(!promptDialog.hasAttribute('open'))
+    delete w.navigator.clipboard
+    tabs[0].click()
+    await tick()
+    assert.equal(tabs[0].getAttribute('aria-selected'), 'true')
+    tabs[1].click()
+    await tick()
+    await tick()
+    assert.equal(w.getComputedStyle(embedded.querySelector('.ev__grid')).height, '580px')
+    contextStyles.remove()
+    const viewer = embedded.querySelector('.tlv')
+    assert(viewer.querySelector('.ev__tl-row.is-success .ui-icon--check'))
+    assert(viewer.querySelector('.ev__tl-row.is-muted .ui-icon--clock'))
+    assert(viewer.textContent.includes('Workspace ready'))
+    assert(!viewer.textContent.includes('\u2705 Workspace ready'))
+    assert(viewer.textContent.includes('\u{1f680} User output'))
+    assert(viewer.querySelector('.ev__tl-tooldet summary').textContent.includes('grep'))
+    const toolFilter = viewer.querySelector('.ev__tl-fchip:has(.ui-icon--tool)')
+    toolFilter.click()
+    await tick()
+    assert.equal(toolFilter.getAttribute('aria-pressed'), 'true')
+    assert(!viewer.querySelector('.ev__tl-row.is-success'))
+    const search = viewer.querySelector('.ev__tl-search')
+    search.value = 'no match'
+    search.dispatchEvent(new w.Event('input', { bubbles: true }))
+    await tick()
+    assert(viewer.querySelector('.ev__tl-empty'))
+    const fullscreen = viewer.querySelector('.ev__tl-btn:has(.ui-icon--maximize)')
+    fullscreen.click()
+    await tick()
+    assert(viewer.classList.contains('tlv--fs'))
+    w.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape' }))
+    await tick()
+    assert(!viewer.classList.contains('tlv--fs'))
+    ws.leave()
+    w.API.get = oldEventGet
+    global._vcsUrl = oldVcsUrl
+    console.log('pipeline selection, filters and details OK')
+  }
   const dashboard = await ws.navigate('dash')
   ws.state.view = 'dash'
-  let persisted = { nodes: [{ id: 'a', kind: 'agent_step', label: 'A' }], edges: [] }
-  const apiGet = w.API.get
-  const apiPut = w.API.put
-  w.API.get = async path => path.startsWith('/scenes/branches/')
-    ? { branches: ['main', 'dev', 'release'].map(name => ({ name })) }
-    : apiGet(path)
-  w.API.put = async (path, body) => {
-    assert(path.includes('/scenes/example?'))
-    persisted = structuredClone(body.flow_graph)
-    return { flow_graph: structuredClone(persisted) }
+  const persisted = {
+    main: {
+      id: 'main-canvas',
+      flow_graph: { nodes: [{ id: 'a', kind: 'agent_step', label: 'A' }], edges: [], active_branch: 'main' },
+    },
   }
+  const apiGet = w.API.get
+  const apiPost = w.API.post
+  const apiPut = w.API.put
+  const canvasPath = '/scenes/branch-canvases?repo=o%2Fr'
+  w.API.get = async path => path === canvasPath
+    ? { canvases: structuredClone(persisted) }
+    : apiGet(path)
+  w.API.post = async (path, body) => path === '/scenes/branch-canvases/reconcile?repo=o%2Fr'
+    ? {
+        branches: ['release', 'main', 'dev'].map(name => ({ name })),
+        default_branch: 'main',
+        truncated: false,
+        deleted_canvases: [],
+      }
+    : apiPost(path, body)
+  const saveCanvas = async (path, graph) => {
+    assert(path.startsWith(canvasPath + '&branch='))
+    assert(!('branch_graphs' in graph))
+    const branch = new URLSearchParams(path.split('?')[1]).get('branch')
+    assert(branch === 'main' || branch === 'dev')
+    persisted[branch] = {
+      id: branch + '-canvas',
+      flow_graph: { ...JSON.parse(JSON.stringify(graph)), active_branch: branch },
+    }
+    return structuredClone(persisted[branch])
+  }
+  w.API.put = saveCanvas
   const openCanvas = async () => {
-    const pipeline = { flow_graph: structuredClone(persisted) }
-    dashboard.renderDashboard({ repo: 'o/r',
-      _scenes: [{ id: 'example', name: 'Example', work_branch: 'main', pipeline }],
-      _pipelines: { example: pipeline } })
+    dashboard.renderDashboard({ repo: 'o/r', _scenes: [], _pipelines: {} })
     await tick()
   }
   const names = () => Array.from(host.querySelectorAll('.dbv-branch-name'), el => el.textContent.trim())
+  const nodeCount = () => host.querySelectorAll('.sfc-node').length
+  const dirty = () => !!host.querySelector('.sfc-dirty-dot')
   const pick = async name => {
     host.querySelectorAll('.dbv-branch-tab')[names().indexOf(name)].click()
     await tick()
     assert.deepEqual(names(), ['main', 'dev', 'release'])
   }
+  const addLane = async () => {
+    host.querySelector('.sfc-btn-lane').click()
+    await tick()
+  }
+  const save = async () => {
+    host.querySelector('.sfc-btn-save').click()
+    await tick()
+  }
   await openCanvas()
   assert.deepEqual(names(), ['main', 'dev', 'release'])
-  host.querySelector('.sfc-btn-lane').click()
+  assert.equal(nodeCount(), 1)
+  assert(host.querySelector('.sfc-pal-item .ui-icon--merge'))
+  const skillGrid = host.querySelector('.sfc-cap-grid--skills')
+  assert.equal(skillGrid.children.length, flowMetadata.builtin_skills.length)
+  const labelSkill = skillGrid.querySelector('.sfc-cap-chip:has(.ui-icon--tag)')
+  assert(labelSkill)
+  assert(!/\p{Extended_Pictographic}/u.test(labelSkill.textContent))
+  const pressed = labelSkill.getAttribute('aria-pressed')
+  labelSkill.click()
   await tick()
+  assert.notEqual(labelSkill.getAttribute('aria-pressed'), pressed)
+  labelSkill.click()
+  await tick()
+  assert.equal(labelSkill.getAttribute('aria-pressed'), pressed)
+  assert(host.querySelector('.sfc-cap-grid--environment .ui-icon--folder'))
+  await addLane()
+  assert.equal(nodeCount(), 3)
+  assert(dirty())
   await pick('dev')
-  host.querySelector('.sfc-btn-lane').click()
-  await tick()
-  host.querySelector('.sfc-btn-save').click()
-  await tick()
-  assert.equal(persisted.active_branch, 'dev')
-  assert.equal(persisted.branch_graphs.main.nodes.length, 3)
-  assert.equal(persisted.branch_graphs.dev.nodes.length, 6)
-  assert(!Object.keys(sessionStorage).some(key => key.startsWith('grape_flow_canvas_draft:')))
-  sessionStorage.clear()
-  await openCanvas()
-  assert.equal(host.querySelectorAll('.sfc-node').length, 6)
+  assert.equal(nodeCount(), 0)
+  await addLane()
+  await save()
+  assert.equal(persisted.dev.flow_graph.nodes.length, 2)
+  assert.equal(persisted.main.flow_graph.nodes.length, 1)
+  assert(!dirty())
   await pick('main')
-  assert.equal(host.querySelectorAll('.sfc-node').length, 3)
-  w.API.put = async () => ({ message: 'ok' })
-  host.querySelector('.sfc-btn-lane').click()
+  assert.equal(nodeCount(), 3)
+  assert(dirty())
+  await save()
+  assert.equal(persisted.main.flow_graph.nodes.length, 3)
+  assert(!dirty())
+  await pick('dev')
+  ws.leave()
   await tick()
-  host.querySelector('.sfc-btn-save').click()
-  await tick()
-  assert(Object.keys(sessionStorage).some(key => key.startsWith('grape_flow_canvas_draft:')))
-  assert.equal(persisted.branch_graphs.main.nodes.length, 3)
+  await openCanvas()
+  assert.equal(nodeCount(), 2)
+  await pick('main')
+  assert.equal(nodeCount(), 3)
+  w.API.put = async () => { throw new Error('save failed') }
+  await addLane()
+  await save()
+  assert(dirty())
+  assert.equal(nodeCount(), 5)
+  assert.equal(persisted.main.flow_graph.nodes.length, 3)
+  w.API.put = saveCanvas
+  await save()
+  assert(!dirty())
+  assert.equal(persisted.main.flow_graph.nodes.length, 5)
   sessionStorage.clear()
   w.API.get = apiGet
+  w.API.post = apiPost
   w.API.put = apiPut
   ws.leave()
   await tick()
