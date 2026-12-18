@@ -78,7 +78,7 @@ def collect_codearts_tasks_metrics() -> None:
         return
     try:
         try:
-            from src.domains.runtime.engine.cleanup import codearts_tasks_metrics_snapshot
+            from src.domains.runtime.public import codearts_tasks_metrics_snapshot
             snap = codearts_tasks_metrics_snapshot()
             _local_dirs_gauge.set(int(snap.get("codearts_tasks_residual_dirs", 0)))
             _local_bytes_gauge.set(float(snap.get("codearts_tasks_residual_bytes", 0.0)))

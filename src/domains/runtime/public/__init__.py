@@ -26,6 +26,107 @@ except ImportError:  # pragma: no cover - worker 无 web 框架
     Request = Any  # type: ignore[assignment,misc]
 
 from src.kernel import db_registry
+
+from .observability import (
+    classify_root_cause as classify_root_cause,
+    codearts_tasks_metrics_snapshot as codearts_tasks_metrics_snapshot,
+    parse_failure_info as parse_failure_info,
+    probe_deep as probe_deep,
+    resolve_probe_interval_seconds as resolve_probe_interval_seconds,
+)
+from .engines import (
+    canonical_engine as canonical_engine,
+    usage_retry_engine as usage_retry_engine,
+    to_display as to_display,
+    engine_mounts_to_credential as engine_mounts_to_credential,
+    instance_name as instance_name,
+    resolve_instance_id as resolve_instance_id,
+    scope_of_runtime as scope_of_runtime,
+    known_agent_roles as known_agent_roles,
+    node_agent_role as node_agent_role,
+    node_matches_agent_role as node_matches_agent_role,
+    precheck_scene as precheck_scene,
+    selector_candidate_engines as selector_candidate_engines,
+    validate_selector_tags as validate_selector_tags,
+    load_engine_selection as load_engine_selection,
+    engines_by_ids as engines_by_ids,
+    norm_repo as norm_repo,
+    get_scene_engine_selector as get_scene_engine_selector,
+    get_scene_pool_engine_ids as get_scene_pool_engine_ids,
+    resolve_default_engine as resolve_default_engine,
+    query_engines as query_engines,
+    query_engines_status as query_engines_status,
+    cleanup_scene_engine_bindings as cleanup_scene_engine_bindings,
+    get_detached_engine_hints as get_detached_engine_hints,
+    explain_engine_selection as explain_engine_selection,
+    engine_health_ok as engine_health_ok,
+    derive_runtime_health as derive_runtime_health,
+    probe_blocks_backend as probe_blocks_backend,
+    _engines_by_ids as _engines_by_ids,
+    _norm_repo as _norm_repo,
+)
+from .platform_cards import (
+    get_platform_card as get_platform_card,
+    list_vcs_platforms as list_vcs_platforms,
+    platform_gates_workflow_write as platform_gates_workflow_write,
+    invalidate_platform_card_cache as invalidate_platform_card_cache,
+    build_platform_card as build_platform_card,
+    card_field_overrides as card_field_overrides,
+    compute_card_overrides as compute_card_overrides,
+    platform_card_overrides_meta_key as platform_card_overrides_meta_key,
+    base_platform_card as base_platform_card,
+    module_for as module_for,
+    pr_web_path as pr_web_path,
+    hosting_full_flow_providers as hosting_full_flow_providers,
+    default_vcs_provider as default_vcs_provider,
+    native_issue_number as native_issue_number,
+    _native_issue_number as _native_issue_number,
+)
+from .skill_storage import (
+    get_storage as get_storage,
+    get_skill_storage as get_skill_storage,
+    sanitize_storage_error_text as sanitize_storage_error_text,
+    storage_error_diagnostics as storage_error_diagnostics,
+    skill_key as skill_key,
+    zip_cache_get as zip_cache_get,
+    zip_cache_get_with_hash as zip_cache_get_with_hash,
+    zip_cache_put as zip_cache_put,
+    mem_cache_invalidate as mem_cache_invalidate,
+    invalidate_skill_caches as invalidate_skill_caches,
+    get_skill_zip_bytes as get_skill_zip_bytes,
+    skill_md_content as skill_md_content,
+    list_zip_sub_skills as list_zip_sub_skills,
+    read_zip_sub_skill as read_zip_sub_skill,
+    rebuild_scene_skill_ref as rebuild_scene_skill_ref,
+    _rebuild_scene_skill_ref as _rebuild_scene_skill_ref,
+)
+from .messaging import (
+    im_db_connection as im_db_connection,
+    engine_mode as engine_mode,
+    feishu_api as feishu_api,
+    get_active_installation as get_active_installation,
+    sync_installation as sync_installation,
+    revoke_installation as revoke_installation,
+    resolve_engine as resolve_engine,
+    notify_stats as notify_stats,
+    notify_user as notify_user,
+    schedule_notify as schedule_notify,
+    outbox_counts as outbox_counts,
+    outbox_recent_undelivered as outbox_recent_undelivered,
+    outbox_list_rows as outbox_list_rows,
+    outbox_get_row as outbox_get_row,
+    outbox_requeue_for_retry as outbox_requeue_for_retry,
+    channel_health_rows as channel_health_rows,
+    channel_recover_channel as channel_recover_channel,
+    dingtalk_card_client as dingtalk_card_client,
+    new_out_track_id as new_out_track_id,
+    set_card_mode_file as set_card_mode_file,
+    installation_fingerprint as installation_fingerprint,
+    parse_card_action as parse_card_action,
+    feishu_client as feishu_client,
+    bot_context as bot_context,
+    set_gitcode_nickname as set_gitcode_nickname,
+)
 from src.kernel.issue_ident import card_stage_for_new_issue
 
 
@@ -9157,504 +9258,6 @@ skipped_dispatch_message = _takeover_impl.skipped_dispatch_message
 renew_takeover_lease = _takeover_impl.renew_takeover_lease
 assert_run_generation = _takeover_impl.assert_run_generation
 
-# ── 引擎实例 / 选择 / 健康派生门面（2026-11-18）──────────────────────────────
-# 外域（mgmt 路由与 user.db、insight 看板与告警）此前直接
-#   from src.domains.runtime.engine.instances import instance_name
-#   from src.domains.runtime.engine.engine_select import query_engines
-#   from src.domains.runtime.engine.health import derive_runtime_health
-# 逐个 import runtime 的内部实现模块（QA 跨域 import 清理项）。
-# 这里按成员转发，依赖方向收敛为 外域 → runtime.public；实现仍只有 engine.* 一份。
-# 转发体一律函数内 import：engine.* 在加载期会反向引用别域 public，顶层 import 会成环。
-
-
-def canonical_engine(engine_name: str | None) -> str:
-    """由引擎实例名推导规范引擎键（前缀最长匹配；未知 → opencode）。"""
-    from src.domains.runtime.engine.instances import canonical_engine as _impl
-
-    return _impl(engine_name)
-
-
-def usage_retry_engine(engine_name: str | None) -> bool:
-    """该引擎 usage 为空时是否值得短重试一次。"""
-    from src.domains.runtime.engine.instances import usage_retry_engine as _impl
-
-    return _impl(engine_name)
-
-
-def to_display(name: str) -> str:
-    """API 出口统一显示名转换（内部名 → 展示名）。"""
-    from src.domains.runtime.engine.instances import to_display as _impl
-
-    return _impl(name)
-
-
-def engine_mounts_to_credential(credential_id, host_name: str | None,
-                                cred_device_name: str | None) -> bool:
-    """引擎是否挂载到某凭据的设备（与设备视图挂载逻辑同一口径）。"""
-    from src.domains.runtime.engine.instances import engine_mounts_to_credential as _impl
-
-    return _impl(credential_id, host_name, cred_device_name)
-
-
-def instance_name(engine_type: str, device_name: str, credential_id) -> str:
-    """派生唯一引擎实例名（`{display}-{device_suffix}`）。"""
-    from src.domains.runtime.engine.instances import instance_name as _impl
-
-    return _impl(engine_type, device_name, credential_id)
-
-
-def resolve_instance_id(engine_name: str, scope: str | None = None) -> int | None:
-    """按唯一引擎名解析 agent_runtimes.id。"""
-    from src.domains.runtime.engine.instances import resolve_instance_id as _impl
-
-    return _impl(engine_name, scope)
-
-
-def scope_of_runtime(rid: int) -> str | None:
-    """返回 runtime 行所属 scope（user/repo/global）。"""
-    from src.domains.runtime.engine.instances import scope_of_runtime as _impl
-
-    return _impl(rid)
-
-
-def known_agent_roles() -> set[str]:
-    """合法节点角色集合（KNOWN_AGENT_ROLES 的可调用门面，避免再导出常量）。"""
-    from src.domains.runtime.engine.engine_select import KNOWN_AGENT_ROLES as _roles
-
-    return set(_roles)
-
-
-def node_agent_role(node) -> str:
-    """解析节点角色名（agent_type）——id 优先、tag 兜底。"""
-    from src.domains.runtime.engine.engine_select import node_agent_role as _impl
-
-    return _impl(node)
-
-
-def node_matches_agent_role(node, role) -> bool:
-    """节点是否匹配指定角色——id 优先、tag 兜底。"""
-    from src.domains.runtime.engine.engine_select import node_matches_agent_role as _impl
-
-    return _impl(node, role)
-
-
-def precheck_scene(scene_id: str, repo_key: str = "", user: dict | None = None,
-                   explicit: bool = True,
-                   skip_terminal_sre: bool = False) -> dict:
-    """场景可执行性预校验（只读；供 mgmt 下派场景目录复用同一把尺子）。"""
-    from src.domains.runtime.scene_precheck import precheck_scene as _impl
-
-    return _impl(scene_id, repo_key, user=user, explicit=explicit,
-                 skip_terminal_sre=skip_terminal_sre)
-
-
-def selector_candidate_engines(selector: dict, agent_type: str, repo_key: str = "",
-                               user_id: int = 0) -> tuple:
-    """selector 候选集 + 分层排除原因（入队即时校验）。"""
-    from src.domains.runtime.engine.engine_select import selector_candidate_engines as _impl
-
-    return _impl(selector, agent_type, repo_key, user_id)
-
-
-def validate_selector_tags(tags, scene_values=None) -> str:
-    """保存端 L1 语法校验（服务端为权威）。"""
-    from src.domains.runtime.engine.engine_select import validate_selector_tags as _impl
-
-    return _impl(tags, scene_values)
-
-
-def load_engine_selection() -> dict:
-    """读引擎选择配置；缺失/损坏回默认。"""
-    from src.domains.runtime.engine.engine_select import load_engine_selection as _impl
-
-    return _impl()
-
-
-def engines_by_ids(engine_ids: list[int], repo: str, cfg: dict) -> list[dict]:
-    """按 runtime_id 列表查引擎详情（含 scope/priority）。"""
-    from src.domains.runtime.engine.engine_select import _engines_by_ids as _impl
-
-    return _impl(engine_ids, repo, cfg)
-
-
-def norm_repo(repo_key: str) -> str:
-    """仓库标识归一化为 owner/repo。"""
-    from src.domains.runtime.engine.engine_select import _norm_repo as _impl
-
-    return _impl(repo_key)
-
-
-def get_scene_engine_selector(scene_id: str, agent_type: str, repo_key: str = "",
-                             user_id: int = 0) -> dict | None:
-    """读场景 node 的 engine_selector。"""
-    from src.domains.runtime.engine.engine_select import get_scene_engine_selector as _impl
-
-    return _impl(scene_id, agent_type, repo_key, user_id)
-
-
-def get_scene_pool_engine_ids(scene_id: str, agent_type: str, repo_key: str = "",
-                              user_id: int = 0, issue_creator: str = "",
-                              source_out: dict | None = None) -> str | None:
-    """限定广播引擎列表（JSON 字符串，供 pool_engine_ids 使用）。
-
-    Issue #3790：source_out（可选出参）透传 engine_select 的来源上抛契约，
-    场景未在仓内 scene pool 登记时写入 pool_engine_source=scene_missing。
-    """
-    from src.domains.runtime.engine.engine_select import get_scene_pool_engine_ids as _impl
-
-    return _impl(scene_id, agent_type, repo_key, user_id, issue_creator, source_out)
-
-
-def resolve_default_engine(repo_key: str, agent_type: str = "") -> int | None:
-    """托管默认选择：专属 → 全局 → 本机直连。"""
-    from src.domains.runtime.engine.engine_select import resolve_default_engine as _impl
-
-    return _impl(repo_key, agent_type)
-
-
-def query_engines(repo_key: str, scope: str, agent_type: str = "",
-                  username: str = "", user_id: int | str = 0) -> list[dict]:
-    """某仓库在某档位的候选引擎（repo/global/local/user）。
-
-    user scope：user_id 非空时按 owner_id 精确过滤（2026-11-20），
-    owner_id 为空的存量行用 username 兜底。
-    兼容旧行为：底层读失败吞异常返回空集。需要区分「查询失败/真空引擎」的
-    调用方（#3857 口径）改用 query_engines_status。
-    """
-    from src.domains.runtime.engine.engine_select import query_engines as _impl
-
-    return _impl(repo_key, scope, agent_type, username, user_id)
-
-
-def query_engines_status(repo_key: str, scope: str, agent_type: str = "",
-                         username: str = "", user_id: int | str = 0) -> dict:
-    """query_engines 的结构化变体（PR #2865 QA round-6 F1，#3857 口径）。
-
-    返回 ``{"engines": [...], "degraded": bool, "reason": str}``：
-    底层 DB 读失败**上抛**并转为 degraded=True（reason=query_failed 或
-    runtime_domain_unavailable），不再吞成空集——调用方（/chat/config）
-    的降级置位对真实故障可达。engines 为该档候选列表。
-    """
-    from src.domains.runtime.engine import engine_select as _es
-
-    try:
-        engines = _es.query_engines(repo_key, scope, agent_type=agent_type,
-                                    username=username, user_id=user_id,
-                                    _raise_on_failure=True)
-        return {"engines": engines, "degraded": False, "reason": ""}
-    except Exception as _exc:
-        reason = "query_failed"
-        # PR #2865 QA round-7 F1：用本模块第 28 行的模块级 db_registry（engine_select
-        # 只在函数内惰性 import，模块属性不存在——`_es.db_registry` 会抛
-        # AttributeError 连内层 except 都接不住，两档分叉恒不可达）。
-        try:
-            db_registry.route_of("runtime")
-        except db_registry.DomainUnavailable:
-            reason = "runtime_domain_unavailable"
-        except Exception:  # noqa: BLE001 - 仅分档探测，失败保持 query_failed
-            pass
-        # PR #2865 QA round-8 O2（降级留痕）：单档读失败必须有服务端 trace——
-        # 旧行为底层至少有一条 warning，上抛改造后不得变静默。
-        log.warning(f"query_engines_status({scope}) degraded ({reason}): {_exc}")
-        return {"engines": [], "degraded": True, "reason": reason}
-
-
-def cleanup_scene_engine_bindings(rid_list: list, commit: bool = True) -> int:
-    """从所有活跃场景 nodes_json 中移除对 rid_list 引擎的绑定。"""
-    from src.domains.runtime.engine.engine_select import cleanup_scene_engine_bindings as _impl
-
-    return _impl(rid_list, commit)
-
-
-def get_detached_engine_hints(scene_row_id: int = 0, runtime_ids: list | None = None,
-                              repo_key: str = "") -> dict:
-    """查询场景/引擎的被解绑提示信息（Issue #3909：返回 {hints, degraded, reason}）。
-
-    表归 runtime 域，本包装层只做转发；实现内部按域取连接（`cursor_for("runtime")`），
-    失败显式降级，不再把「查询失败」吞成空列表。
-    """
-    from src.domains.runtime.engine.engine_select import get_detached_engine_hints as _impl
-
-    return _impl(scene_row_id, runtime_ids, repo_key)
-
-
-def explain_engine_selection(repo_key: str, agent_type: str, scene_id: str = "",
-                             user_id: int = 0, issue_creator: str = "") -> dict:
-    """解释某 (repo, agent_type, scene) 的引擎候选与过滤全景。"""
-    from src.domains.runtime.engine.engine_select import explain_engine_selection as _impl
-
-    return _impl(repo_key, agent_type, scene_id, user_id, issue_creator)
-
-
-def engine_health_ok(credential_id, status, healthy, installed, last_seen_at,
-                     stale_seconds: int | None = None) -> bool:
-    """引擎可达性判定的唯一真源（供 mgmt 只读消费，Issue #3508）。"""
-    from src.domains.runtime.engine.health import engine_health_ok as _impl
-
-    return _impl(credential_id, status, healthy, installed, last_seen_at, stale_seconds)
-
-
-def derive_runtime_health(status: str, last_seen_at: str | None,
-                          now: float | None = None) -> str:
-    """在线态派生的唯一入口（status 为 agent_runtimes 在线态真源）。"""
-    from src.domains.runtime.engine.health import derive_runtime_health as _impl
-
-    return _impl(status, last_seen_at, now)
-
-
-def probe_blocks_backend(engine_name: str, probe_status: str, error: str = "") -> bool:
-    """探活结果是否表明引擎后端不可用（Issue #4228，复用 #3928 四态判定）。
-
-    唯一判据在 ``backend_capability.status_from_probe``：``degraded``（spawn/模型
-    不可达）与 ``unavailable``（命令缺失/自述未安装）属 :data:`BLOCKING_STATUSES`，
-    即「引擎跑不了活」；``ok``/``pending``/``unknown``（未纳管引擎、探针自身异常）
-    不阻断——不把「没探过」画成「离线」。dashboard 汇总改用本判据，禁止在
-    insight 侧另抄一份 probe 状态黑名单（#1487 各拿一把尺子的根因）。
-    """
-    from src.domains.runtime.engine.backend_capability import (
-        BLOCKING_STATUSES,
-        status_from_probe,
-    )
-
-    return status_from_probe(engine_name, probe_status, error) in BLOCKING_STATUSES
-
-
-_engines_by_ids = engines_by_ids
-_norm_repo = norm_repo
-
-
-# ── 仓库平台卡 / VCS 客户端门面（2026-11-18）─────────────────────────────────
-# 外域（mgmt 路由与 user 域、contracts 本地适配）此前逐个
-#   from src.domains.runtime.vcs.platform_card import get_platform_card
-#   from src.domains.runtime.vcs.api_client import VcsApiClient
-# 直接 import runtime 内部实现模块（QA 跨域 import 清理项）。
-# 依赖方向收敛为 外域 → runtime.public；实现仍只有 vcs.* 一份。
-# 转发体一律函数内 import：vcs 内部模块在加载期会反向引用 mgmt.public，顶层 import 会成环。
-
-
-def get_platform_card(provider: str):
-    """按 provider 取平台卡快照（未注册 → None；内存缓存 TTL 300s）。"""
-    from src.domains.runtime.vcs.platform_card import get_platform_card as _impl
-
-    return _impl(provider)
-
-
-def list_vcs_platforms() -> list[str]:
-    """已注册（内置默认 + 表配置）的平台 provider 列表。"""
-    from src.domains.runtime.vcs.platform_card import list_vcs_platforms as _impl
-
-    return _impl()
-
-
-def platform_gates_workflow_write(provider: str) -> bool:
-    """Issue #6174：该平台是否按凭据 scope 门禁 workflow 文件写（读平台卡 workflows_write）。"""
-    from src.domains.runtime.vcs.platform_card import (
-        platform_gates_workflow_write as _impl,
-    )
-
-    return _impl(provider)
-
-
-def invalidate_platform_card_cache() -> None:
-    """主动失效平台卡内存缓存（表配置写入后调用）。"""
-    from src.domains.runtime.vcs.platform_card import invalidate_platform_card_cache as _impl
-
-    return _impl()
-
-
-def build_platform_card(provider: str, raw: dict):
-    """由原始配置构建并校验平台卡（非法配置抛 PlatformCardError）。"""
-    from src.domains.runtime.vcs.platform_card import build_platform_card as _impl
-
-    return _impl(provider, raw)
-
-
-def card_field_overrides(submitted: dict, card) -> dict:
-    """管理面提交值与当前生效卡的字段差异（A2 覆盖层，只记变化过的键）。"""
-    from src.domains.runtime.vcs.platform_card import card_field_overrides as _impl
-
-    return _impl(submitted, card)
-
-
-def compute_card_overrides(submitted: dict, current_json: str = "") -> dict:
-    """管理面保存后该记的覆盖层（契约）：{provider: 提交整卡} + 现有 meta → 新覆盖。"""
-    from src.domains.runtime.vcs.card_overrides import CardOverrides
-    from src.domains.runtime.vcs.platform_card import base_platform_card as _base
-
-    # prune_stale：升级后与新基线等价的旧覆盖一并清掉（否则"改了不生效"会一直留到人工清理）
-    return (CardOverrides.from_json(current_json)
-            .recompute(submitted, _base)
-            .prune_stale(_base)
-            .by_provider)
-
-
-def platform_card_overrides_meta_key() -> str:
-    """覆盖层 meta 契约键（调用方不必硬编码字符串）。"""
-    from src.domains.runtime.vcs.card_overrides import META_KEY
-
-    return META_KEY
-
-
-def base_platform_card(provider: str):
-    """不含管理面覆盖层的卡（管理面保存时的 diff 基线）。"""
-    from src.domains.runtime.vcs.platform_card import base_platform_card as _impl
-
-    return _impl(provider)
-
-
-def module_for(provider: str):
-    """取 provider 对应的 VCS 后端模块（providers 注册表口径）。"""
-    from src.domains.runtime.vcs.providers import module_for as _impl
-
-    return _impl(provider)
-
-
-def pr_web_path(provider: str) -> str:
-    """provider 模块声明的 PR 网页路径（能力位缺失时回落 "pull"）。"""
-    from src.domains.runtime.vcs.providers import _MODULES as _mods
-
-    return getattr(_mods.get(provider), "PR_WEB_PATH", "pull") or "pull"
-
-
-def hosting_full_flow_providers() -> list[str]:
-    """声明支持托管全流程（HOSTING_FULL_FLOW）的 provider 列表。"""
-    from src.domains.runtime.vcs.providers import _MODULES as _mods
-
-    return sorted(p for p, m in _mods.items() if getattr(m, "HOSTING_FULL_FLOW", False))
-
-
-def default_vcs_provider() -> str:
-    """内置默认平台（平台卡声明序首）；不可用时返回空串。"""
-    try:
-        from src.domains.runtime.vcs.platform_card import _DEFAULT_CARDS_RAW as _raw
-
-        return next(iter(_raw), "")
-    except Exception:
-        return ""
-
-
-def native_issue_number(value):
-    """issue 编号保持平台原生形态（int 平台返回 int；字符串 ident 平台返回 str）。"""
-    from src.domains.runtime.vcs.api_client import _native_issue_number as _impl
-
-    return _impl(value)
-
-
-_native_issue_number = native_issue_number
-
-
-# 对象存储 / 技能包缓存面：跨域调用方（mgmt、contracts）只能用这层转发，
-# 不直接触达 runtime.storage 内部模块（storage 在加载期反向引用别域 public，顶层 import 会成环）
-def get_storage():
-    """取对象存储后端（未配置返回 None）。"""
-    from src.domains.runtime.storage import get_storage as _impl
-
-    return _impl()
-
-
-def get_skill_storage():
-    """取技能包对象存储后端（未配置返回 None）。"""
-    from src.domains.runtime.storage import get_skill_storage as _impl
-
-    return _impl()
-
-
-def sanitize_storage_error_text(text, limit: int = 300) -> str:
-    """Issue #4413 S5：存储错误文本脱敏（剔除 AK/SK/Signature/securityToken）+ 截断。"""
-    from src.domains.runtime.storage import sanitize_error_text as _impl
-
-    return _impl(text, limit=limit)
-
-
-def storage_error_diagnostics(exc, limit: int = 300):
-    """Issue #4413 S5：StorageError → 脱敏白名单诊断 dict（非 StorageError → None）。"""
-    from src.domains.runtime.storage import storage_error_payload as _impl
-
-    return _impl(exc, limit=limit)
-
-
-def skill_key(scope: str, owner: str, skill_name: str, version: int | None = None,
-              rand8: str | None = None) -> str:
-    """生成技能 zip 对象键（与 storage 同一口径）。"""
-    from src.domains.runtime.storage import skill_key as _impl
-
-    return _impl(scope, owner, skill_name, version, rand8)
-
-
-def zip_cache_get(object_key: str):
-    """读磁盘 zip 缓存字节（未命中返回 None）。"""
-    from src.domains.runtime.storage import zip_cache_get as _impl
-
-    return _impl(object_key)
-
-
-def zip_cache_get_with_hash(object_key: str):
-    """读磁盘 zip 缓存字节 + 内容哈希 + skill_id（未命中返回 None）。"""
-    from src.domains.runtime.storage import zip_cache_get_with_hash as _impl
-
-    return _impl(object_key)
-
-
-def zip_cache_put(object_key: str, data: bytes, content_hash: str = "",
-                  skill_id: int = 0) -> None:
-    """写入磁盘 zip 缓存（原子替换 + LRU 清理）。"""
-    from src.domains.runtime.storage import zip_cache_put as _impl
-
-    return _impl(object_key, data, content_hash, skill_id)
-
-
-def mem_cache_invalidate(key: str) -> None:
-    """失效单个内存缓存项。"""
-    from src.domains.runtime.storage import mem_cache_invalidate as _impl
-
-    return _impl(key)
-
-
-def invalidate_skill_caches(object_key: str) -> None:
-    """失效某个技能对象键相关的内存缓存。"""
-    from src.domains.runtime.storage import invalidate_skill_caches as _impl
-
-    return _impl(object_key)
-
-
-def get_skill_zip_bytes(object_key: str, skill_name: str = ""):
-    """取技能 zip 字节（缓存优先，回源后端）。"""
-    from src.domains.runtime.storage import get_skill_zip_bytes as _impl
-
-    return _impl(object_key, skill_name)
-
-
-def skill_md_content(object_key: str, skill_name: str):
-    """读技能包内 SKILL.md 文本（不存在返回 None）。"""
-    from src.domains.runtime.storage import skill_md_content as _impl
-
-    return _impl(object_key, skill_name)
-
-
-def list_zip_sub_skills(zip_bytes: bytes, skill_name: str) -> list:
-    """列出技能 zip 内的子技能。"""
-    from src.domains.runtime.storage import list_zip_sub_skills as _impl
-
-    return _impl(zip_bytes, skill_name)
-
-
-def read_zip_sub_skill(zip_bytes: bytes, skill_name: str, sub_name: str):
-    """读技能 zip 内指定子技能（不存在返回 None）。"""
-    from src.domains.runtime.storage import read_zip_sub_skill as _impl
-
-    return _impl(zip_bytes, skill_name, sub_name)
-
-
-def rebuild_scene_skill_ref(market_id: int, nodes: list, scene_name: str = "",
-                           repo_key: str = ""):
-    """重建 scene_skill_ref（DELETE + INSERT）。"""
-    from src.domains.runtime.storage.scene_sync import _rebuild_scene_skill_ref as _impl
-
-    return _impl(market_id, nodes, scene_name, repo_key)
-
-
-_rebuild_scene_skill_ref = rebuild_scene_skill_ref
-
 
 _LAZY_CLASS_ATTRS = {
     "PlatformCard": ("src.domains.runtime.vcs.platform_card", "PlatformCard"),
@@ -9927,220 +9530,6 @@ def backend_registered(name: str) -> bool:
     from src.domains.runtime.agents.executor import _BACKENDS
 
     return name in _BACKENDS
-
-
-# ── IM 渠道安装 / 引擎 / 通知门面（2026-11-18 跨域 import 批次 runtime.im）──────
-# 外域（mgmt 路由 im/agents/feishu_onboard/feishu_card/settings，insight 告警）此前
-# 直接 import runtime.im 的内部模块：
-#   from src.domains.runtime.im.engine_wiring import _connect, default_db_path, ...
-#   from src.domains.runtime.im import outbox as OB / notify as _notify
-#   from src.domains.runtime.im.adapters.dingtalk.cards import DingtalkCardClient ...
-# 依赖方向改为 外域 → runtime.public；实现仍只有 runtime.im 一份。
-# 转发体一律函数内 import：runtime.im.* 在加载期会反向引用别域 public，顶层 import 成环。
-#
-# 注：grape_t_channel_installation 归属 mgmt（configs/table_ownership.json），但该表实际
-# 落在 IM 共享域库（GRAPE_IM_DB_NAME 钉库），只有 engine_wiring 的连接解析知道目标库，
-# 因此这里暴露 im_db_connection() 让 mgmt 用同一连接做同库读写，不另起连接猜测库名。
-
-
-def im_db_connection():
-    """IM 共享域库连接（跨进程同库口径；调用方负责 close()）。
-
-    返回连接而非行对象：调用方需要在同库内做「查-改-提交」事务（安装行归属 mgmt），
-    public 无法在不引入跨库事务的前提下替它包成一个纯查询函数。
-    """
-    from src.domains.runtime.im.engine_wiring import _connect, default_db_path as _path
-
-    return _connect(_path())
-
-
-def engine_mode() -> str:
-    """IM 引擎模式（on | off，data/im_engine_mode 优先）。"""
-    from src.domains.runtime.im.engine_wiring import engine_mode as _impl
-
-    return _impl()
-
-
-def feishu_api(app_id: str = ""):
-    """按 app_id 取（进程内缓存的）飞书 Async 客户端。"""
-    from src.domains.runtime.im.engine_wiring import feishu_api as _impl
-
-    return _impl(app_id)
-
-
-def get_active_installation(scope: str = "user", *, owner_user_id: str = "", repo_key: str = "",
-                            channel_type: str = "", app_id: str = "") -> dict | None:
-    """读 IM 渠道活跃安装（返回 dict，不含游标）；无则 None。"""
-    from src.domains.runtime.im.engine_wiring import get_active_installation as _impl
-
-    return _impl(scope, owner_user_id=owner_user_id, repo_key=repo_key,
-                 channel_type=channel_type, app_id=app_id)
-
-
-def sync_installation(scope: str, *, owner_user_id: str = "", repo_key: str = "",
-                      app_id: str = "", app_secret: str = "", channel_type: str = "feishu",
-                      extra_config: dict | None = None) -> bool:
-    """UI 保存/换 app 的安装写入口（幂等 upsert，active）。"""
-    from src.domains.runtime.im.engine_wiring import sync_installation as _impl
-
-    return _impl(scope, owner_user_id=owner_user_id, repo_key=repo_key, app_id=app_id,
-                 app_secret=app_secret, channel_type=channel_type, extra_config=extra_config)
-
-
-def revoke_installation(scope: str, *, owner_user_id: str = "", repo_key: str = "",
-                        app_id: str = "", channel_type: str = "feishu") -> bool:
-    """UI 解绑/换 app：安装行置 revoked。"""
-    from src.domains.runtime.im.engine_wiring import revoke_installation as _impl
-
-    return _impl(scope, owner_user_id=owner_user_id, repo_key=repo_key, app_id=app_id,
-                 channel_type=channel_type)
-
-
-def resolve_engine():
-    """本进程 IM 引擎（4 进程口径：只有持有引擎的进程返回实例，其余 None）。"""
-    from src.domains.runtime.im.notify import resolve_engine as _impl
-
-    return _impl()
-
-
-def notify_stats() -> dict:
-    """通知扇出计数（全渠道）。"""
-    from src.domains.runtime.im.notify import stats as _impl
-
-    return _impl()
-
-
-async def notify_user(user_id: int, kind: str, text: str, *, repo_key: str = "",
-                      issue_number: int = 0, conv_id: str = "", targets=None,
-                      engine=None, dedupe: bool = True) -> dict:
-    """主动通知该用户的全部已连接渠道（每渠独立成败）。"""
-    from src.domains.runtime.im.notify import notify_user as _impl
-
-    return await _impl(user_id, kind, text, repo_key=repo_key, issue_number=issue_number,
-                       conv_id=conv_id, targets=targets, engine=engine, dedupe=dedupe)
-
-
-def schedule_notify(user_id, kind: str, text: str, **kw) -> bool:
-    """通知（跨域契约：其他域只能经本函数发站内信/IM）。
-
-    Issue #3469 F：邮箱不可投递时的降级通道。有事件循环时 fire-and-forget，
-    没有时**同步入队**；返回值表示是否真的产生了通知动作（调用方不得再假定成功）。
-    """
-    from src.domains.runtime.im.notify import schedule_notify as _impl
-
-    return bool(_impl(user_id, kind, text, **kw))
-
-
-def outbox_counts() -> dict:
-    """通知 outbox 计数（按状态）。"""
-    from src.domains.runtime.im.outbox import counts as _impl
-
-    return _impl()
-
-
-def outbox_recent_undelivered(limit: int = 20) -> list:
-    """最近未送达的 outbox 行（dict 列表）。"""
-    from src.domains.runtime.im.outbox import recent_undelivered as _impl
-
-    return _impl(limit=limit)
-
-
-def outbox_list_rows(status: str = "", limit: int = 50) -> list:
-    """outbox 明细（可按状态筛，倒序）。"""
-    from src.domains.runtime.im.outbox import list_rows as _impl
-
-    return _impl(status=status, limit=limit)
-
-
-def outbox_get_row(out_track_id: str) -> dict | None:
-    """按 out_track_id 取 outbox 行。"""
-    from src.domains.runtime.im.outbox import get_row as _impl
-
-    return _impl(out_track_id)
-
-
-def outbox_requeue_for_retry(out_track_id: str) -> bool:
-    """手动重发：failed/expired → pending。"""
-    from src.domains.runtime.im.outbox import requeue_for_retry as _impl
-
-    return _impl(out_track_id)
-
-
-def channel_health_rows() -> list:
-    """渠道健康快照（Issue #3799）：paused / last_pause_at / next_retry_at / 告警态。
-
-    管理台渠道卡片与告警面板的**唯一读口**（表 owner=runtime，跨域只能走本函数）。
-    """
-    from src.domains.runtime.im.channel_health import health_rows as _impl
-
-    return _impl()
-
-
-def channel_recover_channel(installation_id: str, action: str, engine=None) -> dict:
-    """人工恢复入口（Issue #3799）：`relogin / clear_pause / retry_now`。
-
-    返回 `{ok, action, installation_id, reason, health}`；无引擎的进程返回
-    `engine_unavailable`（不改状态，不假装成功）。
-    """
-    from src.domains.runtime.im.channel_health import recover_channel as _impl
-
-    return _impl(installation_id, action, engine=engine)
-
-
-def dingtalk_card_client(app_id: str, app_secret: str):
-    """构造钉钉互动卡片实例客户端。"""
-    from src.domains.runtime.im.adapters.dingtalk.cards import DingtalkCardClient as _C
-
-    return _C(app_id, app_secret)
-
-
-def new_out_track_id(seed: str = "") -> str:
-    """生成 out_track_id（跨进程幂等键）。"""
-    from src.domains.runtime.im.adapters.dingtalk.cards import new_out_track_id as _impl
-
-    return _impl(seed)
-
-
-def set_card_mode_file(enabled: bool) -> str:
-    """写钉钉卡片模式开关文件，返回写入值。"""
-    from src.domains.runtime.im.adapters.dingtalk.cards import set_card_mode_file as _impl
-
-    return _impl(enabled)
-
-
-def installation_fingerprint(cfg: dict) -> str:
-    """安装 config 指纹（与 IM 引擎扫描同一口径）。"""
-    from src.domains.runtime.im.engine.supervisor import fingerprint as _impl
-
-    return _impl(cfg)
-
-
-def parse_card_action(event_data: dict) -> dict | None:
-    """解析飞书卡片回调（兼容直接 POST 与 WS 两种格式）。"""
-    from src.domains.runtime.im.feishu_async import _parse_card_action as _impl
-
-    return _impl(event_data)
-
-
-def feishu_client():
-    """构造飞书 Async 客户端（调用方自行 close）。"""
-    from src.domains.runtime.im.feishu_async import FeishuAsync as _C
-
-    return _C()
-
-
-def bot_context(app_id: str = "", app_secret: str = "", bot_type: str = "chat_bot", name: str = ""):
-    """构造单 Bot 隔离上下文。"""
-    from src.domains.runtime.im.feishu_async import BotContext as _C
-
-    return _C(app_id=app_id, app_secret=app_secret, bot_type=bot_type, name=name)
-
-
-def set_gitcode_nickname(user_id, nickname: str) -> None:
-    """写 GitCode 昵称（channel_directory 单一权威访问层）。"""
-    from src.domains.runtime.im.channel_directory import set_gitcode_nickname as _impl
-
-    return _impl(user_id, nickname)
 
 
 # ── 云沙箱 adapter / 引擎注册表只读面（mgmt 管理面消费，2026-11-18 跨域收敛）──

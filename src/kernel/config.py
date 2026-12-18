@@ -570,8 +570,7 @@ def _is_public_base(base: str) -> bool:
 
 def get_public_base_url() -> str:
     try:
-        from src.domains.mgmt.public import meta_value
-        base = str(meta_value("web_base_url") or "").strip().rstrip("/")
+        base = str(_tokens.get_meta_value("web_base_url") or "").strip().rstrip("/")
         return base if _is_public_base(base) else ""
     except Exception:
         return ""

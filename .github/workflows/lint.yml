@@ -37,6 +37,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check architecture boundaries
+        run: python scripts/check-arch.py
+      - name: Check new cross-domain imports
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || [[ "$BASE" =~ ^0+$ ]]; then BASE=HEAD^; fi
+          python scripts/check-arch.py --check-new-imports "$BASE"
       - name: Install deps
         run: |
           python -m pip install --upgrade pip

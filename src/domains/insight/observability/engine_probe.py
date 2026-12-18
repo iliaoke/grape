@@ -23,8 +23,7 @@ log = logging.getLogger("devops-bot")
 # [B5] 探活超时常量已随命令表移入 probe_dispatch（cli_run 值）；循环周期
 # 属循环策略，留本模块。
 
-from src.domains.runtime.engine import probe_dispatch as _probe_dispatch
-from src.domains.runtime.engine.probe_defaults import resolve_probe_interval_seconds
+from src.domains.runtime.public import probe_deep, resolve_probe_interval_seconds
 
 # Issue #6187（D）：循环周期与 worker 侧 `_PROBE_INTERVAL` 走同一解析函数——
 # 两个驱动跑同一探活实现，频率不同源会互相抵消降噪收益（且 server 侧旧值 600s
@@ -49,7 +48,7 @@ def _probe_engine(engine_name: str, cli_path: str) -> dict:
     worker 侧 agent 实现；cli_run 引擎按 probe.command 跑测试对话——
     原双表/双名字分支已消，insight 侧 hwcloud 缺口随合一修复。
     """
-    return _probe_dispatch.probe_deep(engine_name, cli_path)
+    return probe_deep(engine_name, cli_path)
 
 
 def _probe_loop():

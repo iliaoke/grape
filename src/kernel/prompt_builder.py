@@ -3,6 +3,7 @@
 import json, os, sys, threading, time, urllib.error, urllib.request
 
 from src.kernel.config import SKILLS_DIR, resolve_official_skill_path
+from src.kernel.flow_prompt import format_flow_context_prompt
 # 能力端口：kernel 不 import src.domains，域实现在装配层 src/api/contracts_wiring.py 绑定。
 from src.kernel.ports import engines as _engines
 from src.kernel.ports import tokens as _tokens
@@ -562,7 +563,6 @@ def build_devops_agent_prompt(evt, history=None, oc_session_id="", skills=None, 
             ev_snap["target_repo"] = target_repo
         flow_ctx["event_snapshot"] = ev_snap
 
-    from src.domains.runtime.pipeline.flow_orchestrator import format_flow_context_prompt
     _flow_section = format_flow_context_prompt(flow_ctx)
 
     _flow_parts: list[str] = []

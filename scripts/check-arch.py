@@ -29,7 +29,9 @@ import argparse
 import ast
 import os
 import re
+import subprocess
 import sys
+from pathlib import Path
 from collections import defaultdict
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -144,7 +146,7 @@ def scan_r8() -> list[tuple[str, str, str, int]]:
         for _verb, table in _R8_WRITE_RE.findall(text):
             if table in owner:
                 found[table] = found.get(table, 0) + 1
-        rel = os.path.relpath(path, REPO_ROOT)
+        rel = Path(path).relative_to(REPO_ROOT).as_posix()
         for table, n in sorted(found.items()):
             out.append((rel, table, owner[table], n))
     return out
@@ -329,11 +331,63 @@ def layer_of(mod: str) -> str | None:
     return None
 
 
+def internal_imports(path: Path, source: bytes) -> set[str]:
+    module = module_name(str(path))
+    owner = layer_of(module)
+    if owner not in ("mgmt", "runtime", "insight", "kernel"):
+        return set()
+
+    targets = set()
+    for node in ast.walk(ast.parse(source, filename=str(path))):
+        if isinstance(node, ast.Import):
+            targets.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = resolve_relative(module, node.level, node.module, path.name == "__init__.py")
+            if base:
+                targets.update(f"{base}.{alias.name}" for alias in node.names)
+
+    violations = set()
+    for target in targets:
+        domain = layer_of(target)
+        if owner == "kernel" and (target == "src.api" or target.startswith("src.api.")):
+            violations.add(target)
+        if domain not in DOMAIN_NAMES or domain in (owner, "contracts"):
+            continue
+        public = f"src.domains.{domain}.public"
+        if owner == "kernel" or not (target == public or target.startswith(public + ".")):
+            violations.add(target)
+    return violations
+
+
+def check_new_imports(base: str) -> int:
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=REPO_ROOT)
+
+    revision = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}").decode().strip()
+    changes = git("diff", "--no-renames", "--name-status", "-z", "--diff-filter=AM", revision,
+                  "--", "src/domains", "src/kernel").split(b"\0")
+    failures = 0
+    for status, raw in zip(changes[::2], changes[1::2]):
+        name = os.fsdecode(raw)
+        if not name.endswith(".py"):
+            continue
+        path = Path(REPO_ROOT, name)
+        previous = git("show", f"{revision}:{name}") if status == b"M" else b""
+        for target in sorted(internal_imports(path, path.read_bytes()) - internal_imports(path, previous)):
+            print(f"{name}: new internal dependency on {target}")
+            failures += 1
+    print(f"New imports across layer boundaries: {failures}")
+    return int(bool(failures))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--strict", action="store_true",
                     help="also fail on R4 cross-domain findings")
+    ap.add_argument("--check-new-imports", metavar="BASE", help="reject new internal imports since BASE")
     args = ap.parse_args()
+    if args.check_new_imports:
+        return check_new_imports(args.check_new_imports)
 
     files = list(iter_py(os.path.join(SRC, "kernel"))) + \
         list(iter_py(os.path.join(SRC, "domains")))
@@ -366,7 +420,7 @@ def main() -> int:
         parent = mod.rsplit(".", 1)[0]
         if "." in mod and parent in file_modules:
             graph[mod].append(parent)
-        allowed = WHITELIST.get(os.path.relpath(path, REPO_ROOT), {})
+        allowed = WHITELIST.get(Path(path).relative_to(REPO_ROOT).as_posix(), {})
 
         def _exempt(rule: str, imported: str) -> bool:
             """白名单豁免判定（PR #1231 架构复审 Medium-1：精确粒度）。

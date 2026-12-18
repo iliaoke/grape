@@ -34,7 +34,7 @@ from src.api.time_utils import normalize_event_time
 
 from src.kernel.config import log
 
-from src.domains.runtime.agents.failure_info import classify_root_cause, parse_failure_info
+from src.domains.runtime.public import classify_root_cause, parse_failure_info
 from src.kernel.workspace_errors import is_capacity_error_code as _is_capacity_error_code
 
 #: 用户面可用来源（`audit` 只在 L2）

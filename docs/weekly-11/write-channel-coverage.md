@@ -1,17 +1,17 @@
 # 跨域写通道覆盖度（P3 自动生成）
 
-> 输入：`docs/weekly-11/cross-domain-write-channel.csv`；public 写函数扫描自 `src/domains/<owner>/public/__init__.py`；action 白名单扫描自 `src/domains/<d>/routes/internal.py`。
+> 输入：`docs/weekly-11/cross-domain-write-channel.csv`；public 写函数扫描自 `src/domains/<owner>/public/*.py`；action 白名单扫描自 `src/domains/<d>/routes/internal.py`。
 
 | 表 | 归属 | 通道 | 写引用 | 写方 | public 写函数 | 覆盖 |
 | --- | --- | --- | ---: | --- | --- | --- |
 | `admin_accounts` | mgmt | W2 | 1 | api:1 | — | ◻︎ 同进程 |
-| `agent_tasks` | runtime | W1 | 4 | api:2;insight:1;mgmt:1 | `stamp_task_traces` | ✅ |
+| `agent_tasks` | runtime | W1 | 4 | api:2;insight:1;mgmt:1 | `cancel_inflight_tasks`, `stamp_task_traces` | ✅ |
 | `agent_type` | runtime | W1 | 3 | api:3 | — | ❌ |
 | `api_latency_log` | insight | W3 | 3 | api:3 | `record_api_latency` | ✅ |
 | `autopilot_executions` | runtime | W3 | 2 | mgmt:2 | `delete_autopilot_executions`, `set_autopilot_findings` | ✅ |
-| `autopilot_tasks` | mgmt | W3 | 3 | runtime:3 | `set_autopilot_engine_ids`, `set_autopilot_run_info` | ✅ |
+| `autopilot_tasks` | mgmt | W3 | 3 | runtime:3 | `clear_autopilot_failure_state`, `set_autopilot_engine_ids`, `set_autopilot_failure_state`, `set_autopilot_run_info` | ✅ |
 | `event_action_filter` | mgmt | W2 | 3 | runtime:3 | `add_event_action_filter`, `add_event_action_filter_row`, `delete_event_action_filter`, `delete_event_action_filter_row`, `update_event_action_filter`, `update_event_action_filter_row` | ✅ |
-| `event_active_guard` | runtime | W2 | 3 | api:3 | `upsert_event_active_guard` | ✅ |
+| `event_active_guard` | runtime | W2 | 3 | api:3 | `clear_event_active_guard`, `upsert_event_active_guard` | ✅ |
 | `event_skipped` | runtime | W3 | 1 | api:1 | `record_event_skipped` | ✅ |
 | `external_identities` | mgmt | W2 | 1 | runtime:1 | `mark_external_identity_expired` | ✅ |
 | `feishu_onboard_task` | mgmt | W3 | 1 | runtime:1 | `delete_feishu_onboard_task` | ✅ |
@@ -29,6 +29,7 @@
 | `issue_state` | runtime | W1 | 1 | api:1 | — | ❌ |
 | `login_whitelist` | mgmt | W2 | 1 | api:1 | — | ◻︎ 同进程 |
 | `organization` | mgmt | W2 | 2 | api:2 | — | ◻︎ 同进程 |
+| `grape_t_runtime_credential_repos` | runtime | W2 | 2 | mgmt:2 | `delete_runtime_credential`, `purge_runtime_credential`, `set_credential_repos` | ✅ |
 | `scene_category` | runtime | W2 | 1 | api:1 | `upsert_scene_category` | ✅ |
 | `scene_engine_detach_log` | runtime | W3 | 1 | mgmt:1 | `mark_detach_rebound`, `scene_detach_log_rebound` | ✅ |
 | `scene_skill_ref` | mgmt | W2 | 2 | api:1;runtime:1 | `replace_scene_skill_ref`, `replace_scene_skill_ref_any` | ✅ |
@@ -36,7 +37,7 @@
 | `user_accounts` | mgmt | W2 | 1 | api:1 | — | ◻︎ 同进程 |
 | `user_feedback` | mgmt | W3 | 3 | api:3 | `add_user_feedback` | ✅ |
 
-合计：31 张表，22 张已有 owner public 写函数 （70%）。
+合计：32 张表，23 张已有 owner public 写函数 （71%）。
 
 同进程免通道（6）：`admin_accounts`、`grape_accounts`、`grape_t_schema_migrations`、`login_whitelist`、`organization`、`user_accounts`——写方 `api` 与 owner `mgmt` 同在 mgmt 进程/同库，不产生跨实例写
 

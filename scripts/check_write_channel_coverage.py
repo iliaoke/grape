@@ -2,7 +2,7 @@
 """P3 写通道覆盖度盘点（W1/W2/W3 × public 写函数）。
 
 输入：docs/weekly-11/cross-domain-write-channel.csv（30+1 张跨域写表）
-扫描：src/domains/<owner>/public/__init__.py 中的写函数（INSERT/UPDATE/DELETE/REPLACE
+扫描：src/domains/<owner>/public/*.py 中的写函数（INSERT/UPDATE/DELETE/REPLACE
       字面量命中 owner 表），以及 `_xwrite_apply` 的 action 白名单。
 
 输出：docs/weekly-11/write-channel-coverage.md
@@ -26,7 +26,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 CHANNEL_CSV = REPO / "docs" / "weekly-11" / "cross-domain-write-channel.csv"
 OUT_MD = REPO / "docs" / "weekly-11" / "write-channel-coverage.md"
-PUBLIC = {d: REPO / "src" / "domains" / d / "public" / "__init__.py"
+PUBLIC = {d: REPO / "src" / "domains" / d / "public"
           for d in ("mgmt", "runtime", "insight")}
 _WRITE_RE = re.compile(
     r"\b(INSERT\s+(?:IGNORE\s+)?INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+"
@@ -35,19 +35,17 @@ _WRITE_RE = re.compile(
 
 def scan_public(domain: str) -> dict[str, list[str]]:
     """返回 {表: [函数名...]}：函数体内出现对该表的写语句即计入。"""
-    path = PUBLIC[domain]
     out: dict[str, list[str]] = {}
-    if not path.is_file():
-        return out
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    source = path.read_text(encoding="utf-8")
-    lines = source.splitlines()
-    for node in tree.body:
-        if not isinstance(node, ast.FunctionDef) or node.name.startswith("_"):
-            continue
-        segment = "\n".join(lines[node.lineno - 1: node.end_lineno or node.lineno])
-        for _verb, table in _WRITE_RE.findall(segment):
-            out.setdefault(table, []).append(node.name)
+    for path in PUBLIC[domain].glob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+        lines = source.splitlines()
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef) or node.name.startswith("_"):
+                continue
+            segment = "\n".join(lines[node.lineno - 1: node.end_lineno or node.lineno])
+            for _verb, table in _WRITE_RE.findall(segment):
+                out.setdefault(table, []).append(node.name)
     return {t: sorted(set(fns)) for t, fns in out.items()}
 
 
@@ -75,8 +73,8 @@ def main(argv: list[str] | None = None) -> int:
     actions = scan_actions()
 
     lines = ["# 跨域写通道覆盖度（P3 自动生成）", "",
-             f"> 输入：`{CHANNEL_CSV.relative_to(REPO)}`；public 写函数扫描自 "
-             "`src/domains/<owner>/public/__init__.py`；action 白名单扫描自 "
+             f"> 输入：`{CHANNEL_CSV.relative_to(REPO).as_posix()}`；public 写函数扫描自 "
+             "`src/domains/<owner>/public/*.py`；action 白名单扫描自 "
              "`src/domains/<d>/routes/internal.py`。", "",
              "| 表 | 归属 | 通道 | 写引用 | 写方 | public 写函数 | 覆盖 |",
              "| --- | --- | --- | ---: | --- | --- | --- |"]
