@@ -38,7 +38,7 @@ def _jwt_access_token(user_id, username="test"):
 
 def _session_headers(repo_key=REPO_KEY, agent_type="vod"):
     import uuid
-    from src.api import auth_token
+    from src.kernel.auth_sdk import auth_token
     tok = auth_token.issue_session_token(
         session_key=f"i667-{uuid.uuid4().hex}", repo_key=repo_key, agent_type=agent_type,
         user_id=(_uid["id"] if _uid else 0))

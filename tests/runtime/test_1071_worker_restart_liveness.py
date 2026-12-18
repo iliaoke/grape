@@ -136,7 +136,7 @@ def test_sweep_handles_legacy_naive_timestamp_with_activity():
 def test_timeout_failed_keeps_session_token(monkeypatch):
     from src.domains.runtime.engine import service
     calls = []
-    import src.api.auth_token as auth_token
+    import src.kernel.auth_sdk.auth_token as auth_token
     monkeypatch.setattr(auth_token, "revoke_session_token", lambda tid: calls.append(tid))
 
     _seed_task("t_1071_token_to", "running", started_at=_iso(-60))

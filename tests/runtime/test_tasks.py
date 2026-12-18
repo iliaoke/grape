@@ -33,7 +33,7 @@ def _bot_headers():
     notify 进契约后先走契约依赖鉴权：无效 token → 401；旧 `bot_test_token`（非 tk_）会被拦。
     """
     import uuid
-    from src.api import auth_token
+    from src.kernel.auth_sdk import auth_token
     tok = auth_token.issue_session_token(
         session_key=f"notify-test-{uuid.uuid4().hex}",
         repo_key="gitcode:org/test", agent_type="issue",

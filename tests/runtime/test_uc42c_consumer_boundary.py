@@ -53,7 +53,7 @@ def test_uc42c_1b_devops_stream_no_user_token():
 
 def test_uc42c_2_session_token_shape():
     """tk_ 形态四断言：前缀/TTL/明文不落盘（sha256）/scope 三重限定。"""
-    from src.api import auth_token
+    from src.kernel.auth_sdk import auth_token
     from src.kernel.auth_sdk.auth_token import SESSION_TOKEN_TTL, SESSION_TOKEN_PREFIX
     sk = "uc42c:" + uuid.uuid4().hex[:8]
     rk = "gitcode:uc42c/repo"
@@ -85,7 +85,7 @@ def test_uc42c_2_session_token_shape():
 def test_uc42c_3_session_token_platform_invalid():
     """tk_ 对平台无效性：自签自验（session_api_tokens 表校验），非平台 JWT/
     平台 API 无法识别——删行即失效（存在即有效语义）。"""
-    from src.api import auth_token
+    from src.kernel.auth_sdk import auth_token
     sk = "uc42c3:" + uuid.uuid4().hex[:8]
     tok = auth_token.issue_session_token(session_key=sk, repo_key="gitcode:uc42c3/r",
                                          agent_type="chat", user_id=1)

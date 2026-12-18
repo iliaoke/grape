@@ -144,7 +144,7 @@ def _seed_runtime_session(agent="coding"):
 
 def test_redispatch_reissues_expired_task_token():
     _clean()
-    from src.api.auth_token import verify_session_token, _sha256
+    from src.kernel.auth_sdk.auth_token import verify_session_token, _sha256
     from src.domains.runtime.engine.service import enqueue_task
     from src.domains.runtime.routes.events import _reissue_task_session_token
 

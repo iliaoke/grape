@@ -216,7 +216,7 @@ class TestFailureFinalizationRuntimePath:
             "src.domains.mgmt.auth.grape_account_db": mock.MagicMock(),
             "src.api.deps": mock.MagicMock(),
             "src.domains.runtime.engine.repogit": mock.MagicMock(),
-            "src.api.auth_token": mock.MagicMock(
+            "src.kernel.auth_sdk.auth_token": mock.MagicMock(
                 issue_session_token=lambda *a, **k: "tk_test"
             ),
             "src.domains.insight.observability.master_usage": mock.MagicMock(

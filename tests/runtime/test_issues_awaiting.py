@@ -27,7 +27,7 @@ _BOT_TOKEN = "bot_await_test_token"
 
 def _session_headers(repo_key="gitcode:org/test", agent_type="vod"):
     import uuid
-    from src.api import auth_token
+    from src.kernel.auth_sdk import auth_token
     tok = auth_token.issue_session_token(
         session_key=f"await-{uuid.uuid4().hex}",
         repo_key=repo_key, agent_type=agent_type,

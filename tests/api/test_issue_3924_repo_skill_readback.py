@@ -25,8 +25,7 @@ import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from src.api.main import app  # noqa: E402
-from src.api import auth_token  # noqa: E402
-import src.kernel.auth_sdk.auth_token as _auth_token_impl  # noqa: E402  # canonical（src.api.auth_token 是 sys.modules 别名）
+from src.kernel.auth_sdk import auth_token  # noqa: E402
 from src.kernel.session_manager import db, db_lock  # noqa: E402
 from src.domains.runtime.storage import StorageBackend  # noqa: E402
 
@@ -153,7 +152,7 @@ def _api_key_headers(uid: str) -> dict:
     generate_api_token 的 user_id 形参标注 int，但 api_tokens.user_id 列为 TEXT
     （D105 UUIDv7 主键直存），传 str uid 与生产路径一致且落库同型。
     """
-    tok = _auth_token_impl.generate_api_token(uid, name=f"t3924_{uuid.uuid4().hex[:6]}")
+    tok = auth_token.generate_api_token(uid, name=f"t3924_{uuid.uuid4().hex[:6]}")
     assert tok, "API Key 生成失败"
     return {"Authorization": f"Bearer {tok['token']}"}
 

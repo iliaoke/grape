@@ -121,7 +121,7 @@ def _raw_env_extra(task_id: str):
 
 
 def _expire_token(token):
-    from src.api import auth_token
+    from src.kernel.auth_sdk import auth_token
     with db_lock:
         db.cursor().execute(
             "UPDATE session_api_tokens SET expires_at='0' WHERE token_sha256=?",

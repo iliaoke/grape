@@ -63,7 +63,7 @@ def _swallow(coro, *a, **k):
 
 
 def _session_headers(issue_number, agent_type="qa", repo_key=REPO_KEY):
-    from src.api import auth_token
+    from src.kernel.auth_sdk import auth_token
     tok = auth_token.issue_session_token(
         session_key=f"i4024-{issue_number}-{uuid.uuid4().hex}", repo_key=repo_key,
         agent_type=agent_type, user_id=0)
