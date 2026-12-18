@@ -10,7 +10,7 @@ Chrome<80 等 UA 整页 SyntaxError + 30s boot-watchdog 重试死循环（生产
    - `package.json` 的 `browserslist` 必须与之一致；
    - `vite.config.js` 的 `build.target` 必须取自 `syntaxTarget`；
    - `package.json` 的 build 链路必须包含 shell 转译脚本（否则 shell js 永远原样下发）；
-   - `spa.py` / `server_common.py` 必须挂载转译产物（`/static/js` 先于 `/static`）。
+   - 应用入口通过 `static_assets.py` 挂载转译产物（`/static/js` 先于 `/static`）。
 2. 产物语法扫描（产物存在时失败即 FAIL）：
    - 扫描 `static-dist/viewjs/**`、`static-dist/assets/**`、`shell-dist/js/**`（含
      `vendor/`：vendor 也是线上实际下发资源，同样参与转译并被扫描）；
@@ -287,20 +287,29 @@ def check_config() -> list[str]:
             if needle not in js:
                 errors.append(f"build-shell-legacy.mjs 缺少关键实现: {needle}")
 
+    api_dir = REPO_ROOT / "src" / "api"
     for name in ("spa.py", "server_common.py"):
-        path = REPO_ROOT / "src" / "api" / name
+        path = api_dir / name
         if not path.is_file():
             errors.append(f"缺少 src/api/{name}")
             continue
         src = path.read_text(encoding="utf-8")
+        if "mount_frontend_assets(" not in src:
+            errors.append(f"src/api/{name} 未调用 mount_frontend_assets")
+
+    mounts = api_dir / "static_assets.py"
+    if not mounts.is_file():
+        errors.append("缺少 src/api/static_assets.py")
+    else:
+        src = mounts.read_text(encoding="utf-8")
         if "resolve_frontend_static_dirs" not in src:
-            errors.append(f"src/api/{name} 未使用 resolve_frontend_static_dirs（转译产物不会生效）")
+            errors.append("src/api/static_assets.py 未使用 resolve_frontend_static_dirs")
         js_mount = src.find('mount("/static/js"')
         static_mount = src.find('mount("/static"')
-        if js_mount == -1:
-            errors.append(f"src/api/{name} 未挂载 /static/js 转译产物")
-        elif static_mount != -1 and js_mount > static_mount:
-            errors.append(f"src/api/{name} 的 /static/js 挂载必须在 /static 之前（否则永远不命中）")
+        if js_mount == -1 or static_mount == -1:
+            errors.append("src/api/static_assets.py 必须挂载 /static/js 和 /static")
+        elif js_mount > static_mount:
+            errors.append("src/api/static_assets.py 的 /static/js 挂载必须在 /static 之前")
     return errors
 
 

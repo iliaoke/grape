@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -64,8 +65,8 @@ def test_vite_build_target_and_translation_wired():
 
 def test_config_gate_passes():
     r = subprocess.run(
-        [shutil.which("python3") or "python3", str(GATE_FILE), "--config-only"],
-        cwd=str(ROOT), capture_output=True, text=True,
+        [sys.executable, "-X", "utf8", str(GATE_FILE), "--config-only"],
+        cwd=ROOT, capture_output=True, encoding="utf-8",
     )
     assert r.returncode == 0, r.stdout + r.stderr
 
@@ -116,7 +117,7 @@ def test_shell_translation_produces_compatible_artifacts():
 
     r = subprocess.run(
         ["node", "scripts/build-shell-legacy.mjs"],
-        cwd=str(APP), capture_output=True, text=True, timeout=120,
+        cwd=APP, capture_output=True, encoding="utf-8", timeout=120,
     )
     assert r.returncode == 0, r.stdout + r.stderr
     out = FRONTEND / "shell-dist" / "js"
@@ -178,15 +179,11 @@ def test_frontend_static_dirs_prefers_built_js(assets, tmp_path):
     assert static_js_dir == str(built)  # 哨兵存在 → 走转译产物
 
 
-def test_static_js_mount_serves_built_then_falls_back(tmp_path, assets):
-    """行为级断言：GET /static/js/api.js 命中转译产物；删除产物后回退源码。
-
-    只断言源码文本顺序不足以证明运行时真的按该顺序命中，这里用 TestClient
-    按生产同样的顺序挂载（/static/js 先于 /static），验证响应体可区分。
-    """
+def test_static_js_mount_serves_built_then_falls_back(tmp_path):
     from fastapi import FastAPI
-    from fastapi.staticfiles import StaticFiles
     from starlette.testclient import TestClient
+
+    from src.api.static_assets import mount_frontend_assets
 
     shell_js = tmp_path / "frontend" / "shell" / "js"
     shell_js.mkdir(parents=True)
@@ -197,10 +194,8 @@ def test_static_js_mount_serves_built_then_falls_back(tmp_path, assets):
     (built / "api.js").write_text("BUILT_JS", encoding="utf-8")
 
     def _client():
-        static_dir, static_js_dir = assets.resolve_frontend_static_dirs(str(tmp_path))
         app = FastAPI()
-        app.mount("/static/js", StaticFiles(directory=static_js_dir), name="static_js")
-        app.mount("/static", StaticFiles(directory=static_dir), name="static")
+        mount_frontend_assets(app, tmp_path)
         return TestClient(app)
 
     r = _client().get("/static/js/api.js")
@@ -244,17 +239,6 @@ def test_gate_scans_mjs_and_cjs(gate, tmp_path):
     found = sorted(p.name for p in gate._iter_js_files(tmp_path))
     assert found == ["chunk.cjs", "chunk.js", "chunk.mjs"]
     assert [t for t, _, _ in gate.scan_source("var v = a?.b;")] == ["?."]
-
-
-def test_static_js_mount_registered_before_static_mount():
-    for name in ("spa.py", "server_common.py"):
-        src = (ROOT / "src" / "api" / name).read_text(encoding="utf-8")
-        assert "resolve_frontend_static_dirs" in src
-        js_mount = src.find('mount("/static/js"')
-        static_mount = src.find('mount("/static"')
-        assert js_mount != -1, f"{name} 未挂载 /static/js"
-        # Starlette 按注册顺序匹配：/static/js 必须排在 /static 之前
-        assert js_mount < static_mount, f"{name} 的挂载顺序反了（/static 先注册会吞掉 /static/js）"
 
 
 # ---------------------------------------------------------------- 入口能力检测
