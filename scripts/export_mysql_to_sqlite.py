@@ -22,7 +22,7 @@ def main():
             "ALTER TABLE user_accounts ADD COLUMN github_publish_repo TEXT DEFAULT ''",
         ]:
             try: c.execute(col_sql)
-            except: pass
+            except Exception: pass
         db.commit()
     print("[1/3] SQLite 表结构初始化完成")
 
@@ -57,7 +57,7 @@ def main():
                 try:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {col} TEXT")
                     common_cols.append(col)
-                except:
+                except Exception:
                     pass
         with db_lock:
             c = db.cursor()

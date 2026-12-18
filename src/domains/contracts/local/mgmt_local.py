@@ -19,7 +19,6 @@ _DOMAIN = "mgmt"
 def _t(name: str) -> str:
     """表名：自有 DSN → 裸名；共享进程库 → 跨 schema 前缀（与 RuntimeServiceLocal 同口径）。"""
     return name if db_registry.uses_own_dsn(_DOMAIN) else t_mgmt(name)
-from src.kernel import db_registry, session_manager
 from src.kernel.config import log
 from src.domains.contracts.mgmt_service import MgmtService
 

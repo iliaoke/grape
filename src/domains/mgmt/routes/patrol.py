@@ -108,7 +108,6 @@ def dismiss_finding(finding_id: str, body: DismissBody = None, user: dict = Depe
             if not row:
                 raise HTTPException(status_code=404, detail={"code": 404,
                                                              "message": "finding 不存在"})
-            owner = row[0]
             owner = str(row[0] or "").strip()
             if owner != uid or owner in ("", "0"):
                 # 非归属人 / unowned：admin 兜底（admin_accounts 台账核对）

@@ -488,10 +488,6 @@ async def create_from_template(body: CreateTemplateRequest,
             "scene_id": tpl.get("scene_id") or ctx.get("scene_id") or "",
             "repo_key": _to_rk(full_name, provider=provider) if provider else ""}
 
-import json, os, re, asyncio
-
-from src.domains.mgmt.user.repo_manager import push_template_to_repo
-
 from src.api.deps import get_user_token_for
 
 def _is_duplicate_repo_error(msg: str) -> bool:

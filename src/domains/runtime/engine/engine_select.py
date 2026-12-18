@@ -19,8 +19,6 @@ import threading
 
 import time as _time
 
-import threading
-
 from datetime import datetime, timezone
 
 from src.kernel.host_identity import engine_host  # Issue #2094: 引擎/设备身份（GRAPE_HOSTNAME 可覆盖）
@@ -3130,8 +3128,6 @@ f"engines={_bind}，stage=deregistered），请检查引擎注册状态后重新
         return _reason
     return (f"场景绑定的引擎当前无可用候选（scene={scene_id}, agent={agent_type}, "
             f"engines={_bind}, stage={stage or 'unknown'}），请检查引擎在线状态")
-
-from src.kernel.repo_key import repo_key_in_params
 
 def _decision_log(event: str, **fields) -> None:
     """engine_select 决策结构化日志（Issue #605）：单行 JSON，便于 grep/采集。"""

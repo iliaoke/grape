@@ -47,7 +47,7 @@ from src.domains.runtime.task_access import (
 )
 # Issue #1982 复审：spawn_failed 独立计数兜底阈值——连续 N 次 spawn_failed（资源类
 # 环境故障长期不恢复）后心跳降级 healthy=0 并在 probe_error 附修复指引；
-from src.domains.runtime.engine.health import apply_runtime_state, parse_dt
+from src.domains.runtime.engine.health import parse_dt
 
 _PROBE_SPAWN_FAIL_TRIP = max(1, int(os.environ.get("RUNTIME_PROBE_SPAWN_FAIL_TRIP", "50")))
 

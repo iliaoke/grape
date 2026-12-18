@@ -7027,8 +7027,6 @@ def get_url_split_warning() -> str:
             )
     return " ".join(warnings)
 
-import json, hashlib, re, time, os, threading, warnings
-
 
 def resolve_official_checker_skill(agent_type: str) -> dict | None:
     """Issue #617：按 agent_type 回退官方检查器技能（skill 按名未命中时的兜底）。

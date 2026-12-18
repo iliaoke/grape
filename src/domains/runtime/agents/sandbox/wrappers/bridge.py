@@ -26,7 +26,7 @@ def main():
             try:
                 with open(RX_LOG, "ab") as f:
                     f.write(data)
-            except:
+            except Exception:
                 pass
             try:
                 os.write(fifo_fd, data)

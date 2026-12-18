@@ -2934,19 +2934,7 @@ def transfer_bind(body: TransferBindBody, user: dict = Depends(require_jwt_only)
         }
     return {"message": "绑定转移成功"}
 
-from fastapi import APIRouter, HTTPException, Request, Response, Depends, Form
-
-from src.domains.mgmt.auth import password as auth_password
-
-from src.domains.mgmt.auth import verification as auth_verification
-
-from src.domains.mgmt.auth import audit as auth_audit
-
-from src.domains.mgmt.auth import signup_policy
-
-from src.domains.mgmt.auth import login_throttle
-
-from src.domains.mgmt.auth import grape_account_db
+from fastapi import Form
 
 def _validate_channel_callback(request: Request, state: str, provider: str,
                                error: str = ""):

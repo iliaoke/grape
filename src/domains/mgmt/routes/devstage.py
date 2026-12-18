@@ -1,7 +1,7 @@
 """DevStage 云开发环境 API 路由
 使用 AK/SK 签名（IAM5.0）调用 DevStage API。
 """
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, Body, HTTPException, Depends
 import os
 from pydantic import BaseModel
 from src.api.deps import require_no_session_token
@@ -95,7 +95,7 @@ def get_devstage_config(user: dict = Depends(require_no_session_token)):
 
 
 @router.put("/config", operation_id="devstage_config_update", summary="Update DevStage config", description="Updates the DevStage config.")
-def update_devstage_config(body: dict = {}, user: dict = Depends(require_no_session_token)):
+def update_devstage_config(body: dict = Body(default_factory=dict), user: dict = Depends(require_no_session_token)):
     """更新 DevStage 配置"""
     url = (body.get("base_url") or "").strip().rstrip("/")
     if url:
@@ -298,7 +298,7 @@ def create_environment(body: CreateEnvBody, user: dict = Depends(require_no_sess
 
 
 @router.post("/environments/{action}", operation_id="devstage_environment_action", summary="Dev environment start/stop", description="Starts/stops an environment.")
-def environment_action(action: str, body: dict = {}, user: dict = Depends(require_no_session_token)):
+def environment_action(action: str, body: dict = Body(default_factory=dict), user: dict = Depends(require_no_session_token)):
     """开机/关机"""
     if action not in ("start", "stop"):
         raise HTTPException(status_code=400, detail={"code": 400, "message": "action must be start/stop"})

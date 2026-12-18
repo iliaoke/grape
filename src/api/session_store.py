@@ -503,7 +503,6 @@ def get_or_create_agent_session(repo_key: str, agent_type: str,
     读取返回 engine_uid（uid 优先、runtime_id 兜底由消费方解析）；
     旧库缺列（迁移未跑）自动降级 legacy SQL，不报错。
     """
-    row = None
     # Issue #868 (T10)：uid 版查询优先；旧库缺列降级 legacy 查询（行尾补空 uid 占位）
     row = _session_row_read(repo_key, agent_type)
 

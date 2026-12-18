@@ -1869,7 +1869,6 @@ def get_dashboard(owner: str, repo: str, user: dict = Depends(require_org_member
                                                           (e.get("device_name") or "")
                                                           or ((e.get("host_name") or _local_hostname()) if (e.get("credential_id") or 0) == 0 else ""),
                                                           e.get("credential_id", 0)),
-                                     "name": instance_name(e["name"], e.get("device_name", ""), e.get("credential_id", 0)),
                                      # Issue #1310（对齐 origin/weekly-10）：前端 engineDisplayName() 依赖
                                      # engine_name（引擎类型名）+ worker_name（凭据名；本机直连回退 host_name）。
                                      # 缺这两个字段时前端退化为「instance_name（未命名设备）」。
@@ -1981,8 +1980,6 @@ def get_dashboard(owner: str, repo: str, user: dict = Depends(require_org_member
         "host_step": _host_detail.get("step", ""),
         "host_error": _host_detail.get("error", ""),
     }
-
-import re
 
 from src.kernel.repo_key import repo_key_candidates
 

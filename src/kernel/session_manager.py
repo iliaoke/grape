@@ -461,7 +461,7 @@ def get_history_file_list(repo_key: str, account: str = "") -> list[str]:
             for f in sorted(os.listdir(hist_dir), reverse=True):
                 if f.endswith(".json"):
                     files.append(os.path.join(hist_dir, f))
-    except:
+    except Exception:
         pass
     return files or []
 

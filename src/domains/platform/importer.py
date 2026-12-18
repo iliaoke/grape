@@ -12,8 +12,6 @@
 """
 from __future__ import annotations
 
-from src.kernel.config import log
-
 import glob
 import json
 import os

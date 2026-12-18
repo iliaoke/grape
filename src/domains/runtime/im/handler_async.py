@@ -1488,7 +1488,7 @@ async def process_chat_async(ctx: "BotContext", egress: "HandlerEgress", parsed:
         try:
             if msg_id:
                 await egress.reply_text(ctx, msg_id, "❌ 处理消息时出错，请稍后重试")
-        except:
+        except Exception:
             pass
 
 def _resolve_oc_sid(conv: dict | None, repo_oc_sid: str) -> str:
@@ -1919,13 +1919,13 @@ async def _process_chat_inner_async(ctx: "BotContext", egress: "HandlerEgress",
         try:
             if msg_id:
                 await egress.reply_text(ctx, msg_id, "❌ 处理消息时出错，请稍后重试")
-        except:
+        except Exception:
             pass
 
 from src.domains.runtime.vcs.api_client import _native_issue_number as _nin_iss
 
 from src.domains.runtime.im.channel.card import (
-    Action, ButtonStyle, Card, Tone,
+    Action, ButtonStyle, Tone,
     button_block, divider_block, row_block, select_block, simple_card, text_block,
 )
 

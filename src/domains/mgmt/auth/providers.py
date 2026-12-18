@@ -914,10 +914,8 @@ def _get_trusted_host(request) -> str:
     candidate = ""
     if fwd_host and not any(fwd_host.lower() == lh or fwd_host.lower().startswith(lh + ":") for lh in _local):
         candidate = fwd_host
-    elif raw_host and not any(raw_host.lower() == lh or raw_host.lower().startswith(lh + ":") for lh in _local):
-        candidate = raw_host
     else:
-        candidate = raw_host  # 都是 localhost，保持原行为（开发环境）
+        candidate = raw_host
 
     # 校验 Host 是否在可信白名单中（trusted_hosts 已在上方读取）
     if trusted_hosts:

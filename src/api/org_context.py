@@ -38,8 +38,6 @@ def resolve_org_context(request: Request, user_id: str, *,
     grape_accounts 的 org_member 无关——不校验成员关系，未指定组织时也不回退
     个人组织（保持 '' = 全局口径），避免管理员请求因组织校验直接 403。
     """
-    org_id = ""
-
     # 1. X-Org-ID header（不透明 id 透传，不 int() 强转——uuid 形态 org_id 合法）
     org_id = (request.headers.get("X-Org-ID", "") or "").strip()
 
