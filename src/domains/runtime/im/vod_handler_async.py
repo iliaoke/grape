@@ -204,7 +204,6 @@ async def _handle_vod_selection(ctx: "BotContext", egress: "FeishuAsync", chat_i
         if not agent_session or ctx.app_id not in (agent_session.get("app_ids") or set()):
             await egress.reply_card(ctx, msg_id, "**❌ 该仓库未配置当前 bot 的 VOD Agent**")
             return
-        from src.kernel.repo_key import from_repo_key
         with db_lock:
             c = db.cursor()
             existing = c.execute("SELECT id FROM vod_conversations WHERE im_chat_id=?", (chat_id,)).fetchone()

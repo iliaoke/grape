@@ -37,7 +37,7 @@ from src.domains.mgmt.auth.grape_account_db import (
     get_grape_account_by_identifier, get_grape_account_by_email,
     get_grape_account_by_id, verify_grape_account,
     update_password, set_password as db_set_password, update_email,
-    update_profile, get_token_version, increment_token_version,
+    get_token_version, increment_token_version,
     is_email_registered, is_username_taken,
     get_user_identities, create_external_identity,
     delete_external_identity, has_password,

@@ -22,7 +22,7 @@ from fastapi.openapi.utils import get_openapi
 from src.kernel.help_docs_sync import KNOWN_LOCAL_CLI_COMMANDS
 from fastapi.routing import APIRoute
 
-from src.api.contract_versioning import build_changelog, load_contract_baseline
+from src.api.contract_versioning import build_changelog
 
 _METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
 

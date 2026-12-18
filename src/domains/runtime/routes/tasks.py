@@ -25,7 +25,6 @@ from src.kernel.session_manager import (
 from src.api.issues_center import (  # noqa: F401
     TaskCloseBody,
     TaskConfirmBody,
-    TaskCreateBody,
     TaskNotifyBody,
     TaskStatusBody,
     _ATTACH_ALL_EXTS,
@@ -74,7 +73,6 @@ from src.api.issues_center import (  # noqa: F401
     confirm_issue_done,
     create_standard_task,
     create_task_via_issue,
-    ensure_issue_task,
     resume_issue_task,
 )
 

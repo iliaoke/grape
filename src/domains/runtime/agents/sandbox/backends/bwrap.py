@@ -98,7 +98,6 @@ def resolve_engine_runtime_paths(binary: str) -> list[str]:
 
 
 def hermes_overlay_path(cwd: str) -> str:
-    import hashlib
     _h = hashlib.md5((cwd or ".").encode()).hexdigest()[:12]
     return os.path.join(os.path.expanduser("~"), ".cache", "hermes-acp-homes", _h)
 

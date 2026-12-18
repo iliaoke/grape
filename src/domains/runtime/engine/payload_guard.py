@@ -115,7 +115,7 @@ _LAUNCHER_WORDS = frozenset({
 })
 _LAUNCHER_VALUE_OPTS = {
     "sudo": frozenset({"-u", "--user", "-g", "--group", "-p", "--prompt", "-c",
-                       "--close-from", "-u", "-r", "--role", "-t", "--type",
+                       "--close-from", "-r", "--role", "-t", "--type",
                        "-h", "--host", "-D", "--chdir", "-R", "--chroot"}),
     "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
     "nice": frozenset({"-n", "--adjustment"}),

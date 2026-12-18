@@ -1103,7 +1103,6 @@ def push_template_to_repo(template: dict, owner_login: str, target_repo: str,
     """
     import os
     import shutil
-    import tempfile
     from src.kernel.config import EXAMPLE_DIR, CONFIG_DIR
 
     if not user_token or not owner_login or not target_repo:

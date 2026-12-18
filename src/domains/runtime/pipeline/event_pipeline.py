@@ -4989,7 +4989,7 @@ def fetch_issue_titles_batch(repo_key: str, issue_ids, max_workers: int = None,
     deadline 取消」——后者不得落负缓存标记，否则一次临时 token 缺失或超时会把这些
     issue 锁 6h 不再重试。`submitted - attempted` 即被 deadline 取消、从未外呼的条数。
     """
-    from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+    from concurrent.futures import wait, FIRST_COMPLETED
     # 总 deadline 从入口开始计时：token 解析 / 客户端构建也计入预算，避免刷新慢时
     # 穿透调用方传入的共享剩余时间（多组累计仍应 ≤ 请求级预算）。
     _deadline = max(0.1, float(deadline_seconds or _title_fetch_deadline()))

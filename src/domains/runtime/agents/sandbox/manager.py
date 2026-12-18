@@ -326,5 +326,4 @@ class SandboxManager:
 
     @staticmethod
     def _now() -> str:
-        from datetime import datetime, timezone
         return datetime.now(timezone.utc).isoformat()

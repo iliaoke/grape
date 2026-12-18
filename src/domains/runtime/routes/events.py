@@ -3948,7 +3948,6 @@ async def _run_conversation(evt: dict, user_message: str, username: str, conv_ta
     from src.kernel.prompt_builder import build_event_chat_prompt
     prompt, _inj_ids = build_event_chat_prompt(evt, user_message, _list_thread(anchor_seq), agent_type, issue_num)
 
-    from src.kernel.repo_key import from_repo_key
     from src.kernel.repo import Repo
     bot_token = Repo(repo_key).bot_token
     repository = from_repo_key(repo_key)
@@ -4461,7 +4460,6 @@ def _execute_conv_task(task_id: str, loop):
         import os
         os.makedirs(ws, exist_ok=True)
         prompt, injected_ids = build_event_chat_prompt(evt, message, _list_thread(anchor_seq), agent_type, issue_num)
-        from src.kernel.repo_key import from_repo_key
         from src.kernel.repo import Repo
         bot_token = Repo(repo_key).bot_token
         repository = from_repo_key(repo_key)

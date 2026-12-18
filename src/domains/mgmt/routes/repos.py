@@ -3531,7 +3531,6 @@ def repair_host(owner: str, repo: str, provider: str = Query("", description="�
     from src.kernel.repo_key import to_repo_key, parse_repo_key
     from src.domains.mgmt.user.repo_manager import get_hosting_provider_config, _RateLimitedError
     from src.domains.mgmt.user.db import get_webhook_url, set_host_status
-    from src.api.deps import get_user_token_with_refresh, get_user_github_token_with_refresh
 
     # B 批实弹修复（2026-11-13）：provider 必须来自已托管行的真实前缀。
     # 裸 to_repo_key 默认 gitcode → github/gitee 仓的 repair 会打错平台 API

@@ -973,7 +973,6 @@ def get_pipeline(owner: str, repo: str,
     history = pipelines[_h_start:_h_end] if len(pipelines) > 1 else []
     _has_more = (_offset + history_limit) < history_total
 
-    from src.api.pipeline_config import get_pipeline_config
     # 注：此前的占位局部变量与入参 scene_id 同名会互相覆盖，改为独立变量名（语义仍是「按场景取配置」）
     _scene_cfg_id = ""
     pipeline_config = get_pipeline_config(_scene_cfg_id) if _scene_cfg_id else None

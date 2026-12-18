@@ -158,7 +158,7 @@ async def analyze_image(request: Request):
     从原始 query string 手动提取 url= 后的完整内容。
     """
     from urllib.parse import urlparse
-    import tempfile, urllib.request
+    import urllib.request
 
     raw_qs = request.url.query
     if raw_qs.startswith("url="):
@@ -2186,7 +2186,6 @@ async def chat_submit(body: ChatMessage, user: dict = Depends(require_no_session
     # Issue #344: 实时获取用户 token（带预刷新），不再从会话缓存读取
     # S75/D37: 按 repo_key 前缀派生 provider 取 token（原默认 gitcode——双平台
     # 绑定用户在 gitee 会话拿错 token）
-    from src.api.deps import get_user_token_for_repo
     user_token = get_user_token_for_repo(repo_key, user["username"], user_id=user["id"])
     gitcode_token = _resolve_gitcode_token(user_token, repo_key)
 
@@ -2635,7 +2634,6 @@ def _sync_send_async(body: ChatMessage, user: dict) -> dict:
     conv = get_conversation(conv_id)
     _auto_title(conv, body.message)
 
-    import uuid as _uuid
     chat_task_id = "chat_" + _uuid.uuid4().hex[:12]
     add_message(conv_id, "user", body.message + _build_image_markers(_save_chat_images(body.image_data, conv_id)) + _build_file_markers(_save_chat_files(body.file_data, conv_id)), task_id=chat_task_id, generate_status=1)
     mark_task_processing_by_conversation(conv_id)

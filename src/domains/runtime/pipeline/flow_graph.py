@@ -294,8 +294,6 @@ def describe_downstream_candidates(flow_graph: dict, source_node_id: str) -> lis
 
 def parse_agent_route_decision(result_text: str, candidates: list[dict] | None = None) -> dict | None:
     """从主 Agent 最终回复中解析动态路由决策块（支持 stop / select / parallel / all）。"""
-    import json
-    import re
 
     text = str(result_text or "")
     if not text:

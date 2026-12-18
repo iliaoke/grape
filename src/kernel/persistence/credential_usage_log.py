@@ -361,7 +361,6 @@ def _ensure_worker() -> None:
 
 def list_by_credential(credential_id: str, limit: int = 100) -> list[dict]:
     """按凭据查使用历史（审计查询面）。"""
-    from sqlalchemy import select
     from src.kernel.owner_db import owner_db as _owner_db
     db = _owner_db("runtime")
     from src.kernel.persistence.engine import get_engine

@@ -99,7 +99,6 @@ def find_active_repo_flow_scene(repo_key: str, event_type: str, branch: str = ""
 
 
 def _find_custom_repo_flow_scene(repo_key: str, event_type: str, branch: str = "") -> tuple[str, dict | None, bool]:
-    import json
     has_custom = False
     try:
         from src.domains.mgmt.pipeline_config import _db as _pc_db, _get_scene_columns as _pc_cols
@@ -476,7 +475,6 @@ def resolve_task_flow_info(
 
 def _clean_agent_output_for_publish(raw_text: str) -> str:
     """清理 Agent 最终答复正文：去掉 [Role Agent] 前缀以及末尾供系统解析的 JSON / flow_route 块。"""
-    import re
     text = str(raw_text or "").strip()
     if not text:
         return ""

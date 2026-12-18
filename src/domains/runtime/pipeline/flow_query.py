@@ -65,7 +65,6 @@ FLOW_TRIGGER_TYPES = frozenset({
 
 
 def _parse_ev_payload(raw_payload) -> dict:
-    import json
     if isinstance(raw_payload, dict):
         return raw_payload
     if isinstance(raw_payload, str) and raw_payload.strip():

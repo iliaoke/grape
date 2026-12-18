@@ -922,7 +922,6 @@ def _write_workspace_marker(issue_dir: str, issue_num, agent_type: str,
     与 HEAD 核验结论 ``pr_head_head_check``），供 Agent 在 Step 0 校验预置 worktree
     是否已检出 PR head，未命中时按 ``pr_head_hint`` 切换/同步。
     """
-    from datetime import datetime, timezone
     if baseline and is_local_baseline_sentinel(baseline):
         # Issue #5325：local-* 是设备级哨兵，不得落进工作区归属标记（消费侧会误读为
         # 共享基线）。建树侧已回落真实基线；此处兜底防绕过路径把脏值写回来。
@@ -1110,7 +1109,6 @@ _LEASE_HEARTBEAT_LOCK = threading.Lock()
 def _write_workspace_lease(issue_dir: str, task_id: str, owner: str,
                            ttl: float) -> bool:
     """写租约文件；心跳与首次写入共用同一实现。"""
-    from datetime import datetime, timezone
     now = time.time()
     prior = _read_workspace_lease(issue_dir)
     lease = {
@@ -7106,7 +7104,6 @@ def create_task_private_clone(repo_key: str, wt_dir: str, branch: str = "",
 
 def _utc_stamp() -> str:
     """UTC 时间戳（`YYYYmmddTHHMMSSZ`）：隔离目录命名的统一口径。"""
-    from datetime import datetime, timezone
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 

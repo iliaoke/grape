@@ -319,7 +319,6 @@ class RepoCredentialRepository:
     def list_by_repo(session: Session, repo_key: str) -> list:
         rows = session.execute(select(RepoCredentialModel).where(
             RepoCredentialModel.repo_key == repo_key)).scalars().all()
-        from src.kernel.persistence.dto import RepoCredentialDTO
         return [RepoCredentialDTO(repo_key=m.repo_key, cred_type=m.cred_type,
                                   value=m.value or "") for m in rows]
 

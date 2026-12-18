@@ -22,7 +22,6 @@ Grape 统一探针 —— 每分钟探测 nginx（两节点）、node_exporter �
 """
 import json
 import os
-import os
 import time
 import urllib.request
 
