@@ -1153,7 +1153,6 @@ function repoPageUrl(repo) {
 }
 const orgRepo = computed(() => repos.value.find((r) => !!r.is_org_repo) || null)
 const linkedRepos = computed(() => repos.value.filter((r) => !r.is_org_repo))
-const repoMapRows = computed(() => repoMap.value || [])
 const canManageRepos = computed(
   () => !!detail.value && !detail.value.is_personal &&
     (detail.value.role === 'owner' || detail.value.role === 'admin')
@@ -1440,7 +1439,7 @@ function openProviderBind(provider) {
       showBindProvider.value = true
     })
 }
-function onProviderBound(provider) {
+function onProviderBound() {
   showBindProvider.value = false
   const links =
     G.app && typeof G.app.refreshRepoLinks === 'function'
@@ -2393,7 +2392,7 @@ function switchOrg() {
 // X-Org-ID=<已删除组织>，整站 API 全部 403，页面停在报错页（2026-11-19 实锤）。
 // 先清空让请求自动回落个人组织，再异步把当前组织切成个人空间。
 function _resetOrgContextAfterDelete(orgId) {
-  var cur = ''
+  var cur
   try { cur = localStorage.getItem('current_org_id') || '' } catch (e) { return }
   if (!cur || String(cur) !== String(orgId)) return
   try { localStorage.removeItem('current_org_id') } catch (e) {}

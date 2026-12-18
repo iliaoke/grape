@@ -1082,7 +1082,7 @@ function copyWithFallback(txt, okMsg, failMsg) {
     ta.value = txt
     document.body.appendChild(ta)
     ta.select()
-    let ok = false
+    let ok
     try { ok = document.execCommand('copy') } catch (e) { ok = false }
     document.body.removeChild(ta)
     ok ? done() : toast(failMsg, false)

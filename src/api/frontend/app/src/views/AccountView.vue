@@ -809,55 +809,6 @@ function registerOAuthPopup(win) {
   }
   return win
 }
-function translateOAuthError(errorCode) {
-  const key = 'app.login.oauth_error_' + errorCode
-  const v = G.I18N.t(key)
-  return v && v !== key ? v : errorCode || '操作失败'
-}
-function confirmBindSuccess(provider, btn, fromPostMessage) {
-  const beforeBindings = profile.value.bindings || []
-  const wasBound = beforeBindings.indexOf(provider) >= 0
-  getApi().get('/auth/me')
-    .then(function (d) {
-      const afterBindings = d.bindings || []
-      const nowBound = afterBindings.indexOf(provider) >= 0
-      if (!nowBound) {
-        if (btn) {
-          btn.disabled = false
-          btn.textContent = btn.dataset.origText || ''
-        }
-        closeModal()
-        if (!wasBound) G.app.showToast(t('bind_cancelled') || '操作失败')
-        return
-      }
-      if (!fromPostMessage && wasBound) {
-        if (btn) {
-          btn.disabled = false
-          btn.textContent = btn.dataset.origText || ''
-        }
-        closeModal()
-        return
-      }
-      try {
-        const _u = JSON.parse(G.window.localStorage.getItem('user') || '{}')
-        _u.bindings = afterBindings
-        G.window.localStorage.setItem('user', JSON.stringify(_u))
-      } catch (e2) {
-        /* ignore */
-      }
-      G.window.localStorage.removeItem('repo_member_cache')
-      showBindSuccessToast(provider)
-      closeModal()
-      navigateToRepos()
-    })
-    .catch(function () {
-      if (btn) {
-        btn.disabled = false
-        btn.textContent = btn.dataset.origText || ''
-      }
-      G.app.showToast(t('bind_failed'))
-    })
-}
 function fetchTransferContext(provider, btn) {
   // Issue #3097：票据只在服务端（popup 模式不回传 body/URL），取票一律走
   // GET /auth/transfer-context；失败必须可见（i18n），不得静默只报「操作失败」。

@@ -1,6 +1,6 @@
 import js from '@eslint/js'
 import pluginVue from 'eslint-plugin-vue'
-import vueTsEslintParser from 'vue-eslint-parser'
+import vueParser from 'vue-eslint-parser'
 import prettierConfig from '@vue/eslint-config-prettier'
 
 export default [
@@ -9,19 +9,46 @@ export default [
   ...pluginVue.configs['flat/recommended'],
   {
     files: ['**/*.vue'],
-    languageOptions: { parser: vueTsEslitParserStub() },
+    languageOptions: { parser: vueParser },
   },
-  { languageOptions: { globals: { document: 'readonly', window: 'readonly', localStorage: 'readonly', sessionStorage: 'readonly', setTimeout: 'readonly', clearTimeout: 'readonly', setInterval: 'readonly', clearInterval: 'readonly', URLSearchParams: 'readonly', fetch: 'readonly', navigator: 'readonly', location: 'readonly', console: 'readonly', FormData: 'readonly', URL: 'readonly', history: 'readonly', FileReader: 'readonly', indexedDB: 'readonly', AbortController: 'readonly', fetch: 'readonly', TextDecoder: 'readonly', Blob: 'readonly' } } },
+  {
+    languageOptions: {
+      globals: {
+        AbortController: 'readonly',
+        Blob: 'readonly',
+        DOMParser: 'readonly',
+        FileReader: 'readonly',
+        FormData: 'readonly',
+        TextDecoder: 'readonly',
+        URL: 'readonly',
+        URLSearchParams: 'readonly',
+        alert: 'readonly',
+        clearInterval: 'readonly',
+        clearTimeout: 'readonly',
+        confirm: 'readonly',
+        console: 'readonly',
+        document: 'readonly',
+        fetch: 'readonly',
+        getComputedStyle: 'readonly',
+        history: 'readonly',
+        indexedDB: 'readonly',
+        localStorage: 'readonly',
+        location: 'readonly',
+        navigator: 'readonly',
+        requestAnimationFrame: 'readonly',
+        sessionStorage: 'readonly',
+        setInterval: 'readonly',
+        setTimeout: 'readonly',
+        window: 'readonly',
+      },
+    },
+  },
   { rules: { 'no-unused-vars': ['error', { caughtErrors: 'none' }] } },
   prettierConfig,
   {
     rules: {
+      'no-empty': ['error', { allowEmptyCatch: true }],
       'vue/multi-word-component-names': 'off',
     },
   },
 ]
-
-// keep parser default from plugin-vue; this stub only avoids double-import issues
-function vueTsEslitParserStub() {
-  return vueTsEslintParser
-}

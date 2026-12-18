@@ -1276,9 +1276,6 @@ function onL2Change(v) {
   page.value = 1
   loadSkills()
 }
-function tagClass(s) {
-  return s.scope === 'official' ? 'tg-c' : s.scope === 'repo' ? 'tg-i' : 'tg-d'
-}
 function scopeName(scope) {
   const map = {
     official: tt('scope_official') === 'scope_official' ? '技能市场' : tt('scope_official'),
@@ -1390,11 +1387,6 @@ function onTagKeydown(e, form) {
 }
 function removeTag(form, idx) {
   form.tagsArr.splice(idx, 1)
-}
-// C7：从技能包 SKILL.md frontmatter description 首句预填摘要（用户可改）
-function pickUploadFile() {
-  if (stageLocked.value) return
-  if (upFileInput.value) upFileInput.value.click()
 }
 // 拖拽落文件：只取第一个 .zip（单次一个包）
 function onDropFile(e) {
@@ -1591,11 +1583,6 @@ function switchTab(t) {
   activeAgent.value = -1
   loadAll()
 }
-function switchAgent(i) {
-  activeAgent.value = activeAgent.value === i ? -1 : i
-  page.value = 1
-  loadSkills()
-}
 function resetFilters() {
   activeAgent.value = -1
   q.value = ''
@@ -1669,17 +1656,6 @@ const detailSummaryTitle = computed(function () {
   if (!s) s = firstSentence(d.description || '')
   return naturalizeText(s)
 })
-const detailSummaryBody = computed(function () {
-  var d = detail.value
-  if (!d) return ''
-  var title = detailSummaryTitle.value
-  var body = sentenceClamp(firstSentence(d.description || ''), 15, 50)
-  if (!body) body = sentenceClamp(d.description || '', 15, 50)
-  if (!body) body = sentenceClamp(skillMdDescription(d.content || ''), 15, 50)
-  if (!body) body = sentenceClamp(firstSentence(sectionText(d.content || '', ['定位'])), 15, 50)
-  if (!body || body === title) return ''
-  return body
-})
 const detailVersion = computed(function () {
   var d = detail.value
   if (!d) return '—'
@@ -1735,7 +1711,7 @@ function formatOverviewText(text) {
   }
   return lines
     .map(function (s, i) {
-      return /^[(\[]?\d+[.、)）]/.test(s) ? s : (i + 1) + '. ' + s
+      return /^[([]?\d+[.、)）]/.test(s) ? s : (i + 1) + '. ' + s
     })
     .join('\n')
 }
@@ -1905,53 +1881,6 @@ function cutAtPunct(text, max) {
   if (idx >= Math.floor(max / 2)) return head.slice(0, idx)
   return head
 }
-function shortenTitle(text, max) {
-  var s = normalizeInline(text)
-  if (s.length <= max) return s
-  return cutAtPunct(s, max)
-    .replace(/[，、；：,;:]+$/, '')
-    .trim()
-}
-function sentenceClamp(text, min, max) {
-  var sentences = splitSentences(text)
-  if (!sentences.length) return ''
-  var acc = ''
-  for (var i = 0; i < sentences.length; i++) {
-    var s = sentences[i]
-    if (!acc) acc = s
-    else if ((acc + s).length <= max) acc = acc + s
-    else {
-      if (acc.length < min) acc = acc + s.slice(0, Math.max(0, max - acc.length))
-      break
-    }
-    if (acc.length >= min) break
-  }
-  if (!acc) return ''
-  if (acc.length > max) acc = cutAtPunct(acc, max)
-  acc = acc.replace(/[，、；：,;:]+$/, '').trim()
-  return acc.length >= min ? acc : ''
-}
-function skillMdDescription(content) {
-  var s = stripLeadingBom(content)
-  var fm = s.match(/^---\r?\n([\s\S]*?)\r?\n---/)
-  if (!fm) return ''
-  var lines = fm[1].split(/\r?\n/)
-  var buf = ''
-  var collecting = false
-  for (var i = 0; i < lines.length; i++) {
-    var ln = lines[i]
-    if (/^description\s*:/.test(ln)) {
-      collecting = true
-      buf = ln.replace(/^description\s*:\s*/, '')
-      continue
-    }
-    if (collecting) {
-      if (/^[A-Za-z0-9_-]+\s*:/.test(ln)) break
-      buf += ' ' + ln
-    }
-  }
-  return normalizeInline(buf.replace(/^[>|]\s*/, '').replace(/^['"]|['"]$/g, ''))
-}
 function proseLines(text) {
   var out = []
   String(text || '')
@@ -1982,12 +1911,12 @@ function naturalizeText(text) {
   })
   s = s.replace(/\{[^{}]*\}/g, '')
   s = s.replace(/[（(][^()（）]*[)）]/g, '')
-  s = s.replace(/[A-Za-z0-9_.\-]+(?:\/[A-Za-z0-9_.\-{}]+)+/g, ' ')
+  s = s.replace(/[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.{}-]+)+/g, ' ')
   s = s.replace(/\s*\/+\s*/g, ' ')
   s = s.replace(/\$[A-Za-z_][A-Za-z0-9_]+/g, '')
-  s = s.replace(/--[A-Za-z][A-Za-z0-9\-]*/g, '')
+  s = s.replace(/--[A-Za-z][A-Za-z0-9-]*/g, '')
   s = s.replace(/["']/g, '')
-  s = s.replace(/[✅❌⬇⬆🔴🟢]/g, '')
+  s = s.replace(/[✅❌⬇⬆🔴🟢]/gu, '')
   s = s.replace(/[（）()]/g, '')
   s = s.replace(/(?:必须|需要)传(?=\s*(?:[，。；、]|$))/g, '')
   s = s.replace(/(?:不带|不含|无)\s*或\s*/g, '不含')
@@ -2026,26 +1955,6 @@ function sectionPoints(content, names, maxPoints) {
     }
   }
   return []
-}
-function sectionSentence(content, names, min, max) {
-  for (var n = 0; n < names.length; n++) {
-    var sec = sectionText(content, [names[n]])
-    if (!sec) continue
-    var points = []
-    String(sec)
-      .split(/\r?\n/)
-      .forEach(function (ln) {
-        var m = ln.trim().match(/^(?:[-*+]|\d+[.)])\s+(.+)$/)
-        if (m) points.push(pointText(m[1]))
-      })
-    if (points.length) {
-      var pointOut = sentenceClamp(points.join(' '), min, max)
-      if (pointOut) return pointOut
-    }
-    var proseOut = sentenceClamp(proseLines(sec), min, max)
-    if (proseOut) return proseOut
-  }
-  return ''
 }
 function stepLabel(text) {
   var s = normalizeInline(String(text || '').replace(/^[✅❌]\s*/, '').replace(/`[^`]*`/g, ''))
@@ -2159,10 +2068,6 @@ function setSkdTab(key) {
 function jumpToHeading(id) {
   var el = document.getElementById(id)
   if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-}
-function openScene(sc) {
-  if (!sc || !sc.id) return
-  G.app.nav('scene-detail', sc.id)
 }
 function loadDetailComments(reset) {
   var d = detail.value
@@ -2421,8 +2326,6 @@ function renderSkillContent(rawContent) {
 
 // ── 上传 ──
 const showUpload = ref(false)
-const uploading = ref(false)
-const uploadDone = ref(false)
 const uploadPct = ref(0)
 const uploadForm = reactive({
   agentType: '',

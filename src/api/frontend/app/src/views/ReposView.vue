@@ -216,7 +216,7 @@
                     <button
                       v-if="r.credential_missing"
                       class="project-card-btn project-card-btn-warn"
-                      @click.stop="openBindModal(r, $event)"
+                      @click.stop="openBindModal(r)"
                     >
                       {{ t('repos.card.bind_credential') }}
                     </button>
@@ -1119,7 +1119,7 @@ function repairHostFor(r) {
 }
 
 // Issue #6425：半截托管（webhook 已建但缺推送凭据）补绑 —— 补仓库级 Token 或指定当前账号为托管人
-function openBindModal(r, event) {
+function openBindModal(r) {
   if (!r || !r.owner || !r.name) return
   bindModal.repo = r
   bindModal.fullName = r.full_name || ''

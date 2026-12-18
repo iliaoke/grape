@@ -803,70 +803,6 @@
         </div>
       </div>
     </div>
-
-    <!-- ═══ 智能推荐规则弹窗 ═══ -->
-    <div v-if="recDlg.open" class="rtv-modal-ov" @click.self="recDlg.open = false">
-      <div class="dbv-recmodal">
-        <div class="dbv-rec-head">
-          <h2>{{ t('scene_recommend_rules') }}</h2>
-          <button
-            class="ap-btn"
-            style="padding: 2px 8px; font-size: 16px"
-            @click="recDlg.open = false"
-          >
-            ×
-          </button>
-        </div>
-        <div class="dbv-rec-sec">
-          <div class="dbv-rec-t">{{ t('recommend_fallback') }}</div>
-          <select v-model="recDlg.fallback" class="dbv-rec-sel">
-            <option v-if="!recDlg.scenes.length" value="">{{ t('loading') }}</option>
-            <option v-for="s in recDlg.scenes" :key="s.id" :value="s.id">
-              {{ s.display_name || s.name || s.id }}
-            </option>
-          </select>
-          <div class="dbv-rec-hint">{{ t('recommend_fallback_hint') }}</div>
-        </div>
-        <div class="dbv-rec-sec dbv-rec-sep">
-          <div class="dbv-rec-t">{{ t('recommend_rules') }}</div>
-          <div class="dbv-rec-rules">
-            <div v-for="(r, i) in recDlg.rules" :key="i" class="dbv-rec-row">
-              <select v-model="r.scene_id" class="dbv-rec-rowsel">
-                <option v-for="s in recDlg.scenes" :key="s.id" :value="s.id">
-                  {{ s.display_name || s.name || s.id }}
-                </option>
-              </select>
-              <input
-                v-model="r.condition"
-                :placeholder="t('recommend_condition_value')"
-                class="dbv-rec-rowinput"
-              />
-              <button
-                class="ap-btn ap-btn-d"
-                style="padding: 4px 8px; font-size: 14px"
-                @click="recDlg.rules.splice(i, 1)"
-              >
-                ×
-              </button>
-            </div>
-          </div>
-          <button
-            class="ap-btn dbv-addbtn-sm"
-            :disabled="!recDlg.loaded"
-            @click="recDlg.rules.push({ scene_id: '', condition: '' })"
-          >
-            + {{ t('recommend_add_rule') }}
-          </button>
-          <div class="dbv-rec-hint">{{ t('recommend_rules_hint') }}</div>
-        </div>
-        <div class="dbv-copy-btns" style="margin-top: 20px">
-          <button class="ap-btn" @click="recDlg.open = false">{{ t('cancel') }}</button>
-          <button class="ap-btn" :disabled="!recDlg.loaded" @click="saveSceneRecommend()">
-            {{ t('save') }}
-          </button>
-        </div>
-      </div>
-    </div>
   </div>
 </template>
 
@@ -899,17 +835,6 @@ const AGENT_META = {
   sre: { icon: '⚙️', label: 'SRE', color: '#ff9f0a' },
   chat: { icon: '💬', label: 'Chat', color: 'var(--g)' },
 }
-const SCENE_ICONS = {
-  default: '⚙',
-  harmony: '🍃',
-  iac: '☁',
-  'cloud-native': '☁',
-  'skill-dev': '🔧',
-  'api-skill-dev': '🔧',
-  'agent-dev': '🤖',
-  'blog-publish': '📝',
-}
-const morandiColors = ['#8B9DB0', '#A8B8A0', '#C4A882', '#B0A0B8', '#9BB0C4', '#C49B9B']
 const tagColors = {
   vod: '#B07A8B',
   issue: '#B8857A',
@@ -943,17 +868,6 @@ const scenes = ref([])
 const scenePipelines = ref({})
 const dashOwner = ref('')
 const dashName = ref('')
-// 同名仓跨平台隔离：仓库级 GET/PUT 统一带上当前仓库的平台，后端据此精确落到那一行
-function dashProviderQuery() {
-  let _rk = ''
-  try {
-    _rk = (currentRepo() || {}).repoKey || ''
-  } catch (e) {
-    /* ignore */
-  }
-  const _p = providerFromRepoKey(_rk)
-  return _p ? '?provider=' + encodeURIComponent(_p) : ''
-}
 const role = ref('Member')
 const metrics = ref({})
 // 模式：'list' | 'create' | 'detail'
@@ -974,7 +888,6 @@ const pipePage = ref(0)
 const detailPrSub = ref(false)
 // 编辑/创建共用
 const flowEditing = ref(false)
-const viewFlowGraph = ref(null)
 const editFlowGraph = ref(null)
 const activeFlowNodeTarget = ref(null)
 const homeSelectedSceneId = ref('')
@@ -1283,18 +1196,6 @@ async function saveHomeFlowCanvas() {
   } finally {
     homeFlowSaving.value = false
   }
-}
-
-function sceneFlowSummary(s) {
-  const pipe = (s && s.pipeline) || scenePipelines.value[s && s.id] || {}
-  const fg = pipe.flow_graph
-  if (fg && Array.isArray(fg.nodes)) {
-    const triggers = fg.nodes.filter((n) => n.kind === 'trigger').length
-    const steps = fg.nodes.filter((n) => n.kind !== 'trigger' && n.enabled !== false).length
-    const edges = Array.isArray(fg.edges) ? fg.edges.length : 0
-    return `主 Agent · ${triggers} 事件 · ${steps} 步骤 · ${edges} 连线`
-  }
-  return '主 Agent · 未配置 Flow'
 }
 
 function flowEngineLabel(target) {
@@ -1856,7 +1757,6 @@ const copyOptions = computed(() => {
 })
 // Issue #4041：选中个人（user 档）技能落库前二次确认（全仓共享个人资产风险）
 const skillConfirm = reactive({ open: false, name: '', owner: '', key: '' })
-const recDlg = reactive({ open: false, fallback: '', scenes: [], rules: [], loaded: false })
 // Issue #885: 密钥字段明文按需取回（密码二次确认）
 const revealDlg = reactive({
   open: false,
@@ -1920,8 +1820,6 @@ function t(key, vars) {
     ai_detect_busy: '识别中…',
     ai_detect_none: '未识别到需要新增的配置项',
     ai_detect_exists: '已存在同名配置项，无需重复添加',
-    prev_page: '上一页',
-    next_page: '下一页',
     please_fill: '请填入：',
     value_suffix: '的值',
     config_value: '配置值',
@@ -1960,20 +1858,11 @@ function t(key, vars) {
     add_scene: '添加场景',
     scene_name_placeholder: '请输入场景名称',
     desc_optional: '描述（可选）',
-    scene_recommend_rules: '智能推荐规则',
     copy_scene: '复制场景',
     confirm_copy_scene: '复制场景',
     copy_scene_hint: '将复制该场景的完整配置为可编辑副本，源场景不受影响。',
     copy_scene_name_label: '副本名称',
     confirm_delete_scene: '确认删除场景',
-    recommend_fallback: '兜底场景',
-    recommend_fallback_hint: '当任务无法精确匹配任何规则时，走此场景',
-    recommend_rules: '场景功能',
-    recommend_add_rule: '添加规则',
-    recommend_rules_hint: 'key 从当前仓库已应用场景中选择，value 描述什么情况下推荐使用该场景',
-    recommend_condition_value: '推荐条件',
-    recommend_fallback_required: '兜底场景不能为空',
-    recommend_rule_dup: '同一场景不能有多条规则',
     no_engine_broadcast: '暂无可用引擎，将使用广播模式',
     engines_available: '已注册引擎: {count}',
     engine_personal_scope_hint: '个人级引擎仅创建者可用',
@@ -2063,14 +1952,6 @@ function agentColor(tag) {
 }
 function agentLabel(tag) {
   return (AGENT_META[tag] || {}).label || tag
-}
-function sceneIcon(s) {
-  return SCENE_ICONS[s.id] || SCENE_ICONS[s.name] || s.icon || (s.scope === 'official' ? '⚙' : '📦')
-}
-function sceneHasSoul(s) {
-  return sceneChain(s).some(function (n) {
-    return n && !String(n.skill || '').trim() && String(n.soul || '').trim()
-  })
 }
 // 配置项智能识别：读取场景各节点技能的 SKILL.md，提取自定义变量（{{VAR}} / ${VAR} / 环境变量表），
 // 按节点对应的 agent 生成配置行（值留空，作用域=该 agent），已存在的同名配置跳过。
@@ -2567,46 +2448,7 @@ function engineModalHealthChip(e) {
   return `<span class="dbv-engbadge ${c.cls}" title="${esc(_tip)}">${esc(label)}${h.health_score != null ? ' ' + t('engine_score', { score: h.health_score }) : ''}</span>`
 }
 
-// ═══ 场景链（卡片上的技能链展示） ═══
-function sceneChain(s) {
-  const pipeline = scenePipelines.value[s.id] || {}
-  const fgNodes = pipeline.flow_graph && Array.isArray(pipeline.flow_graph.nodes)
-    ? pipeline.flow_graph.nodes.filter((n) => n && n.kind === 'agent_step' && n.enabled !== false)
-    : []
-  return fgNodes.map((n) => {
-    const cfg = n.config || {}
-    return {
-      ...n,
-      skill: n.skill || cfg.skill || '',
-      soul: n.soul || cfg.soul || '',
-      is_user_skill: !!(n.is_user_skill || cfg.is_user_skill),
-      skill_owner: n.skill_owner || cfg.skill_owner || '',
-    }
-  })
-}
-// Issue #4041：场景中心列表卡「个人技能·所有者」徽标（与节点/详情卡同口径）
-function sceneUserSkillBadge(s) {
-  const nodes = sceneChain(s)
-  const owners = []
-  nodes.forEach(function (n) {
-    if (n && n.is_user_skill) {
-      const o = n.skill_owner || '-'
-      if (owners.indexOf(o) < 0) owners.push(o)
-    }
-  })
-  if (!owners.length) return ''
-  return t('dv2.skill_user_badge', { owner: owners.join(', ') })
-}
 const SOUL_MAX_LEN = 20000
-function soulLen(node) {
-  return node && typeof node.soul === 'string' ? node.soul.length : 0
-}
-function soulText(node) {
-  return String((node && node.soul) || '').trim()
-}
-function nodeConfigured(node) {
-  return !!(String((node && node.skill) || '').trim() || soulText(node))
-}
 
 // ═══ host banner（托管自愈） ═══
 const hostBanner = computed(() => {
@@ -2742,15 +2584,6 @@ function resetNewBranchState() {
   newBranchRef.value = 'main'
 }
 const scopeViolations = reactive({})
-function resetScopeViolations(list) {
-  Object.keys(scopeViolations).forEach(function (k) {
-    delete scopeViolations[k]
-  })
-  ;(list || []).forEach(function (v) {
-    const k = (v && (v.node_id || v.node_tag)) || ''
-    if (k) scopeViolations[k] = v
-  })
-}
 // Issue #6525：Soul 编辑入口收敛进技能选择弹窗（弹窗内容区原地切换，UI 单选语义）
 function enterSoulMode() {
   skillPanel.mode = 'soul'
@@ -3147,12 +2980,6 @@ function confirmLeaveDirty() {
 }
 
 // ═══ 引擎选择弹窗 ═══
-// Issue #1208：卡片徽章命中数后端同源缓存（key=agentType|tags|repo；本地近似首帧兜底）
-const selHitCache = reactive({})
-const selHitInflight = {}
-const selHitRepo = computed(function () {
-  return dashOwner.value && dashName.value ? dashOwner.value + '/' + dashName.value : ''
-})
 function openEngineModal(agentType) {
   if (!(agentEngines.value && (agentEngines.value[agentType] || []).length)) {
     if (dashData.value && dashData.value.agent_engines) {
@@ -3518,125 +3345,6 @@ function saveAdvancedOptions() {
       app().showToast(e.detail?.message || e.message || '保存失败')
     })
 }
-// 内联编辑（名称/描述）
-// Save on blur: clicking outside the editor commits the value, same as Enter.
-// Enter already clears the editing flag, so the blur handler returns early and
-// never issues a second PUT for the same edit.
-function togglePrSubscription() {
-  const newOn = !detailPrSub.value
-  detailPrSub.value = newOn
-  API()
-    .put(
-      '/scenes/' +
-        encodeURIComponent(detail.value.id) +
-        '?repo=' +
-        encodeURIComponent(dashOwner.value + '/' + dashName.value),
-      { pr_subscription_enabled: newOn }
-    )
-    .then(function () {
-      app().showToast(newOn ? t('dv2.pr_sub_on') : t('dv2.pr_sub_off'))
-      if (detail.value) detail.value.pr_subscription_enabled = newOn
-    })
-    .catch(function (e) {
-      detailPrSub.value = !newOn
-      app().showToast(t('dv2.save_failed_prefix') + (e.detail?.message || e.message))
-    })
-}
-// 流程编辑
-function enterFlowEdit() {
-  // 进入编辑态前先给可见反馈：依赖请求失败时原来被空 catch 吞掉，
-  // 用户只看到「点了编辑没反应」（本次线上就是被 39s 的 pipeline 查询拖住）。
-  const _fail = function (e) {
-    console.error('[enterFlowEdit] 进入编辑态失败', e)
-    app().showToast((e && e.message) || t('load_failed') || '加载失败，请重试', 5000)
-  }
-  if (app() && app().showToast) app().showToast(t('loading') || '加载中...', '', 1200)
-  // 获取权威 dashData + pipeline nodes
-  API()
-    .get('/dashboard/' + dashOwner.value + '/' + dashName.value)
-    .then(function (dashData2) {
-      agents.value = dashData2.agents || []
-      agentEngines.value = dashData2.agent_engines || {}
-      // Issue #3508：进入流程编辑时刷新引擎健康双指标
-      if (detail.value && detail.value.id) loadSceneEngineHealth(detail.value.id)
-      API()
-        .get(
-          '/scenes/with-pipeline?repo=' + encodeURIComponent(dashOwner.value + '/' + dashName.value)
-        )
-        .then(function (pipeData) {
-          const sc = (pipeData.scenes || []).find(function (s) {
-            return s.id === detail.value.id
-          })
-          const rawFg = (sc && sc.pipeline && sc.pipeline.flow_graph) || buildDefaultMultiLaneFlowGraph()
-          editFlowGraph.value = JSON.parse(JSON.stringify(rawFg))
-          activeFlowNodeTarget.value = null
-          editBaseline.value = editNodesSnapshot()
-          flowEditing.value = true
-          workspaceState.dashboardEditing = true
-        })
-        .catch(function (e2) {
-          // 流程数据取不到仍允许进编辑态（用默认 Flow 画布兜底），但要留痕
-          console.warn('[enterFlowEdit] 流程节点加载失败，进入默认 Flow 编辑态', e2)
-          editFlowGraph.value = buildDefaultMultiLaneFlowGraph()
-          editBaseline.value = editNodesSnapshot()
-          flowEditing.value = true
-          workspaceState.dashboardEditing = true
-        })
-    })
-    .catch(_fail)
-}
-function saveSceneEdit() {
-  const hasFlowGraphSteps = !!(
-    editFlowGraph.value &&
-    Array.isArray(editFlowGraph.value.nodes) &&
-    editFlowGraph.value.nodes.some((n) => n && n.kind === 'agent_step' && n.enabled !== false)
-  )
-  if (!hasFlowGraphSteps) {
-    app().showToast('请至少在 Flow 画布中启用一个执行步骤')
-    return
-  }
-  const savePayload = { flow_graph: editFlowGraph.value }
-  API()
-    .put(
-      '/scenes/' +
-        encodeURIComponent(detail.value.id) +
-        '?repo=' +
-        encodeURIComponent(dashOwner.value + '/' + dashName.value),
-      savePayload
-    )
-    .then(function () {
-      workspaceState.dashboardEditing = false
-      flowEditing.value = false
-      editBaseline.value = ''
-      app().showToast(t('scene_saved'))
-      // 重新加载详情（查看模式）
-      loadSceneDetail(detail.value.id)
-      // #3355：保存后 1.5s 自动 reload——防后端缺 plugins 字段回包时插件标签
-      // 渲染丢失（对齐老版线 dashboard.js 终态行为）
-      setTimeout(function () {
-        G.window.location.reload()
-      }, 1500)
-    })
-    .catch(function (e) {
-      // Issue #1564：技能 scope 冲突 → 按后端 400 violations[] 对节点标红，就地修正
-      const viols = (e && e.detail && e.detail.violations) || []
-      if (viols.length) {
-        resetScopeViolations(viols)
-        app().showToast(
-          (e.detail && e.detail.message) ||
-            t('skill_scope_mismatch') ||
-            t('dv2.skill_scope_fix')
-        )
-        return
-      }
-      app().showToast(t('save_failed', { msg: e.detail?.message || e.message }))
-    })
-}
-function cancelSceneEdit() {
-  workspaceState.dashboardEditing = false
-  flowEditing.value = false
-  editBaseline.value = ''
-}
 // 复制场景（Issue #402）
 function copySceneFromDetail() {
   if (!copyOptions.value.length) return app().showToast('没有可复制的工作流')
@@ -3651,7 +3359,6 @@ const PIPE_SIZE = 10
 const scenePipeTotal = ref(0)
 const scenePipeActiveN = ref(0)
 const scenePipeFailedN = ref(0)
-const scenePipeHasMore = ref(false)
 const scenePipeErr = ref('')
 const scenePipeSeq = ref(0)
 const pipeTotalPages = computed(() =>
@@ -3693,8 +3400,6 @@ function loadScenePipePage(sceneId, page) {
   if (!sceneId) return
   const repo = (dashData.value && dashData.value.repo) || ''
   const bare = stripRepoPrefix(repo)
-  // 同名仓跨平台隔离：把带前缀的 repo_key 一并传给后端（缺省=历史合并行为）
-  const rkQs = String(repo).indexOf(':') > 0 ? '&repo_key=' + encodeURIComponent(repo) : ''
   if (bare.indexOf('/') < 0) return
   const p = Math.max(0, parseInt(page, 10) || 0)
   pipePage.value = p
@@ -3735,13 +3440,11 @@ function loadScenePipePage(sceneId, page) {
         const start = p * PIPE_SIZE
         scenePipes.value = mapped.slice(start, start + PIPE_SIZE)
         scenePipeTotal.value = mapped.length
-        scenePipeHasMore.value = start + PIPE_SIZE < mapped.length
         scenePipeActiveN.value = d.active_count || 0
         scenePipeFailedN.value = d.failed_count || 0
       } else {
         scenePipes.value = []
         scenePipeTotal.value = 0
-        scenePipeHasMore.value = false
         scenePipeActiveN.value = 0
         scenePipeFailedN.value = 0
       }
@@ -3808,66 +3511,6 @@ function jumpFromScenePipeline(p) {
   }
   app().nav('tasks')
 }
-// ═══ 智能推荐规则 ═══
-function openSceneRecommendModal() {
-  recDlg.open = true
-  recDlg.loaded = false
-  recDlg.fallback = ''
-  recDlg.rules = []
-  recDlg.scenes = []
-  API()
-    .get('/scenes/with-pipeline?repo=' + encodeURIComponent(dashOwner.value + '/' + dashName.value))
-    .then(function (d) {
-      const scenes = (d && d.scenes) || []
-      recDlg.scenes = scenes
-      return API().get(
-        '/repos/' + dashOwner.value + '/' + dashName.value + '/scene-recommend-config' + dashProviderQuery()
-      )
-    })
-    .then(function (cfg) {
-      if (!cfg) cfg = { fallback_scene: '', rules: [] }
-      if (cfg.fallback_scene) recDlg.fallback = cfg.fallback_scene
-      else if (recDlg.scenes.length) recDlg.fallback = recDlg.scenes[0].id
-      recDlg.rules = (cfg.rules || []).map(function (r) {
-        return { scene_id: r.scene_id, condition: r.condition }
-      })
-      recDlg.loaded = true // Issue #487：场景列表就绪前禁用添加/保存，避免空选项静默丢规则
-    })
-    .catch(function (e) {
-      app().showToast(t('dv2.load_recommend_failed') + (e.message || ''))
-    })
-}
-function saveSceneRecommend() {
-  if (!recDlg.fallback) {
-    app().showToast(t('recommend_fallback_required'))
-    return
-  }
-  const rules = []
-  const seen = {}
-  for (const r of recDlg.rules) {
-    if (r.scene_id && (r.condition || '').trim()) {
-      if (seen[r.scene_id]) {
-        app().showToast(t('recommend_rule_dup'))
-        return
-      }
-      seen[r.scene_id] = true
-      rules.push({ scene_id: r.scene_id, condition: r.condition.trim() })
-    }
-  }
-  API()
-    .put('/repos/' + dashOwner.value + '/' + dashName.value + '/scene-recommend-config' + dashProviderQuery(), {
-      fallback_scene: recDlg.fallback,
-      rules: rules,
-    })
-    .then(function () {
-      app().showToast(t('dv2.recommend_saved'))
-      recDlg.open = false
-    })
-    .catch(function (e) {
-      app().showToast(e.detail?.message || e.message || '保存失败')
-    })
-}
-
 // ═══ 生命周期 ═══
 onMounted(function () {
   // 引擎弹窗内的场景筛选下拉靠 outside-click 收起（技能面板已改弹窗，不再由这里关闭）

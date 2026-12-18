@@ -729,7 +729,7 @@ const flowPreview = computed(function () {
     const status = typeof ss.status === 'number' ? ss.status : 0
 
     let icon = 'agent'
-    let sub = '—'
+    let sub
 
     if (kind === 'trigger') {
       icon = FLOW_TRIGGER_ICONS[n.event_type] || 'bolt'

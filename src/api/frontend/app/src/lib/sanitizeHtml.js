@@ -20,6 +20,7 @@ const URL_ATTRS = new Set(['href', 'src', 'xlink:href', 'action', 'formaction'])
 
 function isUnsafeUrl(raw) {
   const val = String(raw || '')
+    // eslint-disable-next-line no-control-regex -- URL 检查前统一去除控制字符。
     .replace(/[\u0000-\u001f\u007f\s]+/g, '')
     .toLowerCase()
   return (

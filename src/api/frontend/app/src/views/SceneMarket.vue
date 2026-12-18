@@ -737,10 +737,6 @@ function skillName(sk) {
 }
 // 数字圆点/徽章配色：老代码 bgColor+'22' 十六进制拼 alpha，删除态用 var(--r)22 是非法 CSS（坑#5）
 // 这里统一改 color-mix，明暗主题都安全
-function numStyle(sk) {
-  const bg = sk.skill_deleted ? 'var(--r)' : agentMeta(sk).color || 'var(--a)'
-  return { background: 'color-mix(in srgb, ' + bg + ' 13%, transparent)', color: bg }
-}
 function badgeStyle(sk) {
   const bg = sk.skill_deleted ? 'var(--r)' : agentMeta(sk).color || 'var(--a)'
   return { background: 'color-mix(in srgb, ' + bg + ' 9%, transparent)', color: bg }

@@ -2769,10 +2769,6 @@ function openSkillPicker() {
 function pickSkill(name) {
   selectedSkill.value = name
 }
-const SKILL_SCOPE_COLORS = { official: '#6366f1', user: 'var(--g)', repo: '#f59e0b' }
-function skillScopeColor(s) {
-  return SKILL_SCOPE_COLORS[s] || '#999'
-}
 function skillScopeLabel(s) {
   const v = tt('skill_picker.scope_' + s)
   return v && v !== 'autopilot.skill_picker.scope_' + s ? v : s

@@ -2058,9 +2058,6 @@ function t(key, vars) {
   const v = G.I18N.t('observability.' + key, vars)
   return v && v !== 'observability.' + key ? v : key
 }
-const isZh = computed(function () {
-  return !!(G.I18N && G.I18N.getLang && G.I18N.getLang() === 'zh')
-})
 // Issue #701：worker/设备显示名唯一来源 runtime_credentials.name，空名统一占位「未命名设备」
 function workerDisplayName(wk) {
   const n = String((wk && wk.name) || '').trim()
