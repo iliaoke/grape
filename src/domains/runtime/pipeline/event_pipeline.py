@@ -4652,7 +4652,16 @@ def run_pipeline(raw_body: bytes, headers: dict, account: str = "",
                 )
                 else event_type
             )
-            _f_scene_id, _f_graph = find_active_repo_flow_scene(repo_key, _flow_trigger_ev)
+            _f_branch = str(
+                evt.get("branch")
+                or ((_fp_pre.get("pull_request") or {}).get("base") or {}).get("ref")
+                or ((_fp_pre.get("merge_request") or {}).get("target_branch"))
+                or ((_fp_pre.get("object_attributes") or {}).get("target_branch"))
+                or _fp_pre.get("target_branch")
+                or _fp_pre.get("branch")
+                or ""
+            ).strip()
+            _f_scene_id, _f_graph = find_active_repo_flow_scene(repo_key, _flow_trigger_ev, branch=_f_branch)
             if _f_scene_id and _f_graph:
                 _fp = _fp_pre
                 _f_issue_id = _pre_issue_id or resolve_issue_id(_fp) or evt.get("issue_id", "") or ""

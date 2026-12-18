@@ -1430,7 +1430,7 @@ def submit_feedback(body: FeedbackBody, user: dict = Depends(require_no_session_
     a2a_event = {
         "type": "user_feedback",
         "source": "chat_agent",
-        "target": "vod",
+        "target": "flow",
         "payload": {
             "source_seq": body.seq,
             "feedback_type": body.feedback_type,
@@ -2986,11 +2986,10 @@ def chat_task_status(task_id: str, user: dict = Depends(require_no_session_token
                 "source": "db"}
     return {"task_id": task_id, "status": "not_found"}
 
-import json, asyncio, hashlib, tempfile, os, threading, time
+import hashlib
 
 # direct 模式 chat 会话凭据注入（chat-direct-session-token-injection-design.md / feishu-task 版）：
 # 公共 helper 与飞书 IM 共用，防两组逻辑漂移（src/api/chat_session_env.py）。
-from src.api.chat_session_env import chat_session_env_extra
 
 def _safe_im_app_ref(app_id: str, provider: str = "") -> str:
     """日志里的 IM app 标识：Slack 的 app_id 位存 Bot Token → 只输出不可逆摘要。

@@ -57,6 +57,20 @@ def _repo_app_ids(repo_key: str) -> set:
         return set()
 
 
+def _resolve_repo_flow_context(repo_key: str) -> tuple[str, dict | None]:
+    """解析仓库下可用的 Flow 场景与画布，供群聊机器人直接接入 Flow。"""
+    try:
+        from src.domains.runtime.pipeline.flow_orchestrator import find_active_repo_flow_scene
+
+        for ev in ("manual", "issue_opened"):
+            sid, fg = find_active_repo_flow_scene(repo_key, ev)
+            if fg and isinstance(fg, dict) and fg.get("nodes"):
+                return sid, fg
+    except Exception as exc:
+        log.debug(f"Flow scene lookup unavailable (repo={repo_key}): {exc}")
+    return "", None
+
+
 def _get_vod_session(repo_key: str) -> dict | None:
     try:
         with db_lock:
@@ -74,9 +88,31 @@ def _get_vod_session(repo_key: str) -> dict | None:
             return {"id": row[0], "repo_key": row[1], "runtime_id": row[2] or 0, "backend": backend,
                     "skill": row[3] or "vod", "skill_id": row[4] or 0,
                     "app_ids": _repo_app_ids(repo_key),
-                    "repo_gitcode_token": row[5] or ""}
+                    "repo_gitcode_token": row[5] or "",
+                    "is_flow": False, "scene_id": "", "flow_graph": None}
     except Exception:
         pass
+    sid, fg = _resolve_repo_flow_context(repo_key)
+    if fg:
+        main_agent = fg.get("main_agent") or {}
+        first_step = next(
+            (n for n in (fg.get("nodes") or []) if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("enabled") is not False),
+            {},
+        )
+        return {
+            "id": f"flow:{repo_key}",
+            "repo_key": repo_key,
+            "runtime_id": 0,
+            "backend": "",
+            "skill": str(first_step.get("skill") or ""),
+            "skill_id": int(first_step.get("skill_id") or 0),
+            "app_ids": _repo_app_ids(repo_key),
+            "repo_gitcode_token": "",
+            "is_flow": True,
+            "scene_id": sid,
+            "flow_graph": fg,
+            "agent_name": str(main_agent.get("name") or "项目主 Agent"),
+        }
     return None
 
 
@@ -117,6 +153,9 @@ def _current_vod_repo(chat_id: str) -> str:
             c.execute("SELECT agent_session_id FROM vod_conversations WHERE im_chat_id=?", (chat_id,))
             row = c.fetchone()
             if row:
+                sid = str(row[0] or "")
+                if sid.startswith("flow:"):
+                    return sid[5:]
                 r2 = c.execute("SELECT repo_key FROM devops_agent_session WHERE id=?", (row[0],)).fetchone()
                 if r2:
                     return r2[0]
@@ -226,17 +265,28 @@ def _build_vod_prompt(evt: dict, skill_name: str, skill_path: str = "") -> str:
     except Exception:
         pass
 
-    _sp = skill_path or resolve_official_skill_path(skill_name) \
-        or os.path.join(SKILLS_DIR, skill_name, "SKILL.md")
-    parts.append(
-        f"## Skill: {skill_name}\n"
-        f"Skill 文件：{_sp}\n"
-        f"**必须先执行**：用 read tool 读取该 SKILL.md，并严格执行其中的指令（不得跳过读取或凭名称猜测）。\n"
-        f"SKILL.md 中如指引读取 references/ 目录下的文件，请按需读取后再执行。"
-    )
+    if skill_name:
+        _sp = skill_path or resolve_official_skill_path(skill_name) \
+            or os.path.join(SKILLS_DIR, skill_name, "SKILL.md")
+        parts.append(
+            f"## Skill: {skill_name}\n"
+            f"Skill 文件：{_sp}\n"
+            f"**必须先执行**：用 read tool 读取该 SKILL.md，并严格执行其中的指令（不得跳过读取或凭名称猜测）。\n"
+            f"SKILL.md 中如指引读取 references/ 目录下的文件，请按需读取后再执行。"
+        )
 
-    parts.append("## 角色定义")
-    parts.append(_VOD_ROLE_DEFINITION)
+    flow_prompt = str(evt.get("flow_custom_prompt") or "").strip()
+    if evt.get("is_flow"):
+        parts.append("## 角色定义")
+        parts.append(
+            "你是项目主 Agent（飞书群协作助手），负责协助团队收集反馈、创建或查询 Issue/PR 状态、解答项目流程与代码规范问题。\n"
+            "请始终使用中文简洁清晰回复；如无需主动打断群聊的纯闲聊内容，可回复 SKIP。"
+        )
+        if flow_prompt:
+            parts.append(f"## Flow 节点指令\n{flow_prompt}")
+    else:
+        parts.append("## 角色定义")
+        parts.append(_VOD_ROLE_DEFINITION)
 
     # 替换服务基址占位符：{{SERVER_URL}} = 业务 API、{{RUNTIME_SERVER_URL}} = 回连基址
     # （Issue #1577 / 架构审查 M3；worker 端会再替换一次，幂等）
@@ -251,7 +301,10 @@ def _build_vod_prompt(evt: dict, skill_name: str, skill_path: str = "") -> str:
 async def _execute_vod_agent(repo_key: str, agent_session: dict, conv: dict, evt: dict) -> str:
     runtime_session_id = conv.get("runtime_session_id", "")
     backend = agent_session.get("backend", "")
-    skill = agent_session.get("skill", "vod")
+    is_flow = bool(agent_session.get("is_flow"))
+    scene_id = str(agent_session.get("scene_id") or "")
+    flow_graph = agent_session.get("flow_graph") if isinstance(agent_session.get("flow_graph"), dict) else None
+    skill = agent_session.get("skill", "" if is_flow else "vod")
     skill_path = ""
     if agent_session.get("skill_id"):
         try:
@@ -267,12 +320,18 @@ async def _execute_vod_agent(repo_key: str, agent_session: dict, conv: dict, evt
     if not repo_token:
         # R20.17.3: token 过期短路时 VOD handler 获取空 token → 不启动 agent
         log.warning(f"VOD handler: no token for {repo_key} (expired or not configured), agent will not start")
-        return f"⚠️ 仓库 {repo_key} 的 Token 已过期，VOD Agent 无法启动，请在设置页重新绑定 Token"
+        return f"⚠️ 仓库 {repo_key} 的 Token 已过期，助手无法启动，请在设置页重新绑定 Token"
 
+    if is_flow and flow_graph:
+        first_step = next(
+            (n for n in (flow_graph.get("nodes") or []) if isinstance(n, dict) and n.get("kind") == "agent_step" and n.get("enabled") is not False),
+            {},
+        )
+        evt = dict(evt, is_flow=True, flow_custom_prompt=first_step.get("custom_prompt") or "")
     prompt = _build_vod_prompt(evt, skill, skill_path)
     from src.kernel.repo_key import workspace_repo_dir, parse_repo_key, from_repo_key
     _provider, _, _ = parse_repo_key(repo_key)
-    wsd = os.path.join(WORKSPACE_DIR, "vod", _provider or "gitcode", from_repo_key(repo_key).replace("/", "_"))
+    wsd = os.path.join(WORKSPACE_DIR, "flow" if is_flow else "vod", _provider or "gitcode", from_repo_key(repo_key).replace("/", "_"))
     os.makedirs(wsd, exist_ok=True)
 
     final_text = ""
@@ -280,9 +339,6 @@ async def _execute_vod_agent(repo_key: str, agent_session: dict, conv: dict, evt
     exit_code = -1
     _error_detail = ""
     start_time = time.time()
-    # Issue #2395：VOD 路径同样注入运行时契约四变量（ACCOUNT/GRAPE_ISSUE_ID/
-    # DEVOPS_EVENT_TYPE/GRAPE_WORK_BRANCH）。ACCOUNT=触发人账号（≠ repo_key）；
-    # ISSUE_NUMBER 供 executor 解析内部 GRAPE_ISSUE_ID，work_branch 由 executor 按场景回退。
     _contract_env = {}
     _vod_actor = str(evt.get("actor") or "").strip()
     if _vod_actor:
@@ -290,11 +346,14 @@ async def _execute_vod_agent(repo_key: str, agent_session: dict, conv: dict, evt
     _vod_issue_num = str(evt.get("issue_id") or "").lstrip("#").strip()
     if _vod_issue_num:
         _contract_env["ISSUE_NUMBER"] = _vod_issue_num
+    if scene_id:
+        _contract_env["GRAPE_SCENE_ID"] = scene_id
     from src.domains.runtime.engine.engine_select import pick_engine, engine_name
-    engine_id = pick_engine(repo_key, "vod", fallback_runtime_id=agent_session.get("runtime_id") or 0) or 0
+    target_agent_type = "coding" if is_flow else "vod"
+    engine_id = pick_engine(repo_key, target_agent_type, fallback_runtime_id=agent_session.get("runtime_id") or 0) or 0
     if not engine_id:
-        log.warning(f"[VOD agent|repo:{repo_key}] no available engine, skip")
-        return "⚠️ 无可用引擎（该仓库 VOD Agent 未配置本机直连或远端引擎），请先在 Agent 配置中设置引擎。"
+        log.warning(f"[IM repo:{repo_key}] no available engine for {target_agent_type}, skip")
+        return "⚠️ 当前仓库暂无可用引擎，请先在项目 Flow 画布或设备中心配置在线引擎。"
     _be = engine_name(engine_id) or backend
     kind = runtime_execution_kind(engine_id)
     _mu = None
@@ -308,10 +367,10 @@ async def _execute_vod_agent(repo_key: str, agent_session: dict, conv: dict, evt
                 _queue_repo_token = ""
             from src.kernel.prompt_builder import resolve_task_server_env
             tid = enqueue_task(
-                agent_session_id=f"vod:{repo_key}",
+                agent_session_id=f"{'flow' if is_flow else 'vod'}:{repo_key}",
                 runtime_id=runtime_id,
                 event_seq=None, issue_id=evt.get("issue_id", ""),
-                repo_key=repo_key, agent_type="vod", skill=skill,
+                repo_key=repo_key, agent_type=target_agent_type, skill=skill,
                 prompt=prompt, cwd=wsd,
                 runtime_session_id=runtime_session_id,
                 event_type=evt.get("type", "vod_signal"),
@@ -319,8 +378,7 @@ async def _execute_vod_agent(repo_key: str, agent_session: dict, conv: dict, evt
                 repo_gitcode_token=_queue_repo_token,
                 skill_path=skill_path or "",
                 skill_id=agent_session.get("skill_id", 0) or 0,
-                # Issue #1577：与事件/Web chat 同源注入两项服务基址，远端 VOD worker
-                # 的业务命令（issues/git-repo）免 --base-url 可用。
+                scene_id=scene_id,
                 env_extra={**resolve_task_server_env(runtime_id),
                            **chat_repo_env(repo_key), **_contract_env},
             )
@@ -485,7 +543,7 @@ async def process_vod_async(ctx: "BotContext", egress: "FeishuAsync", parsed: di
 
         if cmd == "/help":
             await egress.reply_card(ctx, msg_id,
-                "**🤖 VOD Bot 命令**\n"
+                "**🤖 项目群助手命令**\n"
                 "/repo — 列出并绑定仓库（回复编号）\n"
                 "/where — 当前位置\n"
                 "/help — 本帮助\n\n"
@@ -565,27 +623,28 @@ async def process_vod_async(ctx: "BotContext", egress: "FeishuAsync", parsed: di
             session_row = None
 
         if not session_row:
-            log.warning(f"[VOD:{ctx.name}] agent_session_id={agent_session_id} not found, auto-rebind")
-            with db_lock:
-                c = db.cursor()
-                c.execute("DELETE FROM vod_conversations WHERE im_chat_id=?", (chat_id,))
-                db.commit()
-            repos = _list_vod_repos(ctx.app_id)
-            if len(repos) == 0:
-                await egress.reply_text(ctx, msg_id, "❌ 未绑定仓库，请联系管理员配置")
-                return
-            agent_session = _get_vod_session(repos[0]["repo_key"])
-            if not agent_session:
-                await egress.reply_text(ctx, msg_id, "❌ 自动绑定失败")
-                return
-            conv = _get_or_create_conversation(chat_id, agent_session["id"])
-            agent_session_id = agent_session["id"]
-            runtime_session_id = ""
-            repo_key = repos[0]["repo_key"]
-            agent_session = {"backend": agent_session.get("backend", ""),
-                             "skill": agent_session.get("skill", "vod"),
-                             "skill_id": agent_session.get("skill_id", 0) or 0,
-                             "repo_gitcode_token": agent_session.get("repo_gitcode_token", "")}
+            _flow_sess = _get_vod_session(str(agent_session_id).replace("flow:", "", 1)) if str(agent_session_id).startswith("flow:") else None
+            if _flow_sess:
+                repo_key = _flow_sess["repo_key"]
+                agent_session = _flow_sess
+            else:
+                log.warning(f"[VOD:{ctx.name}] agent_session_id={agent_session_id} not found, auto-rebind")
+                with db_lock:
+                    c = db.cursor()
+                    c.execute("DELETE FROM vod_conversations WHERE im_chat_id=?", (chat_id,))
+                    db.commit()
+                repos = _list_vod_repos(ctx.app_id)
+                if len(repos) == 0:
+                    await egress.reply_text(ctx, msg_id, "❌ 未绑定仓库，请联系管理员配置")
+                    return
+                agent_session = _get_vod_session(repos[0]["repo_key"])
+                if not agent_session:
+                    await egress.reply_text(ctx, msg_id, "❌ 自动绑定失败")
+                    return
+                conv = _get_or_create_conversation(chat_id, agent_session["id"])
+                agent_session_id = agent_session["id"]
+                runtime_session_id = ""
+                repo_key = repos[0]["repo_key"]
         else:
             repo_key = session_row[0]
             backend = ""
@@ -609,17 +668,18 @@ async def process_vod_async(ctx: "BotContext", egress: "FeishuAsync", parsed: di
 
         reply = await _execute_vod_agent(repo_key, agent_session, {"id": 0, "runtime_session_id": runtime_session_id}, evt)
 
+        reply_title = agent_session.get("agent_name") or ("项目主 Agent" if agent_session.get("is_flow") else "VOD Agent")
         if reply == "SKIP":
             pass
         elif reply:
-            await egress.reply_card(ctx, msg_id, reply[:MAX_REPLY_CHARS], title="VOD Agent", template="green")
+            await egress.reply_card(ctx, msg_id, reply[:MAX_REPLY_CHARS], title=reply_title, template="green")
         else:
-            await egress.reply_card(ctx, msg_id, "⚠️ 处理完成但未生成回复，请稍后重试或换个说法。", title="VOD Agent", template="green")
+            await egress.reply_card(ctx, msg_id, "⚠️ 处理完成但未生成回复，请稍后重试或换个说法。", title=reply_title, template="green")
 
     except Exception as e:
         log.error(f"[VOD:{ctx.name}] process error: {e}")
         try:
             if msg_id:
                 await egress.reply_text(ctx, msg_id, "❌ 处理消息时出错")
-        except:
+        except Exception:
             pass

@@ -30,6 +30,7 @@ from src.domains.runtime.pipeline.flow_graph import (
     has_custom_flow_graph,
     normalize_flow_graph,
     parse_agent_route_decision,
+    resolve_branch_flow_graph,
     resolve_downstream_steps,
     resolve_flow_targets_for_event,
     run_flow_downstream_actions,
@@ -64,8 +65,8 @@ from src.domains.runtime.pipeline.flow_state import (
 
 log = logging.getLogger("devops-bot")
 
-def resolve_flow_graph_for_scene(repo_key: str, scene_id: str) -> dict | None:
-    """按 scene_id 加载规范化后的 Flow 图（兼容 builtin 内置图与自定义画布）。"""
+def resolve_flow_graph_for_scene(repo_key: str, scene_id: str, branch: str = "") -> dict | None:
+    """按 scene_id（及可选分支）加载规范化后的 Flow 图（兼容 builtin 内置图与自定义画布）。"""
     sid = str(scene_id or "").strip()
     if not sid:
         return None
@@ -77,15 +78,16 @@ def resolve_flow_graph_for_scene(repo_key: str, scene_id: str) -> dict | None:
 
     sc_cfg = get_pipeline_config(sid, repo_key=repo_key)
     if has_custom_flow_graph(sc_cfg):
-        return normalize_flow_graph(sc_cfg.get("flow_graph"))
+        target_branch = str(branch or sc_cfg.get("work_branch") or "").strip()
+        return resolve_branch_flow_graph(sc_cfg.get("flow_graph"), branch=target_branch)
     return None
 
 
-def find_active_repo_flow_scene(repo_key: str, event_type: str) -> tuple[str, dict | None]:
+def find_active_repo_flow_scene(repo_key: str, event_type: str, branch: str = "") -> tuple[str, dict | None]:
     """查询仓库下匹配指定触发事件的 Flow 场景；仅在仓库无任何自定义画布时回落内置 Flow 图。"""
     if not repo_key or not event_type:
         return "", None
-    sid, fg, has_custom = _find_custom_repo_flow_scene(repo_key, event_type)
+    sid, fg, has_custom = _find_custom_repo_flow_scene(repo_key, event_type, branch=branch)
     if fg:
         return sid, fg
     if has_custom:
@@ -96,7 +98,7 @@ def find_active_repo_flow_scene(repo_key: str, event_type: str) -> tuple[str, di
     return "", None
 
 
-def _find_custom_repo_flow_scene(repo_key: str, event_type: str) -> tuple[str, dict | None, bool]:
+def _find_custom_repo_flow_scene(repo_key: str, event_type: str, branch: str = "") -> tuple[str, dict | None, bool]:
     import json
     has_custom = False
     try:
@@ -105,21 +107,26 @@ def _find_custom_repo_flow_scene(repo_key: str, event_type: str) -> tuple[str, d
         if "flow_graph_json" not in cols:
             return "", None, False
         order_sql = "ORDER BY is_pinned DESC, updated_at DESC" if "is_pinned" in cols else "ORDER BY id DESC"
+        work_branch_col = ", work_branch" if "work_branch" in cols else ""
         fdb, flock = _pc_db()
         with flock:
             cur = fdb.cursor()
             cur.execute(
-                f"SELECT scene_id, flow_graph_json FROM devops_pipeline_scene "
+                f"SELECT scene_id, flow_graph_json{work_branch_col} FROM devops_pipeline_scene "
                 f"WHERE repo_key=? AND is_active=1 AND flow_graph_json != '' {order_sql}",
                 (repo_key,),
             )
             rows = cur.fetchall()
-        for sid, raw_fg in rows:
+        for row in rows:
+            sid = row[0]
+            raw_fg = row[1]
+            row_branch = str(row[2] or "").strip() if len(row) > 2 else ""
             try:
                 parsed = json.loads(raw_fg) if isinstance(raw_fg, str) else raw_fg
                 if not isinstance(parsed, dict) or not parsed.get("nodes"):
                     continue
-                fg = normalize_flow_graph(parsed)
+                target_branch = str(branch or row_branch or "").strip()
+                fg = resolve_branch_flow_graph(parsed, branch=target_branch)
                 has_custom = True
             except Exception:
                 continue
@@ -460,7 +467,8 @@ def resolve_task_flow_info(
             from src.domains.mgmt.pipeline_config import get_pipeline_config
             sc_cfg = get_pipeline_config(sid, repo_key=repo_key)
             if has_custom_flow_graph(sc_cfg):
-                return True, sc_cfg.get("flow_graph"), sid, step
+                target_branch = str(payload.get("branch") or payload.get("target_branch") or sc_cfg.get("work_branch") or "").strip()
+                return True, resolve_branch_flow_graph(sc_cfg.get("flow_graph"), branch=target_branch), sid, step
     except Exception as exc:
         log.debug(f"resolve_task_flow_info skipped: {exc}")
     return True, build_builtin_flow_graph(), BUILTIN_FLOW_SCENE_ID, step

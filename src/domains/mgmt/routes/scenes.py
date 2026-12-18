@@ -649,56 +649,6 @@ def list_scenes_with_pipeline(user: dict = Depends(get_current_user_or_api_key),
     return {"scenes": result, "total": _total}
 
 
-class PinSceneRequest(BaseModel):
-    pinned: bool
-
-@router.post("/{scene_id}/pin", operation_id="scenes_pin", summary="Pin scene", description="Sets the repo-shared pinned state of a scene (pinned scenes sort first, ordered by pinned_at desc).")
-def pin_scene(scene_id: str, body: PinSceneRequest, request: Request,
-              user: dict = Depends(require_no_session_token), repo: str = ""):
-    """设置/取消场景置顶（仓库共享，不区分用户）。
-
-    Issue #1735 复审（MR !1145 Critical-2 / Medium-1）：
-    - 必须带仓库上下文：repo_key 为空时直接 400，禁止落到 `repo_key=''` 的全局/官方行；
-    - 访问权无条件校验（不再以 repo_key 非空为前提）；
-    - 写操作落 audit_logs（scene_pin），可按 actor/target 追溯。
-    [rebase 并入 2026-11-12] 基线 #1735 端点（我方 c4 解算时误随重复块丢弃）。
-    """
-    from src.api.pipeline_config import set_scene_pinned, _query_scene_by_id
-    from src.api.deps import check_repo_access
-
-    repo_key = ""
-    if repo:
-        repo_key = _resolve_repo_key(repo)
-    else:
-        try:
-            _repo = app_current_repo()
-            if _repo:
-                repo_key = _resolve_repo_key(f"{_repo.get('owner','')}/{_repo.get('name','')}")
-        except Exception:
-            pass
-
-    if not repo_key:
-        raise HTTPException(status_code=400, detail={
-            "code": 400, "message": "请指定仓库（--repo owner/repo）；置顶状态按仓库共享，不接受空仓库上下文"})
-    check_repo_access(user, repo_key)
-
-    existing = _query_scene_by_id(scene_id, repo_key=repo_key)
-    if not existing:
-        raise HTTPException(status_code=404, detail={"code": 404, "message": "场景不存在"})
-
-    # 存在性已校验；MySQL 对「值未变」的 UPDATE 返回 changed=0，不能据此再判 404
-    set_scene_pinned(scene_id, repo_key, body.pinned)
-
-    from src.domains.mgmt.auth import audit as auth_audit
-    auth_audit.log_audit(
-        "scene_pin", operator_id=user.get("id") or 0,
-        ip=(request.client.host if request and request.client else ""),
-        detail={"scene_id": scene_id, "repo_key": repo_key, "pinned": bool(body.pinned)})
-    log.info(f"Scene pinned: id={scene_id} pinned={body.pinned} by user={user.get('id')}")
-    return {"message": "置顶状态已更新", "scene_id": scene_id,
-            "is_pinned": 1 if body.pinned else 0}
-
-
 def _engine_health_entry(runtime_id, node_tag: str) -> dict:
     """单引擎结构化健康条目（Issue #3508）：{id, name, health_score, reachability, reason, node}。
 
@@ -2514,7 +2464,9 @@ def list_repo_branches(owner: str, repo: str, provider: str = "", repo_key: str 
                 # 直接入统一分流，不再拼 RuntimeError 中转（原文不进响应体）
                 _err = data
                 break
-            if not isinstance(data, list) or not data:
+            if not isinstance(data, list):
+                raise ValueError("Expected a branch list from the Git provider")
+            if not data:
                 break
             for b in data:
                 branches.append({
@@ -2535,7 +2487,12 @@ def list_repo_branches(owner: str, repo: str, provider: str = "", repo_key: str 
             log_prefix=_log_prefix,
             retry_hint="可稍后重试；若持续失败请确认仓库地址与 Token 权限")
 
-    payload = {"branches": branches, "truncated": bool(truncated)}
+    try:
+        default_branch = _client.get_default_branch()
+    except Exception:
+        log.warning("Could not load the default branch for %s", _rk, exc_info=True)
+        default_branch = ""
+    payload = {"branches": branches, "default_branch": default_branch, "truncated": bool(truncated)}
     _branches_cache_put(_cache_key, payload)
     return {**payload, "cached": False}
 
@@ -2867,7 +2824,10 @@ def update_market_scene(market_id: int, body: UpdateMarketSceneRequest,
         log.warning(f"update_market_scene: rebuild scene_skill_ref failed: {e}")
 
     log.info(f"Market scene updated: id={market_id} by user={user.get('id')}")
-    return {"message": "场景更新成功"}
+    result = {"message": "场景更新成功"}
+    if _norm_flow_graph is not None:
+        result["flow_graph"] = _norm_flow_graph
+    return result
 
 @router.delete("/market/{market_id}", operation_id="scenes_market_delete", summary="Delete market scene", description="Hard-deletes a custom market scene (scope != official).")
 def delete_market_scene(market_id: int, user: dict = Depends(require_no_session_token)):
@@ -3288,6 +3248,133 @@ def poll_scene_custom_env(scene_id: str, job_id: str, repo: str = "",
     if job.get("result"):
         out.update(job["result"])
     return out
+
+
+_BRANCH_CANVAS_PREFIX = "branch-canvas-"
+
+
+def _branch_canvas_repo(repo: str, user: dict) -> str:
+    from src.api.deps import check_repo_access
+
+    repo_key = _resolve_scene_repo_key(repo, user)
+    if not repo_key:
+        raise HTTPException(status_code=400, detail="请选择仓库")
+    check_repo_access(user, repo_key)
+    return repo_key
+
+
+@router.post("/branch-canvases/reconcile", operation_id="scenes_reconcile_branch_canvases",
+             dependencies=[Depends(require_no_session_token)])
+def reconcile_branch_canvases(repo: str, user: dict = Depends(require_org_member)):
+    from src.domains.mgmt.pipeline_config import _db, _get_scene_columns, invalidate_scene_cache
+    from src.kernel.repo_key import parse_repo_key
+
+    repo_key = _branch_canvas_repo(repo, user)
+    provider, owner, name = parse_repo_key(repo_key)
+    db, lock = _db()
+    candidates = []
+    if "flow_graph_json" in _get_scene_columns():
+        with lock:
+            cursor = db.cursor()
+            cursor.execute(
+                "SELECT scene_id, flow_graph_json, updated_at FROM devops_pipeline_scene "
+                "WHERE repo_key=? AND is_active=1 AND scene_id LIKE ?",
+                (repo_key, _BRANCH_CANVAS_PREFIX + "%"),
+            )
+            candidates = cursor.fetchall()
+
+    result = list_repo_branches(owner, name, provider=provider, repo_key=repo_key, refresh=1, user=user)
+    remote = {branch["name"] for branch in result["branches"]}
+    deleted = []
+    # The default branch confirms that the complete listing describes a live repository.
+    if not candidates or result["truncated"] or not result["default_branch"] or result["default_branch"] not in remote:
+        return {**result, "deleted_canvases": deleted}
+
+    with lock:
+        try:
+            cursor = db.cursor()
+            for scene_id, raw, updated_at in candidates:
+                branch = json.loads(raw or "{}").get("active_branch")
+                if not branch or branch in remote:
+                    continue
+                cursor.execute(
+                    "DELETE FROM devops_pipeline_scene "
+                    "WHERE repo_key=? AND scene_id=? AND is_active=1 AND updated_at=?",
+                    (repo_key, scene_id, updated_at),
+                )
+                if cursor.rowcount:
+                    deleted.append({"id": scene_id, "branch": branch})
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+    for canvas in deleted:
+        invalidate_scene_cache(canvas["id"], repo_key)
+    return {**result, "deleted_canvases": deleted}
+
+
+@router.get("/branch-canvases", operation_id="scenes_branch_canvases")
+def list_branch_canvases(repo: str, user: dict = Depends(get_current_user_or_api_key)):
+    from src.domains.mgmt.pipeline_config import _db, _get_scene_columns
+
+    repo_key = _branch_canvas_repo(repo, user)
+    if "flow_graph_json" not in _get_scene_columns():
+        return {"canvases": {}}
+    db, lock = _db()
+    with lock:
+        cursor = db.cursor()
+        cursor.execute(
+            "SELECT scene_id, flow_graph_json FROM devops_pipeline_scene "
+            "WHERE repo_key=? AND is_active=1 AND scene_id LIKE ?",
+            (repo_key, _BRANCH_CANVAS_PREFIX + "%"),
+        )
+        rows = cursor.fetchall()
+
+    canvases = {}
+    for scene_id, raw in rows:
+        graph = json.loads(raw or "{}")
+        if graph.get("active_branch"):
+            canvases[graph["active_branch"]] = {"id": scene_id, "flow_graph": graph}
+    return {"canvases": canvases}
+
+
+@router.put("/branch-canvases", operation_id="scenes_save_branch_canvas",
+            dependencies=[Depends(require_no_session_token)])
+def save_branch_canvas(repo: str, branch: str, flow_graph: dict,
+                       user: dict = Depends(require_org_member)):
+    from hashlib import sha256
+
+    from src.domains.mgmt.pipeline_config import (
+        _flow_step_nodes, _query_scene_by_id, create_custom_scene, update_custom_scene,
+    )
+    from src.domains.runtime.pipeline.flow_graph import normalize_flow_graph, validate_flow_graph
+
+    repo_key = _branch_canvas_repo(repo, user)
+    branch = branch.strip()
+    if not branch or not flow_graph.get("nodes") or "branch_graphs" in flow_graph:
+        raise HTTPException(status_code=400, detail="请选择分支并添加工作流")
+    graph = normalize_flow_graph({**flow_graph, "active_branch": branch})
+    valid, errors = validate_flow_graph(graph)
+    if not valid:
+        raise HTTPException(status_code=400, detail="；".join(errors))
+    scene_id = _BRANCH_CANVAS_PREFIX + sha256(f"{repo_key}\0{branch}".encode()).hexdigest()[:32]
+    nodes = _flow_step_nodes({"flow_graph": graph})
+    user_id = user.get("id") or 0
+    _validate_scene_nodes(nodes, require_configured=False)
+    _validate_scene_skill_scope(nodes, repo_key, scene_id=scene_id, operator_id=user_id)
+    updated = dict(scene_id=scene_id, repo_key=repo_key, nodes=nodes, user_id=user_id, flow_graph=graph)
+    if _query_scene_by_id(scene_id, repo_key=repo_key):
+        update_custom_scene(**updated)
+    else:
+        try:
+            create_custom_scene(**updated, name=branch, description="",
+                                created_by=user.get("username") or "", work_branch=branch)
+        except Exception as exc:
+            if not any(marker in str(exc).lower() for marker in ("unique", "duplicate")):
+                raise
+            update_custom_scene(**updated)
+    return {"id": scene_id, "flow_graph": graph}
 
 
 @router.get("/{scene_id}", operation_id="scenes_detail", summary="Get scene detail", description="Scene detail with nodes + engine info. Dual: user (JWT/API key) and session token (tk_, agent reads its current scene pipeline on demand). Issue #4502: accepts optional `issue_number` (issue context, e.g. `4502` / `#4502`) and resolves the Issue-bound scene (same source as a2a handoff: get_issue_scene -> get_pipeline_config); scene_id=`auto|current|issue` resolves to the Issue's effective scene. Failures are distinguishable (non-bare 404): scene_not_found (404), scene_no_binding (409), scene_forbidden (403), each with an `alternative` hint (use issues detail pipeline.segments / pass --repo). Existing scene_id direct lookup semantics are preserved (direct hit wins). Issue #1721/#1758/#4041: each node additionally exposes resolvable (bool), skill_scope, skill_owner, is_user_skill and scope_check{ok,skill,actual_scope,skill_scope,owner,is_user_skill,expected_scope,reason} under the single judge (scene_skill_scope.evaluate). Issue #4041: a user-scope skill with a valid explicit skill_id is allowed (resolvable=true, is_user_skill=true) because the whole repo shares that personal asset; name-only user-scope skills are still rejected and an invalid/inactive skill_id falls back to name resolution. Issue #3582: `nodes` is the full scene definition (including disabled/unresolvable nodes) for display and diagnosis; the dispatchable set is `available_nodes` / `valid_targets` (same resolver as a2a handoff, so every listed target is accepted without 409). `valid_targets` contains each valid node's dispatchable role names — any name among the node id or display tag that falls in the platform dispatchable agent whitelist (org/legacy scenes: id=org_*/tag=issue yields `issue`), matching exactly what POST /api/a2a accepts.")
@@ -3941,6 +4028,8 @@ def create_scene(body: CreateSceneRequest, user: dict = Depends(require_org_memb
     _upgrade_scene_nodes_uid(nodes_json)
 
     scene_id = body.scene_id or str(uuid.uuid4())
+    if scene_id.startswith(_BRANCH_CANVAS_PREFIX):
+        raise HTTPException(status_code=400, detail="请在分支画布中保存工作流")
     # Issue #3943：创建路径同样校验关联仓库权限/上限，避免绕过 advanced-options 的 403。
     # 校验必须在任何审计/落库副作用之前，否则被拒请求仍会留下审计行。
     _linked_repos = _normalize_linked_repos(user, body.linked_repos or [])
@@ -3982,7 +4071,7 @@ def create_scene(body: CreateSceneRequest, user: dict = Depends(require_org_memb
             repo_key=repo_key, nodes=nodes_json, created_by=user.get("username") or "",
             icon=body.icon or "", scene_type="standard",
             pr_subscription_enabled=1 if body.pr_subscription_enabled else 0,
-            linked_repos=_linked_repos, user_id=user.get("id") or 0)
+            linked_repos=_linked_repos, user_id=user.get("id") or 0, flow_graph=_fg_norm)
     except Exception as e:
         err_upper = str(e).upper()
         if "UNIQUE" in err_upper or "DUPLICATE" in err_upper:
@@ -3992,25 +4081,10 @@ def create_scene(body: CreateSceneRequest, user: dict = Depends(require_org_memb
     log.info(f"Scene created: id={scene_id} repo={repo_key} by user={user.get('id')}")
     # MR !3108 架构复审 C-2：linked_repos 写入留痕（成功路径，与 scene_copy 同口径）
     _audit_scene_linked_repos_set("create", scene_id, repo_key, _linked_repos, user, request)
+    result = {"scene_id": scene_id, "db_id": db_id, "message": "场景创建成功"}
     if _fg_norm is not None:
-        try:
-            from src.domains.mgmt.pipeline_config import (
-                _db as _pc_db,
-                _ensure_flow_graph_column,
-                invalidate_scene_cache,
-            )
-            _fdb, _flock = _pc_db()
-            with _flock:
-                _fc = _fdb.cursor()
-                if _ensure_flow_graph_column(_fdb, _fc):
-                    _fc.execute(
-                        "UPDATE devops_pipeline_scene SET flow_graph_json=? WHERE scene_id=? AND repo_key=? AND is_active=1",
-                        (json.dumps(_fg_norm, ensure_ascii=False), scene_id, repo_key))
-                    _fdb.commit()
-            invalidate_scene_cache(scene_id=scene_id, repo_key=repo_key)
-        except Exception as _fge:
-            log.warning(f"create_scene: save flow_graph failed: {_fge}")
-    return {"scene_id": scene_id, "db_id": db_id, "message": "场景创建成功"}
+        result["flow_graph"] = _fg_norm
+    return result
 
 def _scene_copy_source_meta(scene_id: str, repo_key: str):
     """读取复制源场景的 created_by / advanced_options / icon（列缺失时降级为空）。
@@ -4464,6 +4538,9 @@ def update_scene(scene_id: str, body: UpdateSceneRequest, user: dict = Depends(r
     if not existing:
         raise HTTPException(status_code=404, detail={"code": 404, "message": f"场景 '{scene_id}' 不存在"})
 
+    if scene_id.startswith(_BRANCH_CANVAS_PREFIX) and body.flow_graph is not None:
+        raise HTTPException(status_code=400, detail="请在分支画布中保存工作流")
+
     nodes_json = [n.model_dump() for n in body.nodes]
     _norm_flow_graph = None
     if body.flow_graph is not None:
@@ -4560,33 +4637,10 @@ def update_scene(scene_id: str, body: UpdateSceneRequest, user: dict = Depends(r
     # None=不更新不落审计行，避免噪音放大）
     if _linked_repos is not None:
         _audit_scene_linked_repos_set("update", scene_id, repo_key, _linked_repos, user, request)
-    return {"message": "场景更新成功"}
-
-@router.delete("/{scene_id}", operation_id="scenes_delete", summary="Delete scene", description="Deletes a custom scene (soft delete; official undeletable).")
-def delete_scene(scene_id: str, user: dict = Depends(require_no_session_token), repo: str = ""):
-    """删除自定义场景（软删除，官方场景不可删除）"""
-    from src.api.pipeline_config import delete_custom_scene, _query_scene_by_id
-    from src.kernel.repo_key import to_repo_key
-
-    repo_key = ""
-    if repo:
-        repo_key = _resolve_repo_key(repo)
-    else:
-        try:
-            _repo = app_current_repo()
-            if _repo:
-                repo_key = _resolve_repo_key(f"{_repo.get('owner','')}/{_repo.get('name','')}")
-        except Exception:
-            pass
-
-    existing = _query_scene_by_id(scene_id, repo_key=repo_key)
-    if not existing:
-        raise HTTPException(status_code=404, detail={"code": 404, "message": f"场景 '{scene_id}' 不存在"})
-
-    delete_custom_scene(scene_id=scene_id, repo_key=repo_key)
-
-    log.info(f"Scene deleted: id={scene_id} by user={user.get('id')}")
-    return {"message": "场景已删除"}
+    result = {"message": "场景更新成功"}
+    if _norm_flow_graph is not None:
+        result["flow_graph"] = _norm_flow_graph
+    return result
 
 def _collect_scene_skill_scope_violations(nodes: list, repo_key: str,
                                           expected_scope: str = "repo",
@@ -5571,6 +5625,12 @@ def save_advanced_options(scene_id: str, body: AdvancedOptionsRequest,
     # 校验 work_branch 非空（强制字段）
     if not body.work_branch or not body.work_branch.strip():
         raise HTTPException(status_code=400, detail={"code": 400, "message": "工作分支不能为空"})
+    if scene_id.startswith(_BRANCH_CANVAS_PREFIX):
+        existing = _query_scene_by_id(scene_id, repo_key=repo_key)
+        graph = (existing or {}).get("flow_graph") or {}
+        if body.work_branch.strip() != graph.get("active_branch"):
+            raise HTTPException(status_code=400, detail="分支画布不能移动到其他分支")
+
 
     # 校验场景存在
     existing = _query_scene_by_id(scene_id, repo_key=repo_key)
@@ -5745,58 +5805,6 @@ def save_advanced_options(scene_id: str, body: AdvancedOptionsRequest,
     # MR !3108 架构复审 C-2：linked_repos 写入留痕（成功路径，PUT 全量覆盖语义）
     _audit_scene_linked_repos_set("advanced_options", scene_id, repo_key, _linked_repos, user)
     return {"message": "高级选项已保存"}
-
-class SceneDeployUrlBody(BaseModel):
-    deploy_url: str = ""
-
-def _scene_deploy_url_guard(scene_id: str, repo: str, user: dict) -> str:
-    """场景级 deploy-url 端点公共前置：repo 解析 + 归属校验，返回 repo_key。"""
-    repo_key = ""
-    if repo:
-        repo_key = _resolve_repo_key(repo)
-    if not repo_key:
-        raise HTTPException(status_code=400, detail={"code": 400, "message": "需要选择仓库"})
-    from src.api.deps import check_repo_access
-    check_repo_access(user, repo_key)
-    return repo_key
-
-@router.get("/{scene_id}/deploy-url", operation_id="scenes_deploy_url_get", summary="Get scene deployment URL", description="Returns the scene-level access URL registered on the scene detail page.")
-def get_scene_deploy_url(scene_id: str, user: dict = Depends(require_no_session_token), repo: str = ""):
-    """获取场景级访问地址（每场景独立一条；不影响需求中心仓库级 deploy_url）"""
-    from src.kernel.session_manager import db, db_lock
-    repo_key = _scene_deploy_url_guard(scene_id, repo, user)
-    try:
-        with db_lock:
-            c = db.cursor()
-            c.execute(
-                "SELECT deploy_url FROM devops_pipeline_scene "
-                "WHERE scene_id=? AND repo_key=? AND is_active=1 LIMIT 1",
-                (scene_id, repo_key))
-            row = c.fetchone()
-    except Exception:
-        row = None
-    return {"deploy_url": (row[0] if row else "") or ""}
-
-@router.put("/{scene_id}/deploy-url", operation_id="scenes_deploy_url_set", summary="Set scene deployment URL", description="Registers/updates the scene-level access URL (validated like the repo deploy URL).")
-def set_scene_deploy_url(scene_id: str, body: SceneDeployUrlBody,
-                         user: dict = Depends(require_no_session_token), repo: str = ""):
-    """登记/编辑场景级访问地址（校验与需求中心一致：http(s) 前缀 + ≤512；空串清除）"""
-    from src.kernel.session_manager import db, db_lock
-    # 复用 #446 的 XSS 防护校验（与 src/domains/mgmt/routes/repos.py set_deploy_url 同一规则）
-    from src.domains.mgmt.routes.repos import _validate_deploy_url
-    deploy_url = _validate_deploy_url(body.deploy_url)
-    repo_key = _scene_deploy_url_guard(scene_id, repo, user)
-    with db_lock:
-        c = db.cursor()
-        c.execute(
-            "UPDATE devops_pipeline_scene SET deploy_url=? "
-            "WHERE scene_id=? AND repo_key=? AND is_active=1",
-            (deploy_url, scene_id, repo_key))
-        if c.rowcount == 0:
-            raise HTTPException(status_code=404, detail={"code": 404, "message": f"场景 '{scene_id}' 不存在或未激活"})
-        db.commit()
-    log.info(f"Scene deploy url saved: scene={scene_id} repo={repo_key}")
-    return {"message": "场景访问地址已更新", "deploy_url": deploy_url}
 
 # ── Issue #501：单场景引擎在线状态（按需探测，从 with-pipeline 抽出） ──────────
 # 由 weekly-10 迁入（原实现 src/api/routes/scenes.py）。

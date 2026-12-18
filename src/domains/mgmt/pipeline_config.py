@@ -1370,12 +1370,23 @@ def fill_scene_nodes_skill_id(nodes: list, repo_key: str = "", user_id: int = 0,
     return out
 
 
+def _verify_scene_graph(cursor, scene_id: str, repo_key: str, expected: dict) -> None:
+    cursor.execute(
+        "SELECT flow_graph_json FROM devops_pipeline_scene "
+        "WHERE scene_id=? AND repo_key=? AND is_active=1",
+        (scene_id, repo_key),
+    )
+    row = cursor.fetchone()
+    if not row or json.loads(row[0] or "null") != expected:
+        raise RuntimeError("画布写入校验失败，请重新加载场景后重试")
+
+
 def create_custom_scene(scene_id: str, name: str, description: str,
                         repo_key: str, nodes: list, onboarding: str = "repo-onboarding",
                         display_name: str = "", created_by: str = "", icon: str = "",
                         scene_type: str = "standard", pr_subscription_enabled: int = 0,
                         linked_repos: list = None, user_id: int = 0,
-                        flow_graph: dict = None) -> int:
+                        flow_graph: dict = None, work_branch: str = "") -> int:
     """Create or reactivate a repo-scoped custom scene in DB. Returns DB id."""
     db, lock = _db()
     # Issue #3914 E：存名必存 id；Issue #5187：user_id 供显式 user 档绑定回填判定 owner
@@ -1390,54 +1401,67 @@ def create_custom_scene(scene_id: str, name: str, description: str,
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc).isoformat()
     with lock:
-        c = db.cursor()
-        has_fg_col = False
-        if flow_graph_json:
-            has_fg_col = _ensure_flow_graph_column(db, c)
-        # Check if record exists (硬删除后不会有 is_active=0 残留)
-        c.execute(
-            "SELECT id FROM devops_pipeline_scene WHERE scene_id=? AND repo_key=? LIMIT 1",
-            (scene_id, repo_key))
-        existing = c.fetchone()
-        if existing:
-            # 已存在 → 更新
+        try:
+            c = db.cursor()
+            has_fg_col = False
+            if flow_graph_json:
+                has_fg_col = _ensure_flow_graph_column(db, c)
+                if not has_fg_col:
+                    raise RuntimeError("画布存储字段不可用")
+            # Check if record exists (硬删除后不会有 is_active=0 残留)
             c.execute(
-                "UPDATE devops_pipeline_scene SET name=?, description=?, nodes_json=?, onboarding=?, is_active=1, updated_at=? WHERE id=?",
-                (name, description, nodes_json, onboarding, now, existing[0]))
+                "SELECT id FROM devops_pipeline_scene WHERE scene_id=? AND repo_key=? LIMIT 1",
+                (scene_id, repo_key))
+            existing = c.fetchone()
+            if existing:
+                # 已存在 → 更新
+                c.execute(
+                    "UPDATE devops_pipeline_scene SET name=?, description=?, nodes_json=?, onboarding=?, is_active=1, updated_at=? WHERE id=?",
+                    (name, description, nodes_json, onboarding, now, existing[0]))
+                if has_fg_col and flow_graph_json:
+                    c.execute(
+                        "UPDATE devops_pipeline_scene SET flow_graph_json=? WHERE id=?",
+                        (flow_graph_json, existing[0]),
+                    )
+                _try_set_display_name(c, existing[0], display_name or name)
+                _try_set_created_by(c, existing[0], created_by)
+                _try_set_icon(c, existing[0], icon)
+                _try_set_scene_type(c, existing[0], scene_type)
+                _try_set_pr_sub_enabled(c, existing[0], pr_subscription_enabled)
+                _try_set_linked_repos(c, existing[0], linked_repos_json)
+                if flow_graph_json:
+                    _verify_scene_graph(c, scene_id, repo_key, json.loads(flow_graph_json))
+                db.commit()
+                invalidate_scene_cache(scene_id, repo_key)
+                return existing[0]
+            # Insert new record
+            c.execute(
+                "INSERT INTO devops_pipeline_scene (scene_id, name, description, repo_key, nodes_json, onboarding, is_active, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,1,?,?)",
+                (scene_id, name, description, repo_key, nodes_json, onboarding, now, now))
+            new_id = c.lastrowid
             if has_fg_col and flow_graph_json:
                 c.execute(
                     "UPDATE devops_pipeline_scene SET flow_graph_json=? WHERE id=?",
-                    (flow_graph_json, existing[0]),
+                    (flow_graph_json, new_id),
                 )
-            _try_set_display_name(c, existing[0], display_name or name)
-            _try_set_created_by(c, existing[0], created_by)
-            _try_set_icon(c, existing[0], icon)
-            _try_set_scene_type(c, existing[0], scene_type)
-            _try_set_pr_sub_enabled(c, existing[0], pr_subscription_enabled)
-            _try_set_linked_repos(c, existing[0], linked_repos_json)
+            if work_branch:
+                c.execute("UPDATE devops_pipeline_scene SET advanced_options=? WHERE id=?",
+                          (json.dumps({"work_branch": work_branch}, ensure_ascii=False), new_id))
+            _try_set_display_name(c, new_id, display_name or name)
+            _try_set_created_by(c, new_id, created_by)
+            _try_set_icon(c, new_id, icon)
+            _try_set_scene_type(c, new_id, scene_type)
+            _try_set_pr_sub_enabled(c, new_id, pr_subscription_enabled)
+            _try_set_linked_repos(c, new_id, linked_repos_json)
+            if flow_graph_json:
+                _verify_scene_graph(c, scene_id, repo_key, json.loads(flow_graph_json))
             db.commit()
             invalidate_scene_cache(scene_id, repo_key)
-            return existing[0]
-        # Insert new record
-        c.execute(
-            "INSERT INTO devops_pipeline_scene (scene_id, name, description, repo_key, nodes_json, onboarding, is_active, created_at, updated_at) "
-            "VALUES (?,?,?,?,?,?,1,?,?)",
-            (scene_id, name, description, repo_key, nodes_json, onboarding, now, now))
-        new_id = c.lastrowid
-        if has_fg_col and flow_graph_json:
-            c.execute(
-                "UPDATE devops_pipeline_scene SET flow_graph_json=? WHERE id=?",
-                (flow_graph_json, new_id),
-            )
-        _try_set_display_name(c, new_id, display_name or name)
-        _try_set_created_by(c, new_id, created_by)
-        _try_set_icon(c, new_id, icon)
-        _try_set_scene_type(c, new_id, scene_type)
-        _try_set_pr_sub_enabled(c, new_id, pr_subscription_enabled)
-        _try_set_linked_repos(c, new_id, linked_repos_json)
-        db.commit()
-        invalidate_scene_cache(scene_id, repo_key)
-        return new_id
+            return new_id
+        except Exception:
+            db.rollback()
+            raise
 
 
 def create_org_scene(scene_id: str, org_name: str, repo_key: str,
@@ -1658,100 +1682,43 @@ def update_custom_scene(scene_id: str, repo_key: str,
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc).isoformat()
     with lock:
-        c = db.cursor()
-        sets = ["nodes_json=?", "updated_at=?"]
-        params = [nodes_json, now]
-        if flow_graph is not None and _ensure_flow_graph_column(db, c):
-            sets.append("flow_graph_json=?")
-            params.append(json.dumps(flow_graph, ensure_ascii=False))
-        if name:  # 空字符串不覆盖已有名称
-            sets.append("name=?")
-            params.append(name)
-            sets.append("display_name=?")
-            params.append(name)
-        if description is not None:  # None=不更新，空字符串=清空描述
-            sets.append("description=?")
-            params.append(description)
-        if icon is not None:
-            sets.append("icon=?")
-            params.append(icon)
-        if pr_subscription_enabled is not None:
-            sets.append("pr_subscription_enabled=?")
-            params.append(int(pr_subscription_enabled))
-        if linked_repos is not None:
-            sets.append("linked_repos=?")
-            params.append(json.dumps(linked_repos, ensure_ascii=False))
-        params.extend([scene_id, repo_key])
-        c.execute(
-            f"UPDATE devops_pipeline_scene SET {','.join(sets)} WHERE scene_id=? AND repo_key=? AND is_active=1",
-            tuple(params))
-        db.commit()
-    invalidate_scene_cache(scene_id, repo_key)
-
-
-def set_scene_pinned(scene_id: str, repo_key: str, pinned: bool) -> int:
-    """设置仓库场景置顶状态（仓库共享；重复置顶不刷新 pinned_at）。
-
-    返回受影响行数。MySQL 未启用 CLIENT_FOUND_ROWS 时，匹配但值未变的 UPDATE
-    会返回 0（如重复置顶/重复取消），因此调用方必须先做存在性校验，不能把
-    rowcount==0 当作「场景不存在」。
-    """
-    db, lock = _db()
-    from datetime import datetime, timezone
-    with lock:
-        c = db.cursor()
-        if pinned:
-            now = datetime.now(timezone.utc).isoformat()
+        try:
+            c = db.cursor()
+            sets = ["nodes_json=?", "updated_at=?"]
+            params = [nodes_json, now]
+            if flow_graph is not None:
+                if not _ensure_flow_graph_column(db, c):
+                    raise RuntimeError("画布存储字段不可用")
+                sets.append("flow_graph_json=?")
+                params.append(json.dumps(flow_graph, ensure_ascii=False))
+            if name:  # 空字符串不覆盖已有名称
+                sets.append("name=?")
+                params.append(name)
+                sets.append("display_name=?")
+                params.append(name)
+            if description is not None:  # None=不更新，空字符串=清空描述
+                sets.append("description=?")
+                params.append(description)
+            if icon is not None:
+                sets.append("icon=?")
+                params.append(icon)
+            if pr_subscription_enabled is not None:
+                sets.append("pr_subscription_enabled=?")
+                params.append(int(pr_subscription_enabled))
+            if linked_repos is not None:
+                sets.append("linked_repos=?")
+                params.append(json.dumps(linked_repos, ensure_ascii=False))
+            params.extend([scene_id, repo_key])
             c.execute(
-                "UPDATE devops_pipeline_scene SET "
-                "pinned_at=CASE WHEN is_pinned=1 THEN pinned_at ELSE ? END, "
-                "is_pinned=1 WHERE scene_id=? AND repo_key=? AND is_active=1",
-                (now, scene_id, repo_key))
-        else:
-            c.execute(
-                "UPDATE devops_pipeline_scene SET is_pinned=0, pinned_at=NULL "
-                "WHERE scene_id=? AND repo_key=? AND is_active=1",
-                (scene_id, repo_key))
-        rowcount = c.rowcount
-        db.commit()
-    return int(rowcount or 0)
-
-
-def delete_custom_scene(scene_id: str, repo_key: str):
-    """Hard-delete a repo-scoped custom scene. 精确匹配 scene_id + repo_key，不影响其他仓库。"""
-    db, lock = _db()
-    with lock:
-        c = db.cursor()
-        c.execute(
-            "DELETE FROM devops_pipeline_scene WHERE scene_id=? AND repo_key=?",
-            (scene_id, repo_key))
-        db.commit()
+                f"UPDATE devops_pipeline_scene SET {','.join(sets)} WHERE scene_id=? AND repo_key=? AND is_active=1",
+                tuple(params))
+            if flow_graph is not None:
+                _verify_scene_graph(c, scene_id, repo_key, flow_graph)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
     invalidate_scene_cache(scene_id, repo_key)
-
-    # 自检默认场景：仓库 dev_scene 正好指向被删场景 → 清空（回到智能推荐）。
-    # 不清就会留悬空指针：建单预校验 / 派发读到幽灵 id，或回落内置 default
-    # 被其 sre 节点拦死（beta 实测：删场景 17 秒后建单被拦）。
-    try:
-        from src.domains.mgmt.user.db import set_repo_scene
-        _dbr, _lockr = _db()
-        _cur_dev = ""
-        with _lockr:
-            _cr = _dbr.cursor()
-            _cr.execute("SELECT dev_scene FROM managed_repos WHERE repo_key=?", (repo_key,))
-            _rowr = _cr.fetchone()
-            _cur_dev = (_rowr[0] or "") if _rowr else ""
-        if _cur_dev == scene_id:
-            set_repo_scene(repo_key, "")
-            log.info(f"RepoScene: cleared dangling dev_scene={scene_id} for {repo_key}")
-    except Exception as _e:
-        log.warning(f"RepoScene: clear dangling dev_scene failed ({repo_key}/{scene_id}): {_e}")
-
-    # 自检推荐配置：清理指向被删场景的规则/兜底
-    try:
-        from src.kernel.prompt_builder import _sanitize_recommend_config
-        _sanitize_recommend_config(repo_key)
-    except Exception:
-        pass
 
 
 def apply_market_scene_by_name(repo_key: str, scene_name: str, user_id: int = 0) -> Optional[str]:

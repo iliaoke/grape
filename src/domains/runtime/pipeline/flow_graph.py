@@ -50,7 +50,7 @@ FLOW_DISPATCH_EVENT_TYPE = "a2a_event"
 FLOW_MAIN_AGENT_TYPE = "coding"
 
 
-def normalize_flow_graph(flow_graph: dict | None) -> dict:
+def normalize_flow_graph(flow_graph: dict | None, *, _allow_branch_graphs: bool = True) -> dict:
     """校验并规范化 Flow 图；缺失时返回内置默认 Flow 图。"""
     if not isinstance(flow_graph, dict) or not flow_graph.get("nodes"):
         return build_builtin_flow_graph()
@@ -101,7 +101,10 @@ def normalize_flow_graph(flow_graph: dict | None) -> dict:
             continue
         else:
             raw_caps = raw.get("capabilities")
-            caps = list(dict.fromkeys(str(c).strip() for c in raw_caps if str(c).strip())) if isinstance(raw_caps, list) else []
+            if isinstance(raw_caps, list):
+                caps = list(dict.fromkeys(str(c).strip() for c in raw_caps if str(c).strip()))
+            else:
+                caps = ["workspace"] if raw.get("needs_workspace") is True else []
             needs_ws = "workspace" in caps
             raw_cap_cfgs = raw.get("capability_configs")
             cap_cfgs = {
@@ -181,13 +184,41 @@ def normalize_flow_graph(flow_graph: dict | None) -> dict:
             "label": str(raw_e.get("label") or "上下文"),
         })
 
-    return {
+    result: dict[str, Any] = {
         "version": int(fg.get("version") or 1),
         "mode": "flow",
         "main_agent": norm_main,
         "nodes": norm_nodes,
         "edges": norm_edges,
     }
+    if _allow_branch_graphs:
+        active_branch = str(fg.get("active_branch") or "").strip()
+        if active_branch:
+            result["active_branch"] = active_branch
+        raw_bg = fg.get("branch_graphs")
+        if isinstance(raw_bg, dict) and raw_bg:
+            norm_bg: dict[str, dict] = {}
+            for bname, bgraph in raw_bg.items():
+                bk = str(bname or "").strip()
+                if not bk or not isinstance(bgraph, dict) or not bgraph.get("nodes"):
+                    continue
+                norm_bg[bk] = normalize_flow_graph(bgraph, _allow_branch_graphs=False)
+            if norm_bg:
+                result["branch_graphs"] = norm_bg
+    return result
+
+
+def resolve_branch_flow_graph(flow_graph: dict | None, branch: str = "") -> dict:
+    """按目标分支解析对应的 Flow 图；未配置分支独立画布时回落到顶层默认画布。"""
+    fg = normalize_flow_graph(flow_graph)
+    bk = str(branch or "").strip()
+    if bk:
+        bg = fg.get("branch_graphs")
+        if isinstance(bg, dict) and isinstance(bg.get(bk), dict):
+            resolved = copy.deepcopy(bg[bk])
+            resolved["active_branch"] = bk
+            return resolved
+    return fg
 
 
 def resolve_flow_targets_for_event(flow_graph: dict, event_type: str) -> list[dict]:
@@ -431,7 +462,7 @@ def build_builtin_flow_graph() -> dict:
     nodes: list[dict] = []
     edges: list[dict] = []
     for idx, (ev, _label) in enumerate(TRIGGER_EVENT_TYPES):
-        if ev == "manual":
+        if ev in ("manual", "pull_request_opened", "note_hook_pr", "pull_request_merged"):
             continue
         tid = f"trigger_{ev}"
         nodes.append({"id": tid, "kind": "trigger", "event_type": ev, "x": 40, "y": 60 + idx * 110})
