@@ -985,9 +985,6 @@ const scopeIcons = { project: '📦', issue: '📋', issue_agent: '🤖' }
 function fmtLocalTime(utcStr) {
   return G.window.fmtLocalTime ? G.window.fmtLocalTime(utcStr) : String(utcStr || '')
 }
-function vcsUrl(repoKey, path) {
-  return G.window._vcsUrl ? G.window._vcsUrl(repoKey, path) : ''
-}
 function renderMarkdown(text) {
   return G.window.renderMarkdown ? G.window.renderMarkdown(text) : String(text || '')
 }
@@ -1019,12 +1016,6 @@ watch(
     }
   }
 )
-const FLOW_CAP_LABELS = {
-  workspace: '代码仓库',
-}
-function flowCapLabel(id) {
-  return FLOW_CAP_LABELS[id] || id
-}
 const flowEventMeta = computed(() => {
   const d = data.value || {}
   let p = d.payload
@@ -1622,9 +1613,13 @@ function exportTaskLog() {
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
+function normalizeEventTab(tab) {
+  return tab === 'decision' ? 'result' : tab
+}
+const initialTab = normalizeEventTab(props.initialTab)
 const activeTab = ref(
-  props.initialTab && ['result', 'logs', 'context', 'decision'].includes(props.initialTab)
-    ? props.initialTab
+  ['result', 'logs', 'context'].includes(initialTab)
+    ? initialTab
     : props.initialData && (props.initialData.status === 'running' || props.initialData.status === 'pending')
       ? 'logs'
       : 'result'
@@ -1633,7 +1628,7 @@ watch(
   () => [props.initialTab, props.initialTabTick],
   ([tab]) => {
     if (!tab) return
-    const norm = tab === 'decision' ? 'result' : tab
+    const norm = normalizeEventTab(tab)
     if (['result', 'logs', 'context'].includes(norm)) {
       switchTab(norm)
     }
@@ -1641,11 +1636,10 @@ watch(
 )
 const convDrawerOpen = ref(false)
 function switchTab(tab) {
-  const norm = tab === 'decision' ? 'result' : tab
-  activeTab.value = norm
-  if (norm === 'logs') {
+  activeTab.value = tab
+  if (tab === 'logs') {
     openCurrentLog(false)
-  } else if (norm === 'context') {
+  } else if (tab === 'context') {
     loadEventPrompt()
   }
 }
@@ -1709,7 +1703,6 @@ const isPR = computed(() => String(data.value.issue_id || '').startsWith('#pr_')
 function isTraceRow(d) {
   return !!(d && d.is_trace === true)
 }
-const isTraceEvent = computed(() => isTraceRow(data.value))
 // 留痕行对应的原事件：后端已解析好 origin_event_seq（event_seq 或 task_id 反查）。
 function traceOriginSeq(d) {
   if (!isTraceRow(d)) return 0
@@ -1723,17 +1716,6 @@ function redirectIfTrace(d) {
   navEvent(origin)
   return true
 }
-const issueLabel = computed(() => {
-  const raw = String(data.value.issue_id || '')
-  const num = isPR.value ? raw.replace(/^#pr_/, '').split('_')[0] : raw.replace(/^#/, '')
-  return isPR.value ? 'PR #' + num : raw ? 'Issue ' + raw : 'Issue —'
-})
-const issueUrl = computed(() => {
-  const raw = String(data.value.issue_id || '')
-  const num = isPR.value ? raw.replace(/^#pr_/, '').split('_')[0] : raw.replace(/^#/, '')
-  if (!num || !data.value.repo_key) return ''
-  return vcsUrl(data.value.repo_key, isPR.value ? '/pull/' + num : '/issues/' + num)
-})
 
 // ── Issue #5415：阶段徽标 / 迷你进度条 / 流水线入口 ──
 const pipelineStage = computed(() => normalizeStage(data.value.agent_type))
@@ -1842,66 +1824,8 @@ function goPipeline() {
 }
 
 // ── 动态片段（Issue #342 等价：全量渲染与轮询更新共用）──
-const engineText = computed(() => {
-  const d = data.value
-  let inner
-  if (isTraceEvent.value)
-    // 留痕行没有引擎：之前显示「未派发引擎」会被读成「任务没人领」
-    inner = '<span class="ts t3">' + esc(t('trace_no_engine')) + '</span>'
-  else if (!d.engine_instance)
-    inner = '<span class="ts t3">' + esc(t('engine_undispatched')) + '</span>'
-  else {
-    const h = d.engine_health
-    let health = ''
-    if (h && h.score !== null && h.score !== undefined) {
-      const sc = h.score === 0 ? 'var(--r)' : h.score < 50 ? 'var(--y)' : 'var(--g)'
-      const hb = h.heartbeat_alive === false ? ' · 失联' : ''
-      health =
-        ' · <span style="color:' +
-        sc +
-        ';font-weight:600">健康分 ' +
-        h.score +
-        '</span>' +
-        (h.consecutive_failures > 0
-          ? ' <span class="ts t3" style="font-size:10px">连续失败 ' +
-            h.consecutive_failures +
-            '</span>'
-          : '') +
-        hb
-    }
-    inner =
-      '<b>' +
-      esc(d.runtime || d.backend || 'OpenCode') +
-      '</b>' +
-      (d.engine_device ? '<span class="ts t3"> · ' + esc(d.engine_device) + '</span>' : '') +
-      (d.engine_ip ? '<span class="ts t3"> · ' + esc(d.engine_ip) + '</span>' : '') +
-      health
-    // Issue #1255：引擎行补模型段（用量优先；已派发但无模型 → 「模型未知」；未派发不展示）
-    inner += modelSegment(d)
-  }
-  return '<span style="color:var(--t3)">Engine:</span> ' + inner
-})
 // Issue #1255 / #6456：引擎模型段——用量聚合优先；缺失时按后端 engine_model_state
 // 区分「还没采集」与「真的没有」，不再一律「模型未知」。
-function modelSegment(d) {
-  if (!d || !d.engine_instance) return ''
-  if (d.engine_model)
-    return (
-      ' · <span style="color:var(--t3)">' +
-      esc(t('model') || '模型') +
-      '</span> <b>' +
-      esc(d.engine_model) +
-      '</b>'
-    )
-  const st = d.engine_model_state || ''
-  const label = ' <span style="color:var(--t3)">' + esc(modelText('model', '模型')) + '</span> '
-  const kv = MODEL_STATE_KEYS[st] || MODEL_STATE_KEYS.unknown
-  // unknown 词条本身已含「模型」语义（模型未知/Model unknown），再拼前缀会渲染成「模型 模型未知」。
-  // 空串同样走拼接分支会得到同一结果：滚动升级窗口里后端尚未附 engine_model_state。
-  if (!st || st === 'unknown')
-    return ' ·<span class="ts t3">' + esc(modelText(kv[0], kv[1])) + '</span>'
-  return ' ·' + label + '<span class="ts t3">' + esc(modelText(kv[0], kv[1])) + '</span>'
-}
 // 模型段状态 -> (i18n key, 中文兜底) 的单源映射（与后端 model_state.py 的状态集对齐）
 const MODEL_STATE_KEYS = {
   pending: ['model_pending', '待采集（任务结束后）'],
@@ -1917,87 +1841,6 @@ function modelText(key, fallback) {
   const v = t(key)
   return v && v !== key ? v : fallback
 }
-const durationText = computed(() => {
-  const d = data.value
-  return '<span style="color:var(--t3)">Duration:</span> ' + (d.duration ? d.duration + 's' : '—')
-})
-function redispatchVisible(d) {
-  // 系统留痕行不是执行载体：在它上面点「重新派发」会建出一条挂错 event_seq 的任务
-  if (isTraceEvent.value) return false
-  const _ts = d.started_at ? new Date(d.started_at).getTime() : 0
-  const _created = d.created_at ? new Date(d.created_at).getTime() : 0
-  return (
-    d.status === 'failed' ||
-    // Issue #566：cancelled 与 failed 同样可重新派发
-    d.status === 'cancelled' ||
-    ((d.status === 'running' || d.status === 'pending') &&
-      ((_ts && Date.now() - _ts > 10 * 60 * 1000) ||
-        (!_ts && _created && Date.now() - _created > 10 * 60 * 1000))) ||
-    (d.task && d.task.task_status === 'dispatched')
-  )
-}
-const statusText = computed(() => {
-  const d = data.value
-  const rv = redispatchVisible(d)
-  // 留痕行不提供 A2A 重做入口：它没有任务可重做，点下去只会再建一条挂错 seq 的任务
-  const a2a =
-    !isTraceEvent.value &&
-    d.status === 'completed' &&
-    d.issue_id &&
-    !String(d.issue_id).startsWith('#pr_')
-  const label =
-    d.status === 'completed'
-      ? t('status_success')
-      : d.status === 'failed'
-        ? t('status_failed')
-        : d.status === 'cancelled'
-          ? // Issue #566：cancelled 独立标签（此前被拼成「⏳ cancelled」）
-            t('status_cancelled') || '⊘ 已取消'
-          : d.status === 'pending'
-            ? t('status_pending') || '排队中'
-            : t('status_running_prefix') + d.status
-  let html =
-    '<span class="' +
-    (d.status === 'completed'
-      ? 'tgx'
-      : d.status === 'failed'
-        ? 'tr'
-        : d.status === 'cancelled'
-          ? 't3'
-          : d.status === 'pending'
-            ? ''
-            : 'ty') +
-    '">' +
-    esc(label) +
-    '</span>'
-  if (rv)
-    html +=
-      ' <button class="bt bt-o bt-s" style="margin-left:8px" data-ev-act="redispatch">' +
-      esc(t('btn_redispatch')) +
-      '</button> <button class="bt bt-o bt-s" style="margin-left:4px" data-ev-act="localretry">' +
-      esc(t('btn_local_retry')) +
-      '</button>'
-  // Issue #4965：自循环拦截事件的 owner/维护者自助清除入口（后端仍做权限强校验）
-  const ss = d.self_service || {}
-  if (ss.blocked && ss.allowed)
-    html +=
-      ' <button class="bt bt-o bt-s" style="margin-left:8px" data-ev-act="clearselfloop">' +
-      esc(t('btn_clear_self_loop')) +
-      '</button>'
-  if (a2a)
-    html +=
-      ' <button class="bt bt-o bt-s" style="margin-left:8px" data-ev-act="a2aredo">' +
-      esc(t('btn_a2a_redo')) +
-      '</button>'
-  if (d.status === 'running' || d.status === 'pending')
-    html +=
-      ' <button class="bt bt-r bt-s" style="margin-left:8px" data-ev-act="terminate" title="' +
-      esc(t('terminate_title')) +
-      '">' +
-      esc(t('btn_terminate')) +
-      '</button>'
-  return html
-})
 const failExpanded = ref(false)
 function parseFailureInfo(raw) {
   if (!raw) return null
@@ -2133,20 +1976,6 @@ watch(
     loadSceneNodes()
   }
 )
-const logRowText = computed(() => {
-  const d = data.value
-  if (d.task && d.task.task_id)
-    return (
-      '<div style="margin-top:4px"><a href="javascript:void(0)" data-ev-act="tasklog" style="color:var(--a);text-decoration:underline">' +
-      esc(t('view_realtime_log')) +
-      '</a></div>'
-    )
-  return (
-    '<div style="margin-top:4px"><a href="javascript:void(0)" data-ev-act="inlinelog" style="color:var(--a);text-decoration:underline">' +
-    esc(t('view_log')) +
-    '</a></div>'
-  )
-})
 function buildStructuredHtml(o) {
   if (!o) return ''
   const actions = Array.isArray(o.actions)
@@ -2320,11 +2149,6 @@ function closePromptFullscreen() {
 // ── 对话面板（Issue #35 条件渲染）──
 const gateOpen = ref(false)
 const gateLoaded = ref(false)
-const gateText = computed(() =>
-  gateOpen.value
-    ? '<span class="tgx">' + esc(t('gate_open')) + '</span>'
-    : '<span class="tr">' + esc(t('gate_closed')) + '</span>'
-)
 const convPanelVisible = ref(false)
 const convMessages = ref([])
 const convDraft = ref('')
@@ -3428,7 +3252,6 @@ const taskLogStats = computed(() => {
   return { errors, warnings, tools, texts, reasoning }
 })
 const taskLogStepsAll = computed(() => groupLogsBySteps(taskLog.items))
-const taskLogStepCount = computed(() => taskLogStepsAll.value.length)
 const hasGroupedSteps = computed(() => {
   const st = taskLogStepsAll.value
   return st.length > 1 || (st.length === 1 && Boolean(st[0].isRealStep))
@@ -3939,8 +3762,6 @@ onMounted(function () {
     startPoll(data.value)
     if (activeTab.value === 'logs') {
       openCurrentLog(false)
-    } else if (activeTab.value === 'decision') {
-      loadStepThoughts()
     } else if (activeTab.value === 'context') {
       loadEventPrompt()
     }
