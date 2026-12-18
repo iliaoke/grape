@@ -78,6 +78,7 @@
 </template>
 
 <script setup>
+import { getApi } from '../lib/viewRuntime'
 import { computed, onMounted, ref } from 'vue'
 import BindDialog from '../components/BindDialog.vue'
 
@@ -188,7 +189,7 @@ function onBound(provider) {
   Promise.resolve(links)
     // /auth/profile 同时带 bindings 与 repo_platform_links：前者刷新身份快照，
     // 后者兜底关系快照（refreshRepoLinks 失败时 goToRepos 会因"无关系"又回引导页）
-    .then(function () { return G.API.get('/auth/profile').catch(function () { return null }) })
+    .then(function () { return getApi().get('/auth/profile').catch(function () { return null }) })
     .then(function (me) {
       try {
         const u = JSON.parse(G.window.localStorage.getItem('user') || '{}')
@@ -228,11 +229,8 @@ onMounted(function () {
   } catch (e) {
     /* sessionStorage 不可用：忽略 */
   }
-  // shell 侧 app.bindProvider 兼容入口（其他遗留调用点仍可打开同一弹层）
-  G.window.__grapeOnboardingOpenBind = function (provider) {
-    openBind(provider)
-  }
 })
+defineExpose({ openBind })
 </script>
 
 <style scoped>

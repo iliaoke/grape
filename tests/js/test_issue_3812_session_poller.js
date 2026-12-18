@@ -210,7 +210,7 @@ function makeWin() {
 
   // ---- 7. EventView.vue 接线 ----
   const ev = fs.readFileSync(EVENT_VIEW, 'utf8')
-  ok(/import \{ createSessionPoller \} from '\.\.\/lib\/pollGuard\.js'/.test(ev), '事件页引入 createSessionPoller')
+  ok(/import \{[^}]*\bcreateSessionPoller\b[^}]*\} from '\.\.\/lib\/pollGuard\.js'/.test(ev), '事件页引入 createSessionPoller')
   ok(!/\bsetInterval\(/.test(ev), '事件页不再有裸 setInterval（详情 5s / 日志 5s 全走封装）')
   ok(/const detailPoller = createSessionPoller\(/.test(ev), '事件详情轮询器实例')
   ok(/const tlStatusPoller = createSessionPoller\(/.test(ev), '任务日志状态轮询器实例')
@@ -234,7 +234,7 @@ function makeWin() {
   ok(/tb\('session_expired'\)/.test(ev) && /tb\('relogin'\)/.test(ev), '横幅复用看板文案键（不新增中文）')
   ok(/httpErr\.status = resp\.status/.test(ev), '任务日志流错误带 HTTP 状态码')
   ok(
-    /err\.status === 401[\s\S]{0,120}?markSessionExpired\(\)/.test(ev),
+    /const status = err && Number\(err\.status\)[\s\S]*?if \(status === 401\) \{[^}]*markSessionExpired\(\)\s+return/.test(ev),
     '日志流 401 直接停机（不每 2s 重连打点）'
   )
   ok(/'tasks\.board\.' \+ key/.test(ev), '文案取 tasks.board.* 语言包键')
@@ -242,7 +242,7 @@ function makeWin() {
   // ---- 8. AutopilotView.vue 接线 ----
   const ap = fs.readFileSync(AUTOPILOT_VIEW, 'utf8')
   ok(
-    /import \{ createSessionPoller \} from '\.\.\/lib\/pollGuard\.js'/.test(ap),
+    /import \{[^}]*\bcreateSessionPoller\b[^}]*\} from '\.\.\/lib\/pollGuard\.js'/.test(ap),
     'Autopilot 页引入 createSessionPoller'
   )
   ok(!/\bsetInterval\(/.test(ap), 'Autopilot 页不再有裸 setInterval（2s / 3s 全走封装）')

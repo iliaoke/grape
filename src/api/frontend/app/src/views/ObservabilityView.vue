@@ -62,7 +62,19 @@
             <!-- SLO 卡 -->
             <div v-html="sloCardHtml"></div>
             <!-- 告警横幅 -->
-            <div v-html="bannerHtml"></div>
+            <div>
+          <div v-if="!banner.count" class="cd obv-banner-ok">
+            <span style="color:#22a06b;font-weight:600">✔</span>
+            <span class="ts t2">{{ t('banner.ok') }}</span>
+          </div>
+          <div v-else class="cd obv-banner-warn" :style="{ borderLeft: '3px solid ' + banner.color }">
+            <span :style="{ color: banner.color, fontWeight: 600, whiteSpace: 'nowrap' }">
+              ⚠ {{ t('banner.firing', { n: banner.count }) }}
+            </span>
+            <span class="ts t2 obv-banner-detail">{{ banner.detail }}</span>
+            <button class="bt bt-o bt-s obv-banner-btn" @click="openAlertPanel()">{{ t('banner.view') }}</button>
+          </div>
+        </div>
             <!-- 告警中心常驻入口：横幅只在"有 firing"时出现，没有告警时也必须能进规则/静默/历史 -->
             <div class="obv-alerts-entry">
               <a class="bt bt-o bt-s" @click="openAlertPanel()">🔔 {{ t('alert_panel') }}</a>
@@ -1064,7 +1076,14 @@
                     <div class="obv-evrow-sub">
                       <span class="ts t2">{{ eventTargetLabel(e) }}</span>
                       <span style="flex: 1"></span>
-                      <span class="ts t2" v-html="eventActions(e)"></span>
+                      <span class="ts t2">
+                        <template v-for="(action, index) in eventActions(e)" :key="index">
+                          <template v-if="index"> · </template>
+                          <a v-if="action.url" class="obv-linka" :href="action.url" target="_blank" rel="noopener">{{ action.label }}</a>
+                          <a v-else-if="action.run" class="obv-linka" @click="action.run()">{{ action.label }}</a>
+                          <template v-else>—</template>
+                        </template>
+                      </span>
                     </div>
                     <div v-if="openEventKeys.has(e.key)" class="obv-evdetail">
                       <div class="obv-evdetail-grid"><span v-html="eventDetailHtml(e)"></span></div>
@@ -1836,6 +1855,9 @@
 </template>
 
 <script setup>
+import { workspaceState } from '../lib/workspaceState'
+import { getApi, useViewTimers } from '../lib/viewRuntime'
+const viewTimers = useViewTimers()
 // D2（PR #3058 架构守护 round-3）：ECharts 系列色改读主题令牌（tokens.css
 // --chart-*，浅深两套随 data-theme 切换）；旧裸 hex 色板废弃。
 function cssToken(name, fallback) {
@@ -2029,7 +2051,7 @@ const alertNotifyResult = ref('')
 const sloData = ref(null)
 
 // ═══ 工具 ═══
-const API = () => G.API
+const API = () => getApi()
 const app = () => G.app
 function t(key, vars) {
   const v = G.I18N.t('observability.' + key, vars)
@@ -2178,7 +2200,7 @@ function sbxFmtTime(ts) {
 async function sbxLoadProviders() {
   if (sbx.providers.length) return
   try {
-    const d = await G.API.get('/settings/sandbox-providers?page=1&page_size=100')
+    const d = await getApi().get('/settings/sandbox-providers?page=1&page_size=100')
     sbx.providers = (d.providers || []).map((p) => ({ id: p.id, name: p.name }))
   } catch (e) {
     sbx.providers = []
@@ -2191,7 +2213,7 @@ async function sbxLoad() {
   if (sbx.stateFilter) url += '&state=' + encodeURIComponent(sbx.stateFilter)
   if (sbx.searchQ) url += '&q=' + encodeURIComponent(sbx.searchQ)
   try {
-    const d = await G.API.get(url)
+    const d = await getApi().get(url)
     sbx.total = d.total || 0
     sbx.rows = d.sandboxes || []
   } catch (e) {
@@ -2226,7 +2248,7 @@ function sbxCopyError() {
 // ── Issue #476：跨仓失败空结果占比（异步摘要卡，失败静默） ──
 const evGap = ref(null)
 function loadEventGap() {
-  G.API.get('/obs/events/failed-result-gap?limit=5')
+  getApi().get('/obs/events/failed-result-gap?limit=5')
     .then((d) => {
       evGap.value = d && d.total_failed ? d : null
     })
@@ -2248,7 +2270,7 @@ function toggleAuto() {
 }
 function startAuto() {
   stopAuto()
-  obsTimer = setInterval(() => refreshObs(true), 10000)
+  obsTimer = viewTimers.start(() => refreshObs(true), 10000)
 }
 function setWorkerPageSize(e) {
   workerPageSize.value = Number(e.target.value) || 10
@@ -2260,17 +2282,16 @@ function setRuntimePageSize(e) {
 }
 function stopAuto() {
   if (obsTimer) {
-    clearInterval(obsTimer)
+    viewTimers.stop(obsTimer)
     obsTimer = null
   }
-  G.window._stopObsAutoRan = true
 }
 // Issue #2132 A3：页面不可见时停止 10s 轮询，切回前台立即刷新一次并恢复轮询。
 // 只在用户开着 autoOn 时生效；后台标签页不再空耗服务端采样与配额。
 function _obsVisibilityHandler() {
   if (G.document.visibilityState === 'hidden') {
     if (obsTimer) {
-      clearInterval(obsTimer)
+      viewTimers.stop(obsTimer)
       obsTimer = null
     }
   } else if (autoOn.value && !obsTimer) {
@@ -2279,7 +2300,6 @@ function _obsVisibilityHandler() {
   }
 }
 // app.js 离开 observability 时调（typeof 守卫契约）
-G.window.stopObsAuto = stopAuto
 
 // ═══ 总览 ═══
 function loadOverview() {
@@ -2299,7 +2319,7 @@ function loadOverview() {
       .catch(() => null),
   ])
     .then(function (results) {
-      if (G.window._currentView !== 'observability' || section.value !== 'overview') return
+      if (workspaceState.view !== 'observability' || section.value !== 'overview') return
       const d = results[0] || {}
       // 横幅读 `ovData.alerts`：必须把第二份响应（/obs/alerts）接进来，
       // 否则首屏与定时刷新恒走"当前无告警"分支，只有点开面板后才正确（T1）。
@@ -2569,43 +2589,17 @@ const sloCardHtml = computed(() => {
   )
 })
 // 告警横幅
-const bannerHtml = computed(() => {
-  const a = (ovData.value || {}).alerts || alertsCache
-  const s = (a && a.summary) || {}
-  const n = s.firing || 0
-  if (!n) {
-    return (
-      '<div class="cd obv-banner-ok"><span style="color:#22a06b;font-weight:600">✔</span><span class="ts t2">' +
-      t('banner.ok') +
-      '</span></div>'
-    )
-  }
-  const crit = s.critical || 0
-  const color = crit ? CHART_DANGER() : CHART_WARN()
+let alertsCache = null
+const banner = computed(() => {
+  const alerts = ovData.value?.alerts || alertsCache
+  const s = alerts?.summary || {}
   const lt = s.latest || {}
   const detail = lt.rule_name
     ? t('rule.' + lt.rule_name) + ' · ' + shortRepo(lt.repo_key) + ' · ' + metricVal(lt)
     : ''
-  return (
-    '<div class="cd obv-banner-warn" style="border-left:3px solid ' +
-    color +
-    '"><span style="color:' +
-    color +
-    ';font-weight:600;white-space:nowrap">⚠ ' +
-    t('banner.firing', { n: n }) +
-    '</span><span class="ts t2 obv-banner-detail">' +
-    esc(detail) +
-    '</span><button class="bt bt-o bt-s obv-banner-btn" onclick="window.__obvOpenAlerts()">' +
-    t('banner.view') +
-    '</button></div>'
-  )
+  return { count: s.firing || 0, color: s.critical ? CHART_DANGER() : CHART_WARN(), detail }
 })
-let alertsCache = null
-G.window.__obvOpenAlerts = function () {
-  openAlertPanel()      // 只走一个入口：原来这里还写过 `alertPanel.value_open = true`（无效属性，纯噪音）
-}
 
-// ═══ 设备分区数据 ═══
 let lastOpsRepoKey = null
 function refreshObs(isAuto) {
   const repo = currentRepo()
@@ -2926,7 +2920,7 @@ function loadResHistory() {
   API()
     .get('/obs/runtimes/history?' + qp.join('&'))
     .then(function (d) {
-      if (G.window._currentView !== 'observability' || section.value !== 'devices') return
+      if (workspaceState.view !== 'observability' || section.value !== 'devices') return
       resData.value = d || null
       nextTick(renderResChart)
     })
@@ -3035,10 +3029,7 @@ function loadTimeline() {
     return
   }
   const repoParam = full ? '?repo=' + encodeURIComponent(full) : ''
-  G.fetch('/api/dashboard/ops/timeline' + repoParam, {
-    signal: G.AbortSignal ? G.AbortSignal.timeout(10000) : undefined,
-  })
-    .then((r) => r.json())
+  getApi().get('/dashboard/ops/timeline' + repoParam, 10000)
     .then(function (d) {
       timelineCache = { repo: full, ts: Date.now(), issues: d.issues || [] }
       timelineIssues.value = d.issues || []
@@ -3363,60 +3354,21 @@ function eventActions(e) {
     .split(':')
     .pop()
   const url = path && num ? 'https://gitcode.com/' + path + '/issues/' + num : ''
-  const btns = []
-  steps.forEach(function (s) {
-    if (s === 'timeline' && tid)
-      btns.push(
-        '<a class="obv-linka" onclick="window.__obvTimeline(\'' +
-          tid +
-          '\')">' +
-          t('timeline') +
-          '</a>'
-      )
-    else if (s === 'logs' && tid)
-      btns.push(
-        '<a class="obv-linka" onclick="window.__obvTaskLogFor(\'' +
-          tid +
-          '\')">' +
-          t('logs_short') +
-          '</a>'
-      )
-    else if (s === 'issue' && url)
-      btns.push(
-        '<a class="obv-linka" href="' +
-          url +
-          '" target="_blank" rel="noopener">' +
-          t('issue_short') +
-          '</a>'
-      )
-    else if (s === 'device' && dev)
-      btns.push(
-        '<a class="obv-linka" onclick="window.__obvDeviceTasks(' +
-          dev +
-          ')">' +
-          t('device_short') +
-          dev +
-          '</a>'
-      )
-  })
-  if (!btns.length && url)
-    btns.push(
-      '<a class="obv-linka" href="' +
-        url +
-        '" target="_blank" rel="noopener">' +
-        t('issue_short') +
-        '</a>'
-    )
-  return btns.join(' · ') || '—'
-}
-G.window.__obvTimeline = function (tid) {
-  openTimeline(tid)
-}
-G.window.__obvTaskLogFor = function (tid) {
-  openTaskLogModal(tid, '')
-}
-G.window.__obvDeviceTasks = function (dev) {
-  openSessionModal({ id: Number(dev), name: t('device_short') + dev })
+  const actions = []
+  const issue = { url, label: t('issue_short') }
+  for (const step of steps) {
+    if (step === 'timeline' && tid)
+      actions.push({ label: t('timeline'), run: () => openTimeline(tid) })
+    else if (step === 'logs' && tid)
+      actions.push({ label: t('logs_short'), run: () => openTaskLogModal(tid, '') })
+    else if (step === 'issue' && url) actions.push(issue)
+    else if (step === 'device' && dev)
+      actions.push({
+        label: t('device_short') + dev,
+        run: () => openSessionModal({ id: Number(dev), name: t('device_short') + dev }),
+      })
+  }
+  return actions.length ? actions : [url ? issue : {}]
 }
 function toggleEventDetail(key) {
   if (openEventKeys.has(key)) openEventKeys.delete(key)
@@ -3444,10 +3396,7 @@ function eventDetailHtml(e) {
 function loadLogs() {
   logsLoading.value = true
   logItems.value = []
-  G.fetch('/api/obs/logs/sources', {
-    signal: G.AbortSignal ? G.AbortSignal.timeout(10000) : undefined,
-  })
-    .then((r) => r.json())
+  getApi().get('/obs/logs/sources', 10000)
     .then(function (d) {
       logSources.value = d.sources || []
     })
@@ -3467,14 +3416,17 @@ function loadLogs() {
       logCountText.value = t('log_count_db', { count: items.length, total: d.total || 0 })
       logsLoading.value = false
     })
-    .catch(function () {
-      G.fetch(
-        '/api/dashboard/ops/error-logs?limit=100' +
+    .catch(function (err) {
+      if (err?.status === 401) {
+        logsLoading.value = false
+        return
+      }
+      getApi().get(
+        '/dashboard/ops/error-logs?limit=100' +
           (logLevel.value ? '&level=' + logLevel.value : '') +
           (logSource.value ? '&source=' + encodeURIComponent(logSource.value) : ''),
-        { signal: G.AbortSignal ? G.AbortSignal.timeout(15000) : undefined }
+        15000
       )
-        .then((r) => r.json())
         .then(function (d) {
           const entries = d.entries || []
           logItems.value = entries.map(function (e) {
@@ -3573,7 +3525,7 @@ function safeParseInfo(enc) {
 }
 function startTaskLogPoll(taskId, lastSeq) {
   stopTaskLogPoll()
-  taskLogTimer = setInterval(function () {
+  taskLogTimer = viewTimers.start(function () {
     if (!taskLog.open) {
       stopTaskLogPoll()
       return
@@ -3605,7 +3557,7 @@ function startTaskLogPoll(taskId, lastSeq) {
 }
 function stopTaskLogPoll() {
   if (taskLogTimer) {
-    clearInterval(taskLogTimer)
+    viewTimers.stop(taskLogTimer)
     taskLogTimer = null
   }
 }
@@ -3947,7 +3899,7 @@ const ovKpiEngines = computed(() => {
 
 // ═══ 生命周期 ═══
 onMounted(function () {
-  G.window._currentView = 'observability'
+  workspaceState.view = 'observability'
   // Issue #2132 A3：可见性启停（后台停表、回前台立即刷一次）
   G.document.addEventListener('visibilitychange', _obsVisibilityHandler)
   // [B3 深链] #observability/sandboxes?provider=N —— SandboxView「查看沙箱实例」入口

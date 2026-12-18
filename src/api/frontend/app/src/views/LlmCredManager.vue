@@ -135,6 +135,7 @@
 </style>
 
 <script>
+import { getApi } from '../lib/viewRuntime'
 // LLM 凭据管理（B4 移植，legacy account.js _llm* 族 + settings.js _repoLlm* 族）。
 // 双模式共享组件：mode='user'（用户设置 tab，/settings/llm-credentials）；
 // mode='repo'（仓库设置子页签，/settings/llm-credentials/repo?repo_key=…）。
@@ -183,7 +184,7 @@ export default {
         return
       }
       try {
-        const d = await G.API.get('/settings/llm-engine-types')
+        const d = await getApi().get('/settings/llm-engine-types')
         const list = (d && d.engine_types) || []
         engineTypes.value = list.length
           ? list
@@ -206,7 +207,7 @@ export default {
       error.value = ''
       try {
         const url = props.mode === 'repo' ? '/settings/llm-credentials/repo?repo_key=' + encodeURIComponent(props.repoKey) : '/settings/llm-credentials'
-        const d = await G.API.get(url)
+        const d = await getApi().get(url)
         creds.value = d.credentials || []
       } catch (e) {
         error.value = (isZh.value ? '加载失败: ' : 'Load failed: ') + (e.message || '')
@@ -277,7 +278,7 @@ export default {
         body.repo_key = props.repoKey
       }
       try {
-        await G.API.post(props.mode === 'repo' ? '/settings/llm-credentials/repo' : '/settings/llm-credentials', body)
+        await getApi().post(props.mode === 'repo' ? '/settings/llm-credentials/repo' : '/settings/llm-credentials', body)
         G.app.showToast(t('toast.saved'))
         dlg.open = false
         load()
@@ -289,7 +290,7 @@ export default {
     async function toggle(id, enabled) {
       try {
         const base = props.mode === 'repo' ? '/settings/llm-credentials/repo/' : '/settings/llm-credentials/'
-        await G.API.put(base + id + '/toggle', { enabled: enabled })
+        await getApi().put(base + id + '/toggle', { enabled: enabled })
         G.app.showToast(enabled ? t('toast.enabled') : t('toast.disabled'))
         load()
       } catch (e) {
@@ -301,7 +302,7 @@ export default {
       G.app.showConfirm(t('confirm_delete'), async function () {
         try {
           const base = props.mode === 'repo' ? '/settings/llm-credentials/repo/' : '/settings/llm-credentials/'
-          await G.API.del(base + id)
+          await getApi().del(base + id)
           G.app.showToast(t('toast.deleted'))
           load()
         } catch (e) {

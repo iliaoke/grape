@@ -2560,50 +2560,6 @@
   color: var(--t3);
 }
 /* Issue #461: 场景访问地址地球仪三态 */
-.dbv-deployglobe {
-  margin-top: 4px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-.dbv-globe-link {
-  font-size: 16px;
-  line-height: 29px;
-  text-decoration: none;
-  cursor: pointer;
-}
-.dbv-globe-empty {
-  border: 1px solid var(--hairline);
-  background: var(--bg);
-  border-radius: 999px;
-  width: 29px;
-  height: 29px;
-  padding: 0;
-  cursor: pointer;
-  color: var(--t3);
-  font-size: 14px;
-  line-height: 1;
-}
-.dbv-globe-empty:hover {
-  color: var(--t3);
-  border-color: var(--t3);
-}
-.dbv-deployurl-input {
-  width: 200px;
-  padding: 5px 10px;
-  border: 1px solid var(--hairline);
-  border-radius: 10px;
-  background: var(--bg);
-  font-size: 12px;
-  outline: none;
-  font-family: inherit;
-  color: var(--t);
-}
-.dbv-deployurl-input:focus {
-  border-color: var(--a-text);
-  background: var(--c);
-}
 .bt-mini {
   padding: 2px 10px;
   font-size: 11px;
@@ -2884,4 +2840,123 @@
 }
 .dbv-canvas-full {
   width: 100%;
+}
+.dbv-scene-icon-sm {
+  width: 36px;
+  height: 36px;
+  font-size: 18px;
+  border-radius: 10px;
+}
+.dbv-scene-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dbv-home-panels {
+  margin-top: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.scn-row-active {
+  background: color-mix(in srgb, var(--a) 8%, transparent);
+  border-radius: 10px;
+}
+/* 画布下方分支切换栏（不同分支独立画布） */
+.dbv-branch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--bd, rgba(0, 0, 0, 0.08));
+  background: var(--bg1, #fff);
+}
+.dbv-branch-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-x: auto;
+  padding-block: 4px;
+}
+.dbv-branch-tab {
+  display: inline-flex;
+  flex: none;
+  white-space: nowrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--bd, rgba(0, 0, 0, 0.12));
+  background: var(--bg2, #f8fafc);
+  color: var(--t, #1d1d1f);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  font-family: inherit;
+}
+.dbv-branch-tab:hover {
+  border-color: var(--a, #0071e3);
+  color: var(--a, #0071e3);
+}
+.dbv-branch-tab.active {
+  background: var(--a, #0071e3);
+  border-color: var(--a, #0071e3);
+  color: var(--on-accent, #fff);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--a, #0071e3) 28%, transparent);
+}
+.dbv-branch-tab.custom:not(.active) {
+  border-color: color-mix(in srgb, var(--a, #0071e3) 38%, transparent);
+  background: color-mix(in srgb, var(--a, #0071e3) 7%, transparent);
+}
+.dbv-branch-icon {
+  font-size: 12px;
+  line-height: 1;
+}
+.dbv-branch-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dbv-branch-meta {
+  font-size: 11px;
+  opacity: 0.78;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.06);
+}
+.dbv-branch-tab.active .dbv-branch-meta {
+  background: rgba(255, 255, 255, 0.22);
+  opacity: 0.95;
+}
+.dbv-branch-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.dbv-branch-picker {
+  min-width: 180px;
+}
+.dbv-newbranch-bar {
+  margin-top: 8px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--bd, rgba(0, 0, 0, 0.08));
+  background: var(--bg1, #fff);
+}
+
+.dbv-advanced-fields {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
 }

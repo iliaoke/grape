@@ -519,6 +519,9 @@
 </template>
 
 <script setup>
+import { workspaceState } from '../lib/workspaceState'
+import { getApi, useViewTimers } from '../lib/viewRuntime'
+const viewTimers = useViewTimers()
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { stripRepoPrefix } from '../lib/repo-key.js'
 import EventView from './EventView.vue'
@@ -552,8 +555,8 @@ const FLOW_TRIGGER_ICONS = {
 
 function loadRepoFlowScenes() {
   const repo = stripRepoPrefix((pipeData.value && pipeData.value.repo) || (props.data && props.data.repo) || '')
-  if (!repo || !G.API) return
-  G.API.get('/scenes/with-pipeline?repo=' + encodeURIComponent(repo) + '&page=1&page_size=20')
+  if (!repo || !getApi()) return
+  getApi().get('/scenes/with-pipeline?repo=' + encodeURIComponent(repo) + '&page=1&page_size=20')
     .then(function (d) {
       repoFlowScenes.value = (d && d.scenes) || []
       repoFlowScenesLoaded.value = true
@@ -845,7 +848,7 @@ const selectedStepFullEvent = computed(function () {
 
 function fetchStepFullEvent(seq, silent) {
   const key = String(seq || '')
-  if (!key || !G.API) return
+  if (!key || !getApi()) return
   const existing = stepFullEventCache.value[key]
   if (!silent && existing && (existing.loading || existing.data)) return
   if (!existing || !existing.data) {
@@ -853,7 +856,7 @@ function fetchStepFullEvent(seq, silent) {
       [key]: { loading: true, data: null, error: '' },
     })
   }
-  G.API.get('/events/detail/' + encodeURIComponent(key))
+  getApi().get('/events/detail/' + encodeURIComponent(key))
     .then(function (d) {
       stepFullEventCache.value = Object.assign({}, stepFullEventCache.value, {
         [key]: { loading: false, data: d || null, error: d ? '' : '事件详情为空' },
@@ -931,8 +934,8 @@ function openRunDetail(fr) {
 }
 
 function backToList() {
-  if (props.snapshotOnly) {
-    if (G.app && G.app.nav) G.app.nav('pipe')
+  if (props.snapshotOnly || workspaceState.view !== 'pipe' || G.location.hash !== '#pipe') {
+    G.app.nav('pipe', null, { repoKey: props.initialEventData?.repo_key })
     return
   }
   viewMode.value = 'list'
@@ -1221,7 +1224,7 @@ function stopFlowRun(fr) {
   }
   busyRunId.value = fr.run_id
   busyAction.value = 'stop'
-  G.API.post(
+  getApi().post(
     '/pipeline/' +
       encodeURIComponent(pair[0]) +
       '/' +
@@ -1273,7 +1276,7 @@ function deleteFlowRun(fr) {
   }
   busyRunId.value = fr.run_id
   busyAction.value = 'delete'
-  G.API.del(
+  getApi().del(
     '/pipeline/' +
       encodeURIComponent(pair[0]) +
       '/' +
@@ -1328,9 +1331,9 @@ function refreshFirstScreen() {
   if (!pair[0] || !pair[1]) return
   const rk = d.repo_key || (pair[0] + '/' + pair[1])
   const prevRunId = activeFlowRun.value && activeFlowRun.value.run_id
-  G.API.get('/pipeline/flow-runs?repo_key=' + encodeURIComponent(rk))
+  getApi().get('/pipeline/flow-runs?repo_key=' + encodeURIComponent(rk))
     .then(function (r) {
-      if ((G.window._currentView !== 'pipe' && G.window._currentView !== 'event') || !r) return
+      if ((workspaceState.view !== 'pipe' && workspaceState.view !== 'event') || !r) return
       const nextRuns = Array.isArray(r.flow_runs) ? r.flow_runs : d.flow_runs || []
       pipeData.value = Object.assign({}, d, {
         flow_runs: nextRuns,
@@ -1432,15 +1435,15 @@ onMounted(function () {
     viewMode.value = 'detail'
   }
   // 有进行中的工作流时每 5s 静默刷新，确保多节点与整体状态实时共享
-  pollTimer = setInterval(function () {
+  pollTimer = viewTimers.start(function () {
     if (props.snapshotOnly) return
-    if (G.window._currentView !== 'pipe' && G.window._currentView !== 'event') return
+    if (workspaceState.view !== 'pipe' && workspaceState.view !== 'event') return
     if (anyRunning()) refreshFirstScreen()
   }, 5000)
 })
 onBeforeUnmount(function () {
   if (pollTimer) {
-    clearInterval(pollTimer)
+    viewTimers.stop(pollTimer)
     pollTimer = null
   }
 })

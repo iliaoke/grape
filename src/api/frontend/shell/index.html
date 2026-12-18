@@ -7,12 +7,10 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
 <link rel="icon" type="image/png" sizes="48x48" href="/static/favicon-48.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon-180.png">
-<link rel="stylesheet" href="/static-vue/assets/css/tokens.css?v=3">
-<link rel="stylesheet" href="/static-vue/assets/css/app.css?v=13">
-<!-- view 级样式合并产物：阻塞加载，避免首帧无样式（见 vite closeBundle）-->
-<link rel="stylesheet" href="/static-vue/assets/viewcss/all-views.css?v=211">
-<link rel="stylesheet" href="/static-vue/assets/css/auth.css?v=1">
-<link rel="stylesheet" href="/static-vue/vendor/select2.min.css?v=1">
+<link rel="stylesheet" href="/static-vue/assets/css/tokens.css">
+<link rel="stylesheet" href="/static-vue/assets/css/workspace.css">
+<link rel="stylesheet" href="/static-vue/assets/css/auth.css">
+<link rel="stylesheet" href="/static-vue/vendor/select2.min.css">
 <script>
 // Early theme application — prevents flash of unstyled content (FOUC).
 // Reads localStorage 'grapeTheme' before DOM renders. Default: Liquid Glass (apple).
@@ -47,7 +45,7 @@ html.i18n-loading [data-i18n-placeholder]::placeholder{color:transparent}
 #browserUpgrade p{font-size:14px;line-height:1.7;color:#6e6e73;margin:0 0 10px}
 #browserUpgrade p:last-child{margin-bottom:0}
 </style>
-<script src="/static/js/i18n.js?v=20261120-5" defer></script>
+<script src="/static/js/i18n.js" defer></script>
 <style>
 /* Issue #5269：工作区仓库选择改为「选择引擎」同款弹层——搜索框内嵌、来源标签多选、
    平台分组列表。主色/背景/边框/文字走 tokens.css 主题令牌（default/apple/dark 自动适配）；
@@ -125,7 +123,7 @@ html.i18n-loading [data-i18n-placeholder]::placeholder{color:transparent}
 <p>Your browser cannot parse the JavaScript this site requires. Please upgrade to Chrome 80+, Edge 80+, Safari 13+ or newer, then reload.</p>
 </div>
 </div>
-<script src="/static/js/browser-check.js?v=1"></script>
+<script src="/static/js/browser-check.js"></script>
 <div class="auth-page" id="loginView">
 <!-- 登录卡片 = Vue 组件宿主：口径 v7（纯 logo 圆形第三方登录）由 src/views/LoginView.vue 渲染。
      行为契约不变——表单 id（loginUser/loginPass/loginBtn/loginUserErr/loginPassErr）、
@@ -135,7 +133,7 @@ html.i18n-loading [data-i18n-placeholder]::placeholder{color:transparent}
 <div class="sb-ov" id="sbOverlay" onclick="app.toggleSidebar(true)"></div>
 <div class="sb" id="sidebar">
 <div class="sb-h">
-<div class="logo-s" style="cursor:pointer" onclick="window.open('/','_blank')" data-i18n-title="app.back_to_website" title="返回官网"><img class="sq" src="/static/img/grape-logo.jpg?v=1" alt="A"><h1>Grape</h1></div>
+<div class="logo-s" style="cursor:pointer" onclick="window.open('/','_blank')" data-i18n-title="app.back_to_website" title="返回官网"><img class="sq" src="/static/img/grape-logo.jpg" alt="A"><h1>Grape</h1></div>
 <div class="tagline">AI Native DevOps</div>
 </div>
 <div style="padding:0 12px;margin-top:8px">
@@ -255,7 +253,7 @@ html.i18n-loading [data-i18n-placeholder]::placeholder{color:transparent}
           if (_lh && _lh.children.length) return;
         }
       } catch (e) {}
-      if (window._currentView) return;
+      if (window.grapeWorkspace && window.grapeWorkspace.state.view) return;
       var pc = document.getElementById('pageContent');
       if (!pc || !pc.querySelector('.loading')) return;
       // 登录路径上 #pageContent 在 #mainView 里，showLogin() 已把它 display:none：
@@ -385,43 +383,28 @@ function _toggleAppLang(){
   }
 })();
 </script>
-<script src="/static/js/vendor/vue.global.prod.min.js?v=1" defer></script>
-<script src="/static/js/vendor/jquery.min.js?v=1" defer></script>
-<script src="/static/js/vendor/marked.min.js?v=1" defer></script>
-<script src="/static/js/vendor/qrcode.min.js?v=1" defer></script>
-<script src="/static/js/vendor/select2.min.js?v=1" defer></script>
-<script src="/static-vue/vendor/echarts.min.js?v=1" defer></script><!-- 可观测性图表（vendored，不走 CDN） -->
-<script src="/static/js/vendor/faro-web-sdk.iife.js?v=1" defer></script><!-- Faro RUM（vendored，上报走 /faro/collect 反代，端点常量见 faro.js；线上旧产物 /api/faro/collect 由后端双前缀兼容；服务端未配 GRAPE_FARO_UPSTREAM 时整块移除，见 frontend_flags.apply_faro_toggle） -->
-<script src="/static/js/vendor/faro-web-tracing.iife.js?v=1" defer></script><!-- Faro 追踪（fetch 注入 traceparent，前后端 trace 关联） -->
-<script src="/static/js/faro.js?v=9" defer></script><!-- Faro 初始化（在 app.js 之前，尽早捕获异常/日志） -->
-<script src="/static/js/api.js?v=46" defer></script>
-<script src="/static/js/pwd-blocklist.js?v=3" defer></script><!-- 改密/设密预检消费（复核 #3） -->
-<script src="/static/js/worker-name.js?v=2" defer></script><!-- worker 显示名统一取值（Issue #701：rc.name 唯一来源 + 空名占位） -->
-<script type="module" src="/static-vue/viewjs/dashboard-view.js?v=169"></script>
-<script type="module" src="/static-vue/viewjs/pipeline.js?v=64"></script>
-<script type="module" src="/static-vue/viewjs/agent-view.js?v=56"></script>
-<script type="module" src="/static-vue/viewjs/event-view.js?v=84"></script><script type="module" src="/static-vue/viewjs/chat-view.js?v=75"></script><script type="module" src="/static-vue/viewjs/im-channel.js?v=58"></script>
-<script type="module" src="/static-vue/viewjs/repos-view.js?v=88"></script>
-<script type="module" src="/static-vue/viewjs/issues-view.js?v=115"></script>
-<script type="module" src="/static-vue/viewjs/account-view.js?v=75"></script>
-<script type="module" src="/static-vue/viewjs/scene-market.js?v=76"></script>
-<script type="module" src="/static-vue/viewjs/skills-view.js?v=110"></script>
-<script type="module" src="/static-vue/viewjs/knowledge-view.js?v=49"></script>
-<script type="module" src="/static-vue/viewjs/runtimes-view.js?v=121"></script>
-<script type="module" src="/static-vue/viewjs/observability-view.js?v=70"></script>
-<script type="module" src="/static-vue/viewjs/organizations.js?v=95"></script>
-<script type="module" src="/static-vue/viewjs/feedback-dialog.js?v=50"></script>
-<script type="module" src="/static-vue/viewjs/my-feedback.js?v=54"></script>
-<script type="module" src="/static-vue/viewjs/my-feedback-detail.js?v=54"></script>
-<script type="module" src="/static-vue/viewjs/autopilot-view.js?v=87"></script>
-<script type="module" src="/static-vue/viewjs/sandbox-view.js?v=20"></script>
-<script src="/static/js/deeplink.js?v=1" defer></script><!-- 深链解析 /app/<owner>/<repo>/#tasks/N -->
-<script src="/static/js/platform-icons.js?v=2" defer></script><!-- 平台图标卡派生（D109 解耦：不写死 gitcode/github） -->
-<script src="/static/js/repo-search.js?v=1" defer></script><!-- Issue #4962：仓库名称搜索唯一匹配实现（侧边栏/工作台/服务端同口径），见 window.grapeRepoMatchesQuery -->
-<script src="/static/js/app.js?v=353" defer></script>
-<script type="module" src="/static-vue/viewjs/login-view.js?v=2"></script>
-<script type="module" src="/static-vue/viewjs/onboarding-view.js?v=14"></script>
-<script src="/static/js/auto-recovery.js?v=2" defer></script>
+<script src="/static/js/vendor/vue.global.prod.min.js" defer></script>
+<script src="/static/js/vendor/jquery.min.js" defer></script>
+<script src="/static/js/vendor/marked.min.js" defer></script>
+<script src="/static/js/vendor/qrcode.min.js" defer></script>
+<script src="/static/js/vendor/select2.min.js" defer></script>
+<script src="/static-vue/vendor/echarts.min.js" defer></script><!-- 可观测性图表（vendored，不走 CDN） -->
+<script src="/static/js/vendor/faro-web-sdk.iife.js" defer></script><!-- Faro RUM（vendored，上报走 /faro/collect 反代，端点常量见 faro.js；线上旧产物 /api/faro/collect 由后端双前缀兼容；服务端未配 GRAPE_FARO_UPSTREAM 时整块移除，见 frontend_flags.apply_faro_toggle） -->
+<script src="/static/js/vendor/faro-web-tracing.iife.js" defer></script><!-- Faro 追踪（fetch 注入 traceparent，前后端 trace 关联） -->
+<script src="/static/js/faro.js" defer></script><!-- Faro 初始化（在 app.js 之前，尽早捕获异常/日志） -->
+<script src="/static/js/api.js" defer></script>
+<script src="/static/js/pwd-blocklist.js" defer></script><!-- 改密/设密预检消费（复核 #3） -->
+<script src="/static/js/worker-name.js" defer></script><!-- worker 显示名统一取值（Issue #701：rc.name 唯一来源 + 空名占位） -->
+
+<div id="workspaceRoot" hidden></div>
+<script type="module" src="/static-vue/viewjs/workspace.js"></script>
+
+
+<script src="/static/js/deeplink.js" defer></script><!-- 深链解析 /app/<owner>/<repo>/#tasks/N -->
+<script src="/static/js/platform-icons.js" defer></script><!-- 平台图标卡派生（D109 解耦：不写死 gitcode/github） -->
+<script src="/static/js/repo-search.js" defer></script><!-- Issue #4962：仓库名称搜索唯一匹配实现（侧边栏/工作台/服务端同口径），见 window.grapeRepoMatchesQuery -->
+<script src="/static/js/app.js" defer></script>
+<script src="/static/js/auto-recovery.js" defer></script>
 <!-- Help Drawer -->
 <div class="help-overlay" id="helpOverlay" onclick="app.closeHelp()"></div>
 <div class="help-drawer" id="helpDrawer">
@@ -437,7 +420,7 @@ function _toggleAppLang(){
     <div class="help-loading" data-i18n="app.help.loading">加载中...</div>
   </div>
 </div>
-<script src="/static/js/oauth-buttons.js?v=2"></script>
-<script src="/static/js/host-status.js?v=1" defer></script><!-- Issue #2126：托管状态/缺失项文案统一映射 -->
+<script src="/static/js/oauth-buttons.js"></script>
+<script src="/static/js/host-status.js" defer></script><!-- Issue #2126：托管状态/缺失项文案统一映射 -->
 </body>
 </html>

@@ -148,6 +148,7 @@
 </template>
 
 <script setup>
+import { getApi } from '../lib/viewRuntime'
 // Batch 14 (settings): equivalent of legacy settings.js renderSettings('gitcode') — the only live path.
 // Theme/lang/pipeline/api-keys code in settings.js was dead (UI moved to AccountView in batch 7);
 // i18n lang-switch rerender for 'settings' view calls renderSettings via the entry global.
@@ -174,7 +175,7 @@ const secretMsg = ref('')
 function loadSecrets() {
   if (!repoKey.value) return
   secretsLoading.value = true
-  G.API.get('/settings/secrets?repo_key=' + encodeURIComponent(repoKey.value))
+  getApi().get('/settings/secrets?repo_key=' + encodeURIComponent(repoKey.value))
     .then((d) => {
       secretsList.value = (d && d.secrets) || []
     })
@@ -201,7 +202,7 @@ function saveSecret() {
     return
   }
   secretSaving.value = true
-  G.API.post('/settings/secrets', {
+  getApi().post('/settings/secrets', {
     repo_key: repoKey.value,
     key_name: k,
     value: v,
@@ -225,7 +226,7 @@ function saveSecret() {
 }
 
 function deleteSecret(keyName) {
-  G.API.del('/settings/secrets?repo_key=' + encodeURIComponent(repoKey.value) + '&key_name=' + encodeURIComponent(keyName))
+  getApi().del('/settings/secrets?repo_key=' + encodeURIComponent(repoKey.value) + '&key_name=' + encodeURIComponent(keyName))
     .then(() => {
       secretOk.value = true
       secretMsg.value = `已删除 ${keyName}`
@@ -370,7 +371,7 @@ function save() {
   verifyNote.value = ''
   // 同名仓跨平台隔离：带上当前仓库的平台，后端不再按候选集猜是哪一行的仓库级配置
   const _provQ = _repoProviderQuery(r)
-  G.API.put('/settings/gitcode-repo/' + r.owner + '/' + r.name + _provQ, body)
+  getApi().put('/settings/gitcode-repo/' + r.owner + '/' + r.name + _provQ, body)
     .then((r2) => {
       saving.value = false
       verifyOk.value = (r2 && r2.verified !== false) || null
@@ -409,7 +410,7 @@ function unhost() {
   G.app.showConfirm(
     t('settings.host.confirm_remove', { name: fullName }),
     function () {
-      G.API.post('/repos/remove', { full_name: fullName, repo_key: _repoKey(), provider: _repoProvider() })
+      getApi().post('/repos/remove', { full_name: fullName, repo_key: _repoKey(), provider: _repoProvider() })
         .then(() => {
           G.app.showToast(t('settings.host.unhost_done'))
           // R4: clear repo caches (same as legacy)
@@ -422,28 +423,9 @@ function unhost() {
           const wasCurrent = cur && cur.fullName === fullName
           if (wasCurrent) sessionStorage.removeItem('currentRepo')
           G.app.initSidebarRepos()
-          G.API.get('/repos/managed').then((md) => {
-            const remaining = md.repos || []
-            if (wasCurrent || remaining.length === 0) {
-              G.API.get('/repos/member').then((d) => {
-                const sidebar = document.getElementById('sidebar')
-                const tb = document.getElementById('tb')
-                const mv = document.getElementById('mainView')
-                if (sidebar) sidebar.style.display = 'none'
-                if (tb) tb.style.display = 'none'
-                if (mv) {
-                  mv.style.display = 'flex'
-                  mv.style.position = 'fixed'
-                  mv.style.inset = '0'
-                  mv.style.zIndex = '100'
-                }
-                const title = document.getElementById('pageTitle')
-                if (title) title.textContent = t('settings.host.select_repo')
-                G.window.renderRepoSelection((d && d.repos) || [])
-              })
-            } else {
-              G.app.nav('dash')
-            }
+          getApi().get('/repos/managed').then((md) => {
+            if (wasCurrent || !(md.repos || []).length) G.app.goToRepos()
+            else G.app.nav('dash')
           })
         })
         .catch((e) => G.app.showToast(t('settings.host.unhost_failed', { msg: e.message })))
@@ -484,7 +466,7 @@ const migrateOptions = computed(() => {
 })
 function loadMigrateOrgs() {
   migrateState.value = { loading: true, loaded: false, failed: false, orgs: [], personal: '' }
-  G.API.get('/repos/migrate-orgs')
+  getApi().get('/repos/migrate-orgs')
     .then((d) => {
       migrateState.value = {
         loading: false,
@@ -510,7 +492,7 @@ function migrateRepo() {
   G.app.showConfirm(
     t('settings.host.migrate_confirm', { target: target }),
     function () {
-      G.API.post('/repos/migrate', {
+      getApi().post('/repos/migrate', {
         // 前缀跟着仓库实际平台走（写死 gitcode 会把 gitee/gitlab 仓迁到错平台）
         repo_key: r.repoKey || repoKeyOf({ full_name: r.fullName, provider: r.provider }),
         target_owner: target,
@@ -551,7 +533,7 @@ onMounted(() => {
   if (!r) return // no current repo → select_repo_first hint (legacy behavior)
   loadMigrateOrgs() // Issue #543：目标组织下拉数据
   if (curTab.value === 'secrets') loadSecrets()
-  G.API.get('/settings/gitcode-repo/' + r.owner + '/' + r.name + _repoProviderQuery(r))
+  getApi().get('/settings/gitcode-repo/' + r.owner + '/' + r.name + _repoProviderQuery(r))
     .then((d) => {
       data.value = d
       loaded.value = true

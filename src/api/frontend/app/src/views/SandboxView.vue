@@ -319,6 +319,7 @@
 </template>
 
 <script>
+import { getApi } from '../lib/viewRuntime'
 // 沙箱平台管理页 — B2 移植（源 legacy static/js/pages/sandbox.js 711 行，Vue3 createApp
 // 字符串模板 → SFC 选项式直译）。18 个功能点全量保留（见
 // docs todo/2026-11-13-sandbox-frontend-feature-points.md）。
@@ -399,27 +400,25 @@ export default {
       .then(() => this.loadProviders())
       .then(() => this._maybeDeepLink())
     // #sandbox/provider/{id} 深链——Worker 设备卡「详情」直达平台详情
-    if (!G._sbHashListener) {
-      G._sbHashListener = true
-      G.addEventListener('hashchange', () => this._maybeDeepLink())
-    }
-    if (!G._sbLangListener) {
-      G._sbLangListener = true
-      // G-18 词条化后文案走 t()：切换语言需触发整组件重渲染（模板读 langVer 锚）
-      G.addEventListener('grape:langchange', () => {
-        this.isZh = G.I18N && G.I18N.getLang ? G.I18N.getLang() === 'zh' : true
-        this.langVer += 1
-      })
-    }
+    G.addEventListener('hashchange', this._maybeDeepLink)
+    G.addEventListener('grape:langchange', this.onLanguageChange)
+  },
+  beforeUnmount() {
+    G.removeEventListener('hashchange', this._maybeDeepLink)
+    G.removeEventListener('grape:langchange', this.onLanguageChange)
   },
   methods: {
+    onLanguageChange() {
+      this.isZh = G.I18N && G.I18N.getLang ? G.I18N.getLang() === 'zh' : true
+      this.langVer += 1
+    },
     t(key, vars) {
       // i18n pack 按模块名分层（shell/locales/<lang>/sandbox.json → 'sandbox.'），同 ObservabilityView 的 observability. 前缀模式
       return G.I18N && G.I18N.t ? G.I18N.t('sandbox.' + key, vars) || G.I18N.t(key, vars) || key : key
     },
     async loadPlatforms() {
       try {
-        const d = await G.API.get('/settings/sandbox-platforms')
+        const d = await getApi().get('/settings/sandbox-platforms')
         this.platforms = d.platforms || []
       } catch (e) {
         this.platforms = []
@@ -461,7 +460,7 @@ export default {
       try {
         let url = '/settings/sandbox-providers?page=' + this.providerPage + '&page_size=' + this.providerPageSize
         if (this.providerSearchQ) url += '&q=' + encodeURIComponent(this.providerSearchQ)
-        const d = await G.API.get(url)
+        const d = await getApi().get(url)
         this.providers = d.providers || []
         this.providerTotal = d.total || 0
       } catch (e) {
@@ -488,10 +487,10 @@ export default {
             this.llmCredReady = null
             return
           }
-          const d = await G.API.get('/settings/llm-credentials/repo?repo_key=' + encodeURIComponent(rk))
+          const d = await getApi().get('/settings/llm-credentials/repo?repo_key=' + encodeURIComponent(rk))
           this.llmCredReady = (d.credentials || []).some((r) => r.enabled)
         } else {
-          const d = await G.API.get('/settings/llm-credentials')
+          const d = await getApi().get('/settings/llm-credentials')
           this.llmCredReady = (d.credentials || []).some((r) => r.enabled)
         }
       } catch (e) {
@@ -640,9 +639,9 @@ export default {
         if (autoDbx) delete body.extra_config
         if (this.providerForm.api_key) body.api_key = this.providerForm.api_key
         if (this.editingProvider) {
-          await G.API.put('/settings/sandbox-providers/' + this.editingProvider.id, body)
+          await getApi().put('/settings/sandbox-providers/' + this.editingProvider.id, body)
         } else {
-          await G.API.post('/settings/sandbox-providers', body)
+          await getApi().post('/settings/sandbox-providers', body)
         }
         this.showProviderDialog = false
         if (G.app) {
@@ -657,7 +656,7 @@ export default {
     },
     async toggleProvider(p) {
       try {
-        await G.API.put('/settings/sandbox-providers/' + p.id + '/toggle', { enabled: !p.enabled })
+        await getApi().put('/settings/sandbox-providers/' + p.id + '/toggle', { enabled: !p.enabled })
         p.enabled = !p.enabled
         await this.loadProviders()
         // selectedProvider 独立引用 → 从刷新后的列表找回同 id 行同步（详情页徽标/按钮文案即时更新）
@@ -671,7 +670,7 @@ export default {
     },
     async toggleTemplate(t) {
       try {
-        await G.API.put('/settings/sandbox-templates/' + t.id + '/toggle', { enabled: !t.enabled })
+        await getApi().put('/settings/sandbox-templates/' + t.id + '/toggle', { enabled: !t.enabled })
         await this.loadTemplates(this.selectedProvider && this.selectedProvider.id)
       } catch (e) {
         this._handleError(e)
@@ -680,7 +679,7 @@ export default {
     async healthCheck(p) {
       this.healthResults = { ...this.healthResults, [p.id]: { loading: true } }
       try {
-        const d = await G.API.post('/settings/sandbox-providers/' + p.id + '/health')
+        const d = await getApi().post('/settings/sandbox-providers/' + p.id + '/health')
         this.healthResults = { ...this.healthResults, [p.id]: { healthy: d.healthy, reason: d.reason } }
       } catch (e) {
         this.healthResults = { ...this.healthResults, [p.id]: { healthy: false, reason: e.message } }
@@ -690,7 +689,7 @@ export default {
     async loadTemplates(providerId) {
       this.templateLoading = true
       try {
-        const d = await G.API.get('/settings/sandbox-templates?provider_id=' + providerId + '&page=1&page_size=100')
+        const d = await getApi().get('/settings/sandbox-templates?provider_id=' + providerId + '&page=1&page_size=100')
         this.templates = d.templates || []
       } catch (e) {
         this.templates = []
@@ -721,7 +720,7 @@ export default {
     async _ensureEnginesLoaded() {
       if (this.availableEngines.length) return
       try {
-        const d = await G.API.get('/settings/sandbox-engines')
+        const d = await getApi().get('/settings/sandbox-engines')
         this.availableEngines = d.engines || []
       } catch (e) {
         this.availableEngines = []
@@ -744,9 +743,9 @@ export default {
         const body = { ...this.templateForm, provider_id: this.selectedProvider.id, provider: this.selectedProvider.platform }
         let tid = this.editingTemplate ? this.editingTemplate.id : null
         if (this.editingTemplate) {
-          await G.API.put('/settings/sandbox-templates/' + this.editingTemplate.id, body)
+          await getApi().put('/settings/sandbox-templates/' + this.editingTemplate.id, body)
         } else {
-          const d = await G.API.post('/settings/sandbox-templates', body)
+          const d = await getApi().post('/settings/sandbox-templates', body)
           tid = d.id
         }
         // 内置引擎勾选 → 同步 bind-engine（新增/编辑统一处理）
@@ -762,7 +761,7 @@ export default {
           for (let wi = 0; wi < want.length; wi++) {
             if (have.indexOf(want[wi]) < 0) {
               try {
-                await G.API.post('/settings/sandbox-templates/' + tid + '/bind-engine', { engine_type: want[wi] })
+                await getApi().post('/settings/sandbox-templates/' + tid + '/bind-engine', { engine_type: want[wi] })
               } catch (e) {
                 if (G.app) G.app.showToast((this.t('sbx.engine_prefix')) + want[wi] + (this.t('sbx.bind_failed_suffix')) + (e.message || e), '', 6000)
                 else alert(e.message || e)
@@ -772,7 +771,7 @@ export default {
           for (let hi = 0; hi < have.length; hi++) {
             if (want.indexOf(have[hi]) < 0) {
               try {
-                await G.API.del('/settings/sandbox-templates/' + tid + '/bind-engine/' + have[hi])
+                await getApi().del('/settings/sandbox-templates/' + tid + '/bind-engine/' + have[hi])
               } catch (e) {
                 if (G.app) G.app.showToast((this.t('sbx.engine_prefix')) + have[hi] + (this.t('sbx.unbind_failed_suffix')) + (e.message || e), '', 6000)
                 else alert(e.message || e)
@@ -789,7 +788,7 @@ export default {
     async deleteTemplate(t) {
       if (!confirm(this.t('sbx.confirm_delete_tpl'))) return
       try {
-        await G.API.del('/settings/sandbox-templates/' + t.id)
+        await getApi().del('/settings/sandbox-templates/' + t.id)
         await this.loadTemplates(this.selectedProvider.id)
       } catch (e) {
         this._handleError(e)
@@ -825,7 +824,7 @@ export default {
       if (this.scanningTemplates || !this.selectedProvider) return
       this.scanningTemplates = true
       try {
-        const d = await G.API.post('/settings/sandbox-providers/' + this.selectedProvider.id + '/scan-templates')
+        const d = await getApi().post('/settings/sandbox-providers/' + this.selectedProvider.id + '/scan-templates')
         const msg = (this.t('sbx.scan_done_prefix')) + (d.valid != null ? d.valid : 0) +
           (this.t('sbx.scan_valid_mid')) + (d.existing != null ? d.existing : 0) +
           (this.t('sbx.scan_added_mid')) + (d.added != null ? d.added : 0) +
@@ -841,7 +840,7 @@ export default {
       if (this.checkingTemplateId) return
       this.checkingTemplateId = t.id
       try {
-        const d = await G.API.post('/settings/sandbox-templates/' + t.id + '/check')
+        const d = await getApi().post('/settings/sandbox-templates/' + t.id + '/check')
         t.last_check_status = d.status || 'error'
         t.last_check_error = d.error || ''
         if (d.status === 'ok') alert(this.t('sbx.check_passed'))

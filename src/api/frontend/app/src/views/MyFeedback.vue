@@ -81,6 +81,8 @@
 </template>
 
 <script setup>
+import { openFeedbackDialog } from './entries/feedback-dialog'
+import { getApi } from '../lib/viewRuntime'
 import { ref, onMounted } from 'vue'
 const G = globalThis
 
@@ -132,13 +134,13 @@ function goDetail(id) {
   G.app.nav('my-feedback-detail', id)
 }
 function openNew() {
-  G.openFeedbackDialog()
+  openFeedbackDialog()
 }
 
 function load() {
   loading.value = true
   error.value = ''
-  G.API.get('/feedback/mine?page=' + page.value + '&size=' + size)
+  getApi().get('/feedback/mine?page=' + page.value + '&size=' + size)
     .then(function (resp) {
       items.value = resp.items || []
       total.value = resp.total || 0
@@ -162,7 +164,7 @@ function del(fid, event) {
       confirmText: t('delete'),
       danger: true,
       onConfirm: function () {
-        G.API.deleteFeedback(fid)
+        getApi().deleteFeedback(fid)
           .then(function () {
             load()
           })

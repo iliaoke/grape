@@ -783,6 +783,9 @@
 </template>
 
 <script setup>
+import { openFeedbackDialog } from './entries/feedback-dialog'
+import { workspaceState } from '../lib/workspaceState'
+import { getApi } from '../lib/viewRuntime'
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import TaskLogViewer from '../components/TaskLogViewer.vue'
 import { sanitizeHtml } from '../lib/sanitizeHtml.js'
@@ -791,7 +794,7 @@ import { createSessionPoller } from '../lib/pollGuard.js'
 // Issue #5415：repo_key 前缀剥离统一走前端唯一入口（与 Pipeline 同口径）
 import { stripRepoPrefix } from '../lib/repo-key.js'
 // Issue #6693：事件所属需求号解析（PR 订阅伪 id / #0 不当作 Issue）
-import { eventIssueNumber, parseIssueNumber } from '../lib/event-issue-nav.js'
+import { eventIssueNumber, parseIssueNumber, resolveBackTarget, setRepoFromKey } from '../lib/event-issue-nav.js'
 // Issue #5415：阶段顺序/配色/节点状态与流水线页共用同一常量，避免双维护
 import {
   normalizeStage,
@@ -1522,7 +1525,7 @@ function loadTaskMeta(forceTaskId) {
     return
   }
   taskMetaLoadedId = tid
-  G.API.get('/task-logs/' + encodeURIComponent(tid) + '/info')
+  getApi().get('/task-logs/' + encodeURIComponent(tid) + '/info')
     .then(function (info) {
       if (!info || taskMetaLoadedId !== tid) return
       taskMeta.value = info
@@ -1656,18 +1659,23 @@ const agentName = computed(() => {
     'vod'
   )
 })
-const backToTask = computed(() => G.window._eventFromTask && G.window._eventFromTask.taskId)
+const backToTask = computed(() => workspaceState.eventFromTask && workspaceState.eventFromTask.taskId)
 // 「返回需求详情」打开事件所属 Issue 的具体详情，而不是回落需求列表。
 // PR 等非 Issue 事件解析为空号，保留原返回任务详情行为。
 const eventIssueNum = computed(() => eventIssueNumber(data.value))
 function goBackToTask() {
-  const taskId = G.window._eventFromTask && G.window._eventFromTask.taskId
+  const taskId = workspaceState.eventFromTask && workspaceState.eventFromTask.taskId
   const issueNum = eventIssueNum.value
-  if (issueNum && G.window._backToTaskDetail) {
-    G.window._backToTaskDetail(taskId, issueNum, String(data.value.repo_key || ''))
-    return
+  const repoKey = String(data.value.repo_key || '')
+  const target = resolveBackTarget(issueNum, repoKey, !!taskId)
+  workspaceState.eventFromTask = null
+  workspaceState.eventNavFromTask = false
+  if (target.action === 'issue') {
+    setRepoFromKey(repoKey)
+    return G.app.nav('tasks', target.num)
   }
-  if (taskId && G.window._backToTaskDetail) G.window._backToTaskDetail(taskId)
+  workspaceState.pendingTaskDetailId = taskId
+  G.app.nav('tasks')
 }
 
 // Issue/PR 链接
@@ -1736,7 +1744,7 @@ function loadSceneNodes() {
   if (!bare) return
   if (sceneLoadRepo === bare && sceneLoadPromise) return
   sceneLoadRepo = bare
-  sceneLoadPromise = G.API.get('/scenes/with-pipeline?repo=' + encodeURIComponent(bare))
+  sceneLoadPromise = getApi().get('/scenes/with-pipeline?repo=' + encodeURIComponent(bare))
     .then(function (res) {
       // 慢响应可能在本事件已切到别的仓库/PR 后返回：仅在仓库与 PR 态仍一致时回填，
       // 否则丢弃，避免用旧仓场景节点覆盖当前进度。
@@ -2241,7 +2249,7 @@ function loadEventPrompt() {
   if (promptLoadedSeq === seq) return
   promptLoadedSeq = seq
   promptContent.value = t('loading_prompt')
-  G.API.get('/task-logs/' + encodeURIComponent(taskId) + '/info')
+  getApi().get('/task-logs/' + encodeURIComponent(taskId) + '/info')
     .then(function (info) {
       if (!info) {
         promptContent.value = t('load_failed')
@@ -2366,7 +2374,7 @@ function renderBubble(m) {
 function loadConversation() {
   const seq = data.value.seq
   if (!seq) return Promise.resolve()
-  return G.API.get('/events/' + seq + '/thread')
+  return getApi().get('/events/' + seq + '/thread')
     .then(function (d) {
       const gate = d.gate || {}
       const msgs = Array.isArray(d.messages) ? d.messages : []
@@ -2453,7 +2461,7 @@ function startConvPoll(taskId, seq) {
 function pollPrevTasks() {
   if (!convPrevTaskIds.length) return
   convPrevTaskIds.slice().forEach(function (pid) {
-    G.API.get('/events/chat/task/' + pid + '/status')
+    getApi().get('/events/chat/task/' + pid + '/status')
       .then(function (st) {
         if (st && (st.status === 'done' || st.status === 'error' || st.status === 'not_found')) {
           convPrevTaskIds = convPrevTaskIds.filter(function (x) {
@@ -2505,7 +2513,7 @@ const convStatusPoller = createSessionPoller({
       convStatusPoller.stop()
       return
     }
-    G.API.get('/events/chat/task/' + tid + '/status')
+    getApi().get('/events/chat/task/' + tid + '/status')
       .then(function (st) {
         convStatusPoller.noteSuccess()
         if (!st || !st.status) return
@@ -2539,7 +2547,7 @@ function sendConversation() {
   convStreaming.value = true
   startConvProgress('running')
   nextTick(scrollConv)
-  G.API.post('/events/' + seq + '/chat/submit', { message: msg })
+  getApi().post('/events/' + seq + '/chat/submit', { message: msg })
     .then(function (r) {
       if (r.status === 'error' || !r.task_id) {
         convStreaming.value = false
@@ -2592,7 +2600,7 @@ async function streamConvTask(taskId, seq) {
   let finalText = ''
   let terminal = false
   try {
-    const token = (await G.API.ensureTokenValid()) || ''
+    const token = (await getApi().ensureTokenValid()) || ''
     const resp = await fetch('/api/events/chat/task/' + taskId + '/stream', {
       headers: { Authorization: 'Bearer ' + token },
       signal: ac.signal,
@@ -2653,7 +2661,7 @@ G.window.resumeConvTask = function () {
   if (!seq) return
   const task = getConvTask(seq)
   if (task && task.task_id) {
-    G.API.get('/events/chat/task/' + task.task_id + '/status')
+    getApi().get('/events/chat/task/' + task.task_id + '/status')
       .then(function (st) {
         if (st.status === 'running' || st.status === 'queued') {
           convStreaming.value = true
@@ -2674,7 +2682,7 @@ G.window.resumeConvTask = function () {
         /* ignore：与老代码同款静默降级 */
       })
   } else {
-    G.API.get('/events/' + seq + '/thread')
+    getApi().get('/events/' + seq + '/thread')
       .then(function (d) {
         const msgs = d.messages || []
         const lastMsg = msgs[msgs.length - 1]
@@ -2706,7 +2714,7 @@ function askClearConv(ev) {
 function doClearConv() {
   clearConv.open = false
   const seq = data.value.seq
-  G.API.del('/events/' + seq + '/chat')
+  getApi().del('/events/' + seq + '/chat')
     .then(function (d) {
       if (d.ok) {
         G.app.showToast(t('clear_conv_done'))
@@ -2738,7 +2746,7 @@ function confirmProjectDelete() {
 }
 function deleteKnowledge(scope) {
   knowledgeModal.open = false
-  G.API.del('/events/' + data.value.seq + '/knowledge/' + scope)
+  getApi().del('/events/' + data.value.seq + '/knowledge/' + scope)
     .then(function (d) {
       if (d.ok) {
         G.app.showToast(t('knowledge_deleted'))
@@ -2811,7 +2819,7 @@ function markSessionExpired() {
 function resumeAfterSessionRestored() {
   if (!sessionExpired.value) return
   sessionExpired.value = false
-  if (G.window._currentView === 'event' && data.value && data.value.seq) startPoll(data.value)
+  if (workspaceState.view === 'event' && data.value && data.value.seq) startPoll(data.value)
   if (taskLog.open && !taskLog.inline && taskLog.taskId) {
     tlStatusPoller.start()
     if (!tlAborter) taskLogStream()
@@ -2822,17 +2830,17 @@ function relogin() {
 }
 function pollTick() {
   if (!pollSeq || pollBusy) return
-  const viewOk = G.window._currentView === 'event' || (props.embedded && G.window._currentView === 'pipe')
+  const viewOk = workspaceState.view === 'event' || (props.embedded && workspaceState.view === 'pipe')
   if (!viewOk) {
     stopPoll()
     return
   }
   pollBusy = true
-  G.API.get('/events/detail/' + pollSeq)
+  getApi().get('/events/detail/' + pollSeq)
     .then(function (d2) {
       pollBusy = false
       detailPoller.noteSuccess()
-      const stillOk = G.window._currentView === 'event' || (props.embedded && G.window._currentView === 'pipe')
+      const stillOk = workspaceState.view === 'event' || (props.embedded && workspaceState.view === 'pipe')
       if (!stillOk || pollSeq !== d2.seq) return
       const evTerminal =
         d2.status === 'completed' ||
@@ -2888,7 +2896,6 @@ function stopPoll() {
   detailPoller.stop()
   pollSeq = 0
 }
-G.window._stopEventPoll = stopPoll
 
 // ── 导航 ──
 function navEvent(seq) {
@@ -2897,7 +2904,7 @@ function navEvent(seq) {
     emit('select-seq', Number(seq))
     return
   }
-  G.API.get('/events/detail/' + seq)
+  getApi().get('/events/detail/' + seq)
     .then(function (d) {
       // 留痕行不是执行载体：跳到（或被人手动翻到）它时直接换成原事件页
       if (redirectIfTrace(d)) return
@@ -2925,22 +2932,8 @@ function navEvent(seq) {
       if (maxSeq && maxSeq > 0 && maxSeq !== seq) navEvent(maxSeq)
     })
 }
-// 契约由入口 entries/event-view.js 持有（fresh mount + initialData 注入）。
-// 组件内只暴露「就地更新」内部钩子，不占用 window.renderEventDetail —— 否则
-// nav('event', seq) 第二次进来会命中本函数：它只改 data/轮询，不重建 DOM，
-// 而 nav 已把主区写成 loading 占位，页面就永久停在「加载中...」（刷新才恢复）。
-G.window.__eventViewApply = function (d) {
-  // 留痕行（重派/停滞/阻塞）直接重定向到原事件，不渲染空事件页
-  if (redirectIfTrace(d)) return
-  data.value = d
-  lastFp = fingerprint(d)
-  loadConversation()
-  startPoll(d)
-}
-
-// ── 反馈 ──
 function openFeedback() {
-  if (G.window.openFeedbackDialog) G.window.openFeedbackDialog({ event_seq: data.value.seq })
+  openFeedbackDialog({ event_seq: data.value.seq })
 }
 
 // ── 重派发/本机重试/A2A ──
@@ -2961,7 +2954,7 @@ function doClearSelfLoop() {
     return
   }
   clearSelfLoop.submitting = true
-  G.API.post('/events/' + clearSelfLoop.seq + '/redispatch', {
+  getApi().post('/events/' + clearSelfLoop.seq + '/redispatch', {
     clear_self_loop: true,
     reason: reason,
   })
@@ -2986,7 +2979,7 @@ function doClearSelfLoop() {
 }
 function doRedispatch() {
   redispatch.open = false
-  G.API.post('/events/' + redispatch.seq + '/redispatch')
+  getApi().post('/events/' + redispatch.seq + '/redispatch')
     .then(function (d) {
       // Issue #2508: token_reissued=false means the task credential was not
       // refreshed, so the rerun cannot call the grape CLI at all.
@@ -3011,7 +3004,7 @@ function doRedispatch() {
 const localRetry = reactive({ open: false, seq: 0 })
 function doLocalRetry() {
   localRetry.open = false
-  G.API.post('/events/' + localRetry.seq + '/redispatch?local_only=true')
+  getApi().post('/events/' + localRetry.seq + '/redispatch?local_only=true')
     .then(function () {
       G.app.showToast(t('local_retry_toast_success'))
       G.app.nav('event', localRetry.seq)
@@ -3073,7 +3066,7 @@ function openA2aRedo(seq) {
     a2aRedo.open = true
     return
   }
-  G.API.get('/events/' + seq + '/a2a-redo/scene')
+  getApi().get('/events/' + seq + '/a2a-redo/scene')
     .then(function (s) {
       showA2aRedo(seq, s || {})
     })
@@ -3103,7 +3096,7 @@ function doA2aRedo() {
   const payload = { step_id: target, flow_run_id: a2aRedo.flowRunId }
   const fire = function () {
     a2aRedo.open = false
-    G.API.post('/events/' + seq + '/a2a-redo', payload)
+    getApi().post('/events/' + seq + '/a2a-redo', payload)
       .then(function (d) {
         if (d && d.skipped) G.app.showToast(t('a2a_redo_skipped', { reason: d.skipped }))
         else if (d && d.seq) {
@@ -3132,10 +3125,10 @@ function doA2aRedo() {
 
 // ── 终止 ──
 function doTerminateEvent(seq) {
-  G.API.post('/events/' + seq + '/terminate')
+  getApi().post('/events/' + seq + '/terminate')
     .then(function () {
       G.app.showToast(t('task_terminated_sent'))
-      G.API.get('/events/detail/' + seq).then(function (d) {
+      getApi().get('/events/detail/' + seq).then(function (d) {
         data.value = d
       })
     })
@@ -3641,7 +3634,7 @@ function isTerminalTaskStatus(st) {
 function loadTaskMessagesSnapshot(taskId, sinceSeq) {
   const tid = String(taskId || '').trim()
   if (!tid) return Promise.resolve(0)
-  return G.API.get('/task-logs/' + encodeURIComponent(tid) + '/messages?since=' + (Number(sinceSeq) || 0))
+  return getApi().get('/task-logs/' + encodeURIComponent(tid) + '/messages?since=' + (Number(sinceSeq) || 0))
     .then(function (rows) {
       if (taskLog.taskId !== tid) return 0
       const list = Array.isArray(rows) ? rows : []
@@ -3720,7 +3713,7 @@ function retryTaskLogStream() {
   taskLogStream()
 }
 async function taskLogStream() {
-  const token = (await G.API.ensureTokenValid()) || ''
+  const token = (await getApi().ensureTokenValid()) || ''
   const ac = new AbortController()
   tlAborter = ac
   fetch('/api/task-logs/' + encodeURIComponent(taskLog.taskId) + '/stream?since=' + taskLog.seq, {
@@ -3851,7 +3844,7 @@ async function taskLogStream() {
 }
 function tlCheckTaskStatus() {
   if (!taskLog.taskId || taskLog.inline) return
-  G.API.get('/runtime/tasks/' + encodeURIComponent(taskLog.taskId) + '/status')
+  getApi().get('/runtime/tasks/' + encodeURIComponent(taskLog.taskId) + '/status')
     .then(function (d) {
       tlStatusPoller.noteSuccess()
       if (!d || !d.status) return
@@ -3871,7 +3864,7 @@ const tlStatusPoller = createSessionPoller({
 })
 function terminateCurrentTask() {
   if (!taskLog.taskId) return
-  G.API.post('/runtime/tasks/' + encodeURIComponent(taskLog.taskId) + '/cancel')
+  getApi().post('/runtime/tasks/' + encodeURIComponent(taskLog.taskId) + '/cancel')
     .then(function () {
       tlStatus(t('status_terminating'), 'var(--r, #e74c3c)')
       killBtnVisible.value = false

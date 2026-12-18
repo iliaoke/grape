@@ -1004,6 +1004,8 @@
 </template>
 
 <script setup>
+import { workspaceState } from '../lib/workspaceState'
+import { getApi } from '../lib/viewRuntime'
 import { ref, reactive, computed, onMounted, watch } from 'vue'
 import AGButton from '@/components/ui/AGButton.vue'
 import AGModal from '@/components/ui/AGModal.vue'
@@ -1487,7 +1489,7 @@ const currentRepo = ref('')
 const totalPages = computed(() => Math.max(1, Math.ceil(pageTotal.value / pageSize.value)))
 
 function stale() {
-  return G.window._currentView !== 'skills' && G.window._currentView !== 'skills:' + tab.value
+  return workspaceState.view !== 'skills' && workspaceState.view !== 'skills:' + tab.value
 }
 
 var catBusy = false
@@ -1497,7 +1499,7 @@ function loadCategories(force) {
   // force=true 仅由显式导航（loadAll/切 tab）传入，失败后不随点击隐式重试。
   if (catBusy || (catAttempted && !force)) return
   catBusy = true
-  G.API.get('/skills/categories')
+  getApi().get('/skills/categories')
     .then(function (d) {
       categories.value = d.categories || []
       catTree.value = d.tree || []
@@ -1517,7 +1519,7 @@ function loadCategories(force) {
 function loadAgentStats() {
   const params = ['scope=' + tab.value]
   if (currentRepo.value) params.push('repo=' + encodeURIComponent(currentRepo.value))
-  G.API.get('/skills/agent-stats?' + params.join('&'))
+  getApi().get('/skills/agent-stats?' + params.join('&'))
     .then(function (d) {
       var m = {}
       ;(d.agents || []).forEach(function (a) {
@@ -1541,7 +1543,7 @@ function loadSkills() {
   if (activeL2.value) params.push('cat_l2_id=' + activeL2.value)
   params.push('page=' + page.value)
   params.push('page_size=' + pageSize.value)
-  G.API.get('/skills?' + params.join('&'))
+  getApi().get('/skills?' + params.join('&'))
     .then(function (d) {
       if (stale()) return
       skills.value = d.skills || []
@@ -1557,7 +1559,7 @@ function loadSkills() {
 }
 function loadFeatured() {
   if (tab.value !== 'official') return
-  G.API.get('/skills/featured')
+  getApi().get('/skills/featured')
     .then(function (d) {
       if (!stale()) featured.value = d.skills || []
     })
@@ -1574,7 +1576,7 @@ function initRepo() {
   }
 }
 function loadAll() {
-  G.window._currentView = 'skills:' + tab.value
+  workspaceState.view = 'skills:' + tab.value
   initRepo()
   loadCategories(true)
   loadAgentStats()
@@ -1628,7 +1630,7 @@ function tagStyle(on) {
 
 // ── 点赞 ──
 function onLike(s) {
-  G.API.post('/skills/' + s.id + '/like', {})
+  getApi().post('/skills/' + s.id + '/like', {})
     .then(function (r) {
       s.liked_by_me = !!r.liked
       s.like_count = r.like_count || 0
@@ -2159,14 +2161,13 @@ function jumpToHeading(id) {
 }
 function openScene(sc) {
   if (!sc || !sc.id) return
-  if (G.window.renderSceneDetail) G.window.renderSceneDetail(sc.id)
-  else if (G.app && G.app.nav) G.app.nav('scene-detail', sc.id)
+  G.app.nav('scene-detail', sc.id)
 }
 function loadDetailComments(reset) {
   var d = detail.value
   if (!d || !d.id) return
   var page = reset ? 1 : skdComments.page + 1
-  G.API.get(
+  getApi().get(
     '/skills/by-id/' + encodeURIComponent(d.id) + '/comments?page=' + page + '&page_size=' + skdComments.pageSize
   )
     .then(function (r) {
@@ -2197,7 +2198,7 @@ function submitComment() {
   var content = (commentDraft.value || '').trim()
   if (!content) return
   commentBusy.value = true
-  G.API.post('/skills/by-id/' + encodeURIComponent(d.id) + '/comments', { content: content })
+  getApi().post('/skills/by-id/' + encodeURIComponent(d.id) + '/comments', { content: content })
     .then(function (r) {
       commentBusy.value = false
       commentDraft.value = ''
@@ -2220,7 +2221,7 @@ function resetDetailPanels() {
   skdComments.page = 1
 }
 function openDetail(id, tabKey) {
-  G.window._currentView = 'skill'
+  workspaceState.view = 'skill'
   // 深链直接进详情时列表的 loadCategories 未跑，AI 契约缺失会让 ✦ 变灰；这里补拉一次
   if (!aiReady.value) loadCategories(false)
   detail.value = null
@@ -2231,9 +2232,9 @@ function openDetail(id, tabKey) {
   mdEdit.content = ''
   mdEdit.busy = false
   detailLoading.value = true
-  G.API.get('/skills/by-id/' + encodeURIComponent(id))
+  getApi().get('/skills/by-id/' + encodeURIComponent(id))
     .then(function (d) {
-      if (G.window._currentView !== 'skill') return
+      if (workspaceState.view !== 'skill') return
       if (d.name === 'huawei-cloud') {
         // 华为云技能包 → 子技能页面
         pkg.value = d
@@ -2246,7 +2247,7 @@ function openDetail(id, tabKey) {
       detailLoading.value = false
     })
     .catch(function (e) {
-      if (G.window._currentView !== 'skill') return
+      if (workspaceState.view !== 'skill') return
       detailLoading.value = false
       G.app.showToast(
         (tc('load_failed') === 'load_failed' ? '加载失败' : tc('load_failed')) +
@@ -2258,18 +2259,9 @@ function openDetail(id, tabKey) {
 // renderSkillDetail 全局契约由入口 entries/skills-view.js 持有（fresh mount + initialDetail 注入），
 // 组件内不覆盖——旧实例闭包在 unmount 后不会更新 DOM（批4同款坑）
 function backFromDetail() {
-  const from = G.window._skillDetailFrom
+  const from = workspaceState.skillDetailFrom
   if (from && from.view === 'scene-detail' && from.param) {
-    G.window.renderSceneDetail && G.window.renderSceneDetail(from.param)
-    try {
-      G.window.history.replaceState(
-        { view: 'scene-detail', param: from.param },
-        '',
-        '#scene-detail/' + encodeURIComponent(from.param)
-      )
-    } catch (e) {
-      /* replaceState 在隐私模式等场景可能抛错，忽略（与老代码一致） */
-    }
+    G.app.nav('scene-detail', from.param)
     return
   }
   // 其余情况一律回技能市场列表（此前误跳 scene-market）：
@@ -2278,7 +2270,7 @@ function backFromDetail() {
   detail.value = null
   pkg.value = null
   subSkill.value = null
-  G.window._currentView = 'skills:' + tab.value
+  workspaceState.view = 'skills:' + tab.value
   try {
     G.window.history.replaceState({ view: 'skills' }, '', '#skills')
   } catch (e) {
@@ -2295,7 +2287,7 @@ const subSkill = ref(null)
 function loadSubSkills(pkgId) {
   subLoading.value = true
   subSkills.value = []
-  G.API.get('/skills/' + pkgId + '/sub')
+  getApi().get('/skills/' + pkgId + '/sub')
     .then(function (d) {
       subSkills.value = d.sub_skills || []
       subLoading.value = false
@@ -2307,9 +2299,9 @@ function loadSubSkills(pkgId) {
 }
 function openSubSkill(subName) {
   subSkill.value = null
-  G.API.get('/skills/package-sub/' + pkg.value.id + '/' + subName)
+  getApi().get('/skills/package-sub/' + pkg.value.id + '/' + subName)
     .then(function (d) {
-      if (G.window._currentView !== 'skill' && G.window._currentView !== 'skills') return
+      if (workspaceState.view !== 'skill' && workspaceState.view !== 'skills') return
       subSkill.value = d
     })
     .catch(function (e) {
@@ -2326,7 +2318,7 @@ function backToPkg() {
 }
 const mdModal = reactive({ open: false, content: '' })
 function viewPkgMd() {
-  G.API.get('/skills/by-id/' + pkg.value.id)
+  getApi().get('/skills/by-id/' + pkg.value.id)
     .then(function (d) {
       mdModal.content = d.content || ''
       mdModal.open = true
@@ -2457,8 +2449,7 @@ const agentOpts = agentList.map(function (at) {
 function downloadTemplate() {
   // 以 blob 方式触发浏览器下载（Content-Disposition attachment）；
   // 不再 window.open 新开标签——部分环境会直接弹出 url 而不是落盘下载。
-  var token = encodeURIComponent(G.window.localStorage.getItem('token') || '')
-  fetch('/api/skills/template?token=' + token)
+  getApi().getRaw('/skills/template')
     .then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status)
       // OBS 模式回 {"url","expires_in"} 签名地址而非 zip 字节，按 json 取 url 打开；
@@ -2541,7 +2532,7 @@ function doUpload() {
   uploadErrCount.value = 0
   uploadStage.value = 'uploading'
   uploadPct.value = 0
-  G.API.upload('/skills/upload', fd, function (pct) {
+  getApi().upload('/skills/upload', fd, function (pct) {
     uploadPct.value = pct
   })
     .then(function (r) {
@@ -2592,7 +2583,7 @@ function runUploadAiFill(sid) {
     return
   }
   uploadStage.value = 'ai'
-  G.API.post('/skills/by-id/' + encodeURIComponent(sid) + '/ai-fill', {}, aiCfg.timeoutMs)
+  getApi().post('/skills/by-id/' + encodeURIComponent(sid) + '/ai-fill', {}, aiCfg.timeoutMs)
     .then(function (meta) {
       if (!meta || (!meta.description && !meta.summary)) {
         uploadStage.value = 'done'
@@ -2605,7 +2596,7 @@ function runUploadAiFill(sid) {
       if (meta.description) patch.description = meta.description
       if (meta.intro && typeof meta.intro === 'object') patch.intro = meta.intro
       if (meta.tags && meta.tags.length) patch.tags = meta.tags
-      return G.API.patch('/skills/' + encodeURIComponent(sid), patch).then(function () {
+      return getApi().patch('/skills/' + encodeURIComponent(sid), patch).then(function () {
         aiMeta.value = meta
         uploadStage.value = 'done'
         G.app.showToast(tt2('v2.toast.uploadOkAi'))
@@ -2674,7 +2665,7 @@ function doUpdate() {
   updateCtx.busy = true
   updateCtx.pct = 0
   updateCtx.done = false
-  G.API.upload('/skills/by-id/' + encodeURIComponent(updateCtx.id) + '/update', fd, function (pct) {
+  getApi().upload('/skills/by-id/' + encodeURIComponent(updateCtx.id) + '/update', fd, function (pct) {
     updateCtx.pct = pct
   })
     .then(function (r) {
@@ -2806,7 +2797,7 @@ function aiFillMeta(target, instruction) {
     metaCtx.tagsArr.length = 0
     metaCtx.customVars = []
   }
-  G.API.post('/skills/by-id/' + encodeURIComponent(metaCtx.id) + '/ai-fill', payload, aiCfg.timeoutMs)
+  getApi().post('/skills/by-id/' + encodeURIComponent(metaCtx.id) + '/ai-fill', payload, aiCfg.timeoutMs)
     .then(function (r) {
       metaCtx.aiBusy = false
       metaCtx.aiTarget = ''
@@ -2881,7 +2872,7 @@ function doEditMeta() {
   if (metaCtx.scope === 'official') {
     // 官方技能仅放开显示名称编辑（其余元信息后端维持 403）。
     metaCtx.busy = true
-    G.API.patch('/skills/' + encodeURIComponent(metaCtx.id), { display_name: displayName })
+    getApi().patch('/skills/' + encodeURIComponent(metaCtx.id), { display_name: displayName })
       .then(function (r) {
         metaCtx.busy = false
         metaCtx.open = false
@@ -2926,7 +2917,7 @@ function doEditMeta() {
     return { name: String(x.name || '').trim().toUpperCase(), desc: String(x.desc || '').trim(), example: String(x.example || '').trim() }
   }).filter(function (x) { return x.name })
   metaCtx.busy = true
-  G.API.patch('/skills/' + encodeURIComponent(metaCtx.id), payload)
+  getApi().patch('/skills/' + encodeURIComponent(metaCtx.id), payload)
     .then(function (r) {
       metaCtx.busy = false
       metaCtx.open = false
@@ -2961,7 +2952,7 @@ function saveSkillMd() {
     return
   }
   mdEdit.busy = true
-  G.API.put('/skills/by-id/' + encodeURIComponent(detail.value.id) + '/content', {
+  getApi().put('/skills/by-id/' + encodeURIComponent(detail.value.id) + '/content', {
     content: mdEdit.content,
   })
     .then(function (r) {
@@ -2986,7 +2977,7 @@ function askDelete(s) {
 function confirmDelete() {
   if (!deleteCtx.skill) return
   deleteCtx.busy = true
-  G.API.del('/skills/by-id/' + encodeURIComponent(deleteCtx.skill.id))
+  getApi().del('/skills/by-id/' + encodeURIComponent(deleteCtx.skill.id))
     .then(function (r) {
       deleteCtx.open = false
       G.app.showToast(r.message || '已删除')
@@ -3022,7 +3013,7 @@ function confirmConvert() {
     return
   }
   convertCtx.busy = true
-  G.API.post('/skills/by-id/' + encodeURIComponent(convertCtx.skill.id) + '/convert', {
+  getApi().post('/skills/by-id/' + encodeURIComponent(convertCtx.skill.id) + '/convert', {
     target_scope: target,
     repo: target === 'repo' ? currentRepo.value : '',
   })
@@ -3042,7 +3033,7 @@ function confirmConvert() {
 
 // ── 下载技能包 ──
 function downloadZip(id) {
-  G.API.getRaw('/skills/by-id/' + encodeURIComponent(id) + '/download')
+  getApi().getRaw('/skills/by-id/' + encodeURIComponent(id) + '/download')
     .then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status)
       var ct = r.headers.get('content-type') || ''
@@ -3076,7 +3067,7 @@ function downloadZip(id) {
 onMounted(function () {
   // renderSkillDetail 入口：mount 即持详情数据（含 huawei-cloud 分包）
   if (props.initialDetail) {
-    G.window._currentView = 'skill'
+    workspaceState.view = 'skill'
     // 深链/服务端直出详情不会走 loadAll，AI 契约要在这里补
     if (!aiReady.value) loadCategories(false)
     if (props.initialDetail.name === 'huawei-cloud') {

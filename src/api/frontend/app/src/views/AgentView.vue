@@ -137,6 +137,8 @@
 </template>
 
 <script setup>
+import { workspaceState } from '../lib/workspaceState'
+import { getApi } from '../lib/viewRuntime'
 import { ref, computed } from 'vue'
 import AGCard from '@/components/ui/AGCard.vue'
 import AGButton from '@/components/ui/AGButton.vue'
@@ -319,17 +321,9 @@ function statusText(ev) {
   return val !== key ? val : ev.status
 }
 
-// Issue #5394：返回流水线并保留原选中流水线（用 issue 号 focus）；无来源时退回浏览器历史。
 function backToPipeline() {
-  if (sourceIssue.value && G.app && typeof G.app.nav === 'function') {
-    G.app.nav('pipe', sourceIssue.value)
-    return
-  }
-  try {
-    G.window.history.back()
-  } catch (e) {
-    if (G.app && typeof G.app.nav === 'function') G.app.nav('pipe')
-  }
+  if (sourceIssue.value) G.app.nav('pipe', sourceIssue.value)
+  else G.app.nav('pipe')
 }
 
 function firstPage() {
@@ -371,9 +365,9 @@ function reload() {
   } catch (e) {
     /* ignore */
   }
-  G.API.get('/agents/' + props.name + '/' + repo.owner + '/' + repo.name + qs)
+  getApi().get('/agents/' + props.name + '/' + repo.owner + '/' + repo.name + qs)
     .then(function (d) {
-      if (G._currentView !== props.name) return
+      if (workspaceState.view !== props.name) return
       events.value = d.recent_events || []
       evtTotal.value = d.events_total || 0
     })
@@ -396,14 +390,10 @@ function unbindVodIm() {
   G.app.showConfirm(
     t('agents.config.unbind_confirm'),
     function () {
-      G.API.put('/agents/vod/' + repo.owner + '/' + repo.name, { im_unbind: true })
+      getApi().put('/agents/vod/' + repo.owner + '/' + repo.name, { im_unbind: true })
         .then(function () {
           G.app.showToast(t('agents.config.unbind_success'))
-          G.API.get('/agents/vod/' + repo.owner + '/' + repo.name)
-            .then(function (d) {
-              if (G._currentView === 'vod') G.renderAgent('vod', d)
-            })
-            .catch(function () {})
+          if (workspaceState.view === 'vod') G.app.nav('coding')
         })
         .catch(function (e) {
           G.app.showToast(t('agents.config.unbind_failed', { msg: e.message }))

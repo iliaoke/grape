@@ -705,6 +705,7 @@ from src.api.json_safe import SafeJSONResponse  # Issue #684：统一 JSON 序�
 from src.api.contract_versioning import CONTRACT_VERSION
 
 app = server_common.build_app(
+    defer_http_middleware=True,
     title="Agentic DevOps API",
     version=CONTRACT_VERSION,
     lifespan=lifespan,
@@ -848,19 +849,8 @@ app.include_router(version_gate_api.router)
 
 server_common.attach_frontend(app)
 
-from fastapi.middleware.cors import CORSMiddleware
-
-from src.api.json_safe import SafeJSONResponse  # Issue #684：统一 JSON 序列化出口
-
-from src.domains.mgmt.routes import auth, grape_auth, repos, agents, settings, skills, scenes, templates, feishu_onboard, feishu_card, knowledge, devstage, feedback, autopilot, orgs, community, patrol
-
-from src.domains.insight.routes import dashboard, search, health, latency, observability
-
-from src.domains.runtime.routes import events, chat, pipeline, webhook, tasks, runtime, task_logs, issues
-
 
 # 可观察性：HTTP 请求指标中间件（仅 METRICS_ADDR 启用时挂载）
-from src.domains.insight.observability import metrics_middleware, start_metrics_server, metrics_endpoint, metrics_enabled
 
 # Issue #596 P1：request_id + HTTP 请求日志中间件抽至 src/api/middleware.py（A/B/C 三入口复用）
 from src.api.middleware import install_request_middleware
@@ -973,18 +963,7 @@ def _start_vcs_exists_backfill_task():
 
 im_engine = None  # 新引擎运行时句柄（2026-11-10 起 IM 只有这一条路）
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-metrics_middleware(app)
-
-if metrics_enabled():
-    start_metrics_server()
+server_common.attach_cors_and_metrics(app)
 
 install_request_middleware(app)
 

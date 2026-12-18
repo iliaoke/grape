@@ -334,6 +334,8 @@
 </template>
 
 <script setup>
+import { getApi, useViewTimers } from '../lib/viewRuntime'
+const viewTimers = useViewTimers()
 import { ref, reactive, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import AGCard from '@/components/ui/AGCard.vue'
 import { ONBOARD_POLL_MS } from '@/lib/onboard.js'
@@ -483,7 +485,7 @@ function qs() {
 function load() {
   loading.value = true
   error.value = false
-  G.API.get('/chat/config' + qs())
+  getApi().get('/chat/config' + qs())
     .then(function (d) {
       config.value = d
       const im = d.im || {}
@@ -503,7 +505,7 @@ function load() {
 
 function loadLive() {
   // 连接状态 + 渠道健康（Issue #3799：paused / last_pause_at / next_retry_at）
-  G.API.get('/im/installations' + qs())
+  getApi().get('/im/installations' + qs())
     .then(function (list) {
       const map = {}
       ;(list && list.installations ? list.installations : []).forEach(function (it) {
@@ -549,7 +551,7 @@ function recover(action) {
   }
   recoverBusy.value = true
   recoverHint.value = ''
-  G.API.post('/im/installations/' + encodeURIComponent(st.installation_id) + '/recover', {
+  getApi().post('/im/installations/' + encodeURIComponent(st.installation_id) + '/recover', {
     action: action,
   })
     .then(function () {
@@ -579,7 +581,7 @@ watch(current, function () {
 function save() {
   const secret = form.app_secret === '********' ? '' : form.app_secret
   const payload = { im: { provider: current.value, app_id: form.app_id, app_secret: secret } }
-  G.API.put('/chat/config' + qs(), payload)
+  getApi().put('/chat/config' + qs(), payload)
     .then(function () {
       G.app.showToast(G.I18N.t('chat.config.saved'))
       load()
@@ -593,7 +595,7 @@ function unbind() {
   G.app.showConfirm(
     imt('unbind_confirm'),
     function () {
-      G.API.put('/chat/config' + qs(), { im: { provider: current.value, app_id: '', app_secret: '' } })
+      getApi().put('/chat/config' + qs(), { im: { provider: current.value, app_id: '', app_secret: '' } })
         .then(function () {
           G.app.showToast(imt('unbind_success'))
           load()
@@ -653,7 +655,7 @@ function startFeishuOnboard(skipRebind) {
       return
     }
   }
-  G.API.post('/feishu/onboard/start', { bot_type: 'chat_bot' })
+  getApi().post('/feishu/onboard/start', { bot_type: 'chat_bot' })
     .then(function (d) {
       obTaskId = (d && d.task_id) || ''
       ob.open = true
@@ -672,7 +674,7 @@ function startFeishuOnboard(skipRebind) {
         const oldTaskId = detail.task_id || ''
         G.app.showConfirm(ct('chat.onboard.confirm_restart'), function () {
           if (oldTaskId) {
-            G.API.post('/feishu/onboard/cancel', { task_id: oldTaskId }).finally(function () {
+            getApi().post('/feishu/onboard/cancel', { task_id: oldTaskId }).finally(function () {
               startFeishuOnboard(true)
             })
           } else startFeishuOnboard(true)
@@ -684,13 +686,13 @@ function startFeishuOnboard(skipRebind) {
 }
 
 function pollOnboard() {
-  if (obTimer) clearInterval(obTimer)
-  obTimer = setInterval(function () {
+  if (obTimer) viewTimers.stop(obTimer)
+  obTimer = viewTimers.start(function () {
     if (!obTaskId) {
       stopOnboardTimers()
       return
     }
-    G.API.get('/feishu/onboard/status?task_id=' + encodeURIComponent(obTaskId))
+    getApi().get('/feishu/onboard/status?task_id=' + encodeURIComponent(obTaskId))
       .then(function (d) {
         if (!d) return
         ob.status = d.status || ob.status
@@ -715,18 +717,18 @@ function pollOnboard() {
 }
 
 function startOnboardCountdown() {
-  if (obCountdownTimer) clearInterval(obCountdownTimer)
-  obCountdownTimer = setInterval(function () {
+  if (obCountdownTimer) viewTimers.stop(obCountdownTimer)
+  obCountdownTimer = viewTimers.start(function () {
     const el = document.getElementById(obCountEl)
     if (!el || !obExpireAt) {
-      clearInterval(obCountdownTimer)
+      viewTimers.stop(obCountdownTimer)
       obCountdownTimer = null
       return
     }
     const remain = Math.max(0, Math.round((obExpireAt - Date.now()) / 1000))
     if (remain <= 0) {
       el.textContent = ct('chat.onboard.qr_expired')
-      clearInterval(obCountdownTimer)
+      viewTimers.stop(obCountdownTimer)
       obCountdownTimer = null
       return
     }
@@ -738,11 +740,11 @@ function startOnboardCountdown() {
 
 function stopOnboardTimers() {
   if (obTimer) {
-    clearInterval(obTimer)
+    viewTimers.stop(obTimer)
     obTimer = null
   }
   if (obCountdownTimer) {
-    clearInterval(obCountdownTimer)
+    viewTimers.stop(obCountdownTimer)
     obCountdownTimer = null
   }
 }
@@ -764,7 +766,7 @@ function cancelOnboard() {
     G.app.showConfirm(ct('chat.onboard.confirm_close'), function () {
       const id = obTaskId
       closeOnboard(false)
-      if (id) G.API.post('/feishu/onboard/cancel', { task_id: id }).catch(function () {})
+      if (id) getApi().post('/feishu/onboard/cancel', { task_id: id }).catch(function () {})
     }, { danger: true })
     return
   }
@@ -774,7 +776,7 @@ function cancelOnboard() {
 function restartOnboard() {
   const id = obTaskId
   closeOnboard(false)
-  if (id) G.API.post('/feishu/onboard/cancel', { task_id: id }).catch(function () {})
+  if (id) getApi().post('/feishu/onboard/cancel', { task_id: id }).catch(function () {})
   startFeishuOnboard(true)
 }
 
@@ -811,7 +813,7 @@ function startWechatBind() {
   closeQr()
   qr.open = true
   qr.text = imt('wechat_wait') || '…'
-  G.API.post('/chat/im/wechat/login/start', {})
+  getApi().post('/chat/im/wechat/login/start', {})
     .then(function (res) {
       qr.id = (res && (res.login_id || res.id)) || ''
       qr.link = (res && (res.qrcode_img_content || res.qrcode_url)) || ''
@@ -831,7 +833,7 @@ function pollWechat() {
   const seq = qrSeq
   qrTimer = setTimeout(function () {
     if (!qr.id || seq !== qrSeq) return
-    G.API.get('/chat/im/wechat/login/status?id=' + encodeURIComponent(qr.id) + (qr.needPin && qr.pin ? '&verify_code=' + encodeURIComponent(qr.pin) : ''))
+    getApi().get('/chat/im/wechat/login/status?id=' + encodeURIComponent(qr.id) + (qr.needPin && qr.pin ? '&verify_code=' + encodeURIComponent(qr.pin) : ''))
       .then(function (res) {
         if (seq !== qrSeq) return
         const st = (res && res.status) || ''

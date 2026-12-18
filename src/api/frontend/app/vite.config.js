@@ -1,4 +1,5 @@
 import { defineConfig } from 'vite'
+import { createHash } from 'node:crypto'
 import vue from '@vitejs/plugin-vue'
 import { fileURLToPath, URL } from 'node:url'
 import { readFileSync } from 'node:fs'
@@ -10,14 +11,6 @@ const BROWSER_BASELINE = JSON.parse(
   readFileSync(new URL('./browser-baseline.json', import.meta.url), 'utf8')
 )
 
-// Vue refactor (phase 2): two output kinds
-// 1. SPA at frontend/static-dist (base /static-vue/) — standalone migrated pages
-// 2. view entry chunks copied to frontend/shell/js/vue/ — Vue views mounted INSIDE
-//    the legacy shell (index.html + app.js), replacing js/pages/*.js modules batch by
-//    batch. These chunks keep the legacy global contract (renderMyFeedback etc.) and
-//    reuse legacy I18N/API/app globals, so behavior stays identical.
-//    (Chunks are built into static-dist/viewjs/ then copied by a post-build step,
-//    because rollup forbids ../ relative output patterns.)
 export default defineConfig({
   plugins: [
     vue(),
@@ -143,15 +136,46 @@ export default defineConfig({
         const entryBundleParts = [...bundleEntryNames]
           .sort()
           .map((n) => fs.readFileSync(path.join(viewCssDir, n + '.css'), 'utf8'))
-        const allViewsCss = [
+        const workspaceCss = [
+          fs.readFileSync(path.join(dstGlobal, 'app.css'), 'utf8'),
           fs.readFileSync(path.join(assetsDir, 'bridge.css'), 'utf8'),
           agCss,
           ...sharedBundleParts,
           ...entryBundleParts,
         ].join('\n')
-        fs.writeFileSync(path.join(viewCssDir, 'all-views.css'), allViewsCss)
+        fs.writeFileSync(path.join(dstGlobal, 'workspace.css'), workspaceCss)
+        const styles = {}
+        for (const dir of ['css', 'viewcss']) {
+          const folder = path.join(assetsDir, dir)
+          for (const file of fs.readdirSync(folder).filter((name) => name.endsWith('.css'))) {
+            const content = fs.readFileSync(path.join(folder, file))
+            const hash = createHash('sha256').update(content).digest('hex').slice(0, 16)
+            const versioned = file.slice(0, -4) + '.' + hash + '.css'
+            fs.writeFileSync(path.join(folder, versioned), content)
+            styles[dir + '/' + file] = dir + '/' + versioned
+          }
+        }
+        const entries = {}
+        const viewDir = path.join(assetsDir, '..', 'viewjs')
+        for (const chunk of Object.values(bundle)) {
+          if (chunk.type !== 'chunk' || !chunk.fileName.startsWith('viewjs/')) continue
+          const name = path.basename(chunk.fileName)
+          if (chunk.name === 'workspace') {
+            entries['workspace.js'] = name
+            fs.writeFileSync(path.join(viewDir, 'workspace.js'), `import './${name}'\n`)
+            continue
+          }
+          const content = fs.readFileSync(path.join(viewDir, name))
+          const hash = createHash('sha256').update(content).digest('hex').slice(0, 16)
+          entries[name] = name.slice(0, -3) + '.' + hash + '.js'
+          fs.writeFileSync(path.join(viewDir, entries[name]), content)
+        }
+        fs.writeFileSync(path.join(viewDir, 'scripts.json'), JSON.stringify(entries))
+        const manifest = path.join(assetsDir, 'styles.json')
+        fs.writeFileSync(manifest + '.tmp', JSON.stringify(styles))
+        fs.renameSync(manifest + '.tmp', manifest)
         console.log(
-          `wrote view css bundle -> ${path.join(viewCssDir, 'all-views.css')} (${bundleSharedNames.size} shared + ${bundleEntryNames.size} views)`
+          `wrote view css bundle -> ${path.join(dstGlobal, 'workspace.css')} (${bundleSharedNames.size} shared + ${bundleEntryNames.size} views)`
         )
         console.log('wrote global css -> ' + dstGlobal)
         console.log(`wrote stable view css/assets -> ${assetsDir}`)
@@ -174,36 +198,15 @@ export default defineConfig({
     rollupOptions: {
       input: {
         index: fileURLToPath(new URL('./index.html', import.meta.url)),
-        'login-view': fileURLToPath(new URL('./src/views/entries/login-view.js', import.meta.url)),
+        workspace: fileURLToPath(new URL('./src/workspace-entry.ts', import.meta.url)),
         'register-view': fileURLToPath(new URL('./src/views/entries/register-view.js', import.meta.url)),
         'forgot-view': fileURLToPath(new URL('./src/views/entries/forgot-view.js', import.meta.url)),
-        'my-feedback': fileURLToPath(new URL('./src/views/entries/my-feedback.js', import.meta.url)),
-        'my-feedback-detail': fileURLToPath(
-          new URL('./src/views/entries/my-feedback-detail.js', import.meta.url)
-        ),
-        'im-channel': fileURLToPath(new URL('./src/views/entries/im-channel.js', import.meta.url)),
-        organizations: fileURLToPath(new URL('./src/views/entries/organizations.js', import.meta.url)),
-        pipeline: fileURLToPath(new URL('./src/views/entries/pipeline.js', import.meta.url)),
-        'agent-view': fileURLToPath(new URL('./src/views/entries/agent-view.js', import.meta.url)),
-        'scene-market': fileURLToPath(new URL('./src/views/entries/scene-market.js', import.meta.url)),
-        'skills-view': fileURLToPath(new URL('./src/views/entries/skills-view.js', import.meta.url)),
-        'chat-view': fileURLToPath(new URL('./src/views/entries/chat-view.js', import.meta.url)),
-        'account-view': fileURLToPath(new URL('./src/views/entries/account-view.js', import.meta.url)),
-        'onboarding-view': fileURLToPath(new URL('./src/views/entries/onboarding-view.js', import.meta.url)),
-        'event-view': fileURLToPath(new URL('./src/views/entries/event-view.js', import.meta.url)),
-        'issues-view': fileURLToPath(new URL('./src/views/entries/issues-view.js', import.meta.url)),
-        'autopilot-view': fileURLToPath(new URL('./src/views/entries/autopilot-view.js', import.meta.url)),
-        'runtimes-view': fileURLToPath(new URL('./src/views/entries/runtimes-view.js', import.meta.url)),
-        'dashboard-view': fileURLToPath(new URL('./src/views/entries/dashboard-view.js', import.meta.url)),
-        'observability-view': fileURLToPath(new URL('./src/views/entries/observability-view.js', import.meta.url)),
-        'repos-view': fileURLToPath(new URL('./src/views/entries/repos-view.js', import.meta.url)),
-        'knowledge-view': fileURLToPath(new URL('./src/views/entries/knowledge-view.js', import.meta.url)),
-        'feedback-dialog': fileURLToPath(new URL('./src/views/entries/feedback-dialog.js', import.meta.url)),
         'admin-view': fileURLToPath(new URL('./src/views/entries/admin-view.js', import.meta.url)),
-        'sandbox-view': fileURLToPath(new URL('./src/views/entries/sandbox-view.js', import.meta.url)),
       },
       output: {
+        hashCharacters: 'hex',
         entryFileNames: (chunkInfo) =>
+          chunkInfo.name === 'workspace' ? 'viewjs/workspace.[hash:16].js' :
           chunkInfo.name === 'index' ? 'assets/index-[hash].js' : 'viewjs/[name].js',
       },
     },

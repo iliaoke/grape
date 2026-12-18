@@ -1,3 +1,4 @@
+import { stripRepoPrefix } from './repo-key.js'
 // 事件所属需求的导航判定：EventView 取号 + IssuesView 返回落点。
 //
 // 与后端同口径（events.py 的 nav_scope / nav_issue_id、_issue_number）：
@@ -31,4 +32,19 @@ export function resolveBackTarget(issueNum, repoKey, taskPresent) {
   }
   if (taskPresent) return { action: 'task' }
   return { action: 'list' }
+}
+
+export function setRepoFromKey(repoKeyRaw) {
+  const rk = stripRepoPrefix(repoKeyRaw)
+  const parts = rk.split('/')
+  if (parts.length < 2) return
+  sessionStorage.setItem(
+    'currentRepo',
+    JSON.stringify({
+      owner: parts[0],
+      name: parts[1],
+      fullName: parts[0] + '/' + parts[1],
+      repoKey: repoKeyRaw,
+    })
+  )
 }

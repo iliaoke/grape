@@ -669,6 +669,8 @@
 </template>
 
 <script setup>
+import { workspaceState } from '../lib/workspaceState'
+import { getApi } from '../lib/viewRuntime'
 // Batch 15 (knowledge): 收编 legacy knowledge.js (Issue #67 散装 Vue app) into the
 // unified Vite chunk pipeline. Equivalent migration of the Options-API original:
 // list/detail/edit/create four views + agent/scene ref management + file import.
@@ -788,17 +790,17 @@ async function loadList() {
     if (tabSource[activeTab.value]) params.set('source', tabSource[activeTab.value])
     if (filter.query) params.set('q', filter.query)
     if (filter.sortLatest) params.set('sort', 'latest')
-    const d = await G.API.get('/knowledge?' + params.toString())
-    if (G.window._currentView !== 'knowledge') return
+    const d = await getApi().get('/knowledge?' + params.toString())
+    if (workspaceState.view !== 'knowledge') return
     list.value = d.knowledge || []
     total.value = d.total || 0
     firstLoad.value = false
   } catch (e) {
     if (e.name === 'AbortError' && e.silent) return
-    if (G.window._currentView !== 'knowledge') return
+    if (workspaceState.view !== 'knowledge') return
     G.app.showToast(G.I18N.t('common.load_failed') || '加载失败')
   } finally {
-    if (G.window._currentView === 'knowledge') loading.value = false
+    if (workspaceState.view === 'knowledge') loading.value = false
   }
 }
 
@@ -806,8 +808,8 @@ async function loadStats() {
   try {
     const repo = currentRepo()
     if (!repo) return
-    const d = await G.API.get('/knowledge/stats?repo=' + encodeURIComponent(repo))
-    if (G.window._currentView !== 'knowledge') return
+    const d = await getApi().get('/knowledge/stats?repo=' + encodeURIComponent(repo))
+    if (workspaceState.view !== 'knowledge') return
     Object.assign(stats, d || { system: 0, agent: 0, manual: 0, unlinked: 0 })
     // Issue #358: read backend real limit from stats
     if (d && d.content_limit_bytes) {
@@ -895,8 +897,8 @@ async function viewContent(k) {
     return
   }
   try {
-    const d = await G.API.get('/knowledge/' + k.id)
-    if (G.window._currentView !== 'knowledge') return
+    const d = await getApi().get('/knowledge/' + k.id)
+    if (workspaceState.view !== 'knowledge') return
     detail.value = d
     view.value = 'detail'
     nextTick(() => updateSceneScrollBtns())
@@ -914,8 +916,8 @@ function backToList() {
 async function refreshDetailFull() {
   if (!detail.value) return
   try {
-    const d = await G.API.get('/knowledge/' + detail.value.id)
-    if (G.window._currentView !== 'knowledge') return
+    const d = await getApi().get('/knowledge/' + detail.value.id)
+    if (workspaceState.view !== 'knowledge') return
     detail.value = d
     nextTick(() => updateSceneScrollBtns())
   } catch (e) {
@@ -940,12 +942,12 @@ async function toggleAgentRef(agentType) {
         (x) => x.agent_type === agentType && x.scene_id === '' && x.enabled
       )
       if (r) {
-        await G.API.del('/knowledge/ref/' + r.id, 15000)
+        await getApi().del('/knowledge/ref/' + r.id, 15000)
         await refreshDetailFull()
         G.app.showToast(t('ref_unbind_agent_ok'))
       }
     } else {
-      await G.API.post(
+      await getApi().post(
         '/knowledge/' + kid + '/refs/batch',
         { scene_ids: [], agent_types: [agentType] },
         15000
@@ -975,7 +977,7 @@ async function removeSceneRef(tag) {
   submitting.value = true
   pendingSceneId.value = tag.sceneId
   try {
-    await G.API.del('/knowledge/ref/' + tag.ref.id, 15000)
+    await getApi().del('/knowledge/ref/' + tag.ref.id, 15000)
     await refreshDetailFull()
     G.app.showToast(t('ref_unbind_scene_ok'))
   } catch (e) {
@@ -1002,8 +1004,8 @@ function openScenePopover() {
 async function loadRepoScenes() {
   try {
     const repo = currentRepo()
-    const d = await G.API.get('/scenes?repo=' + encodeURIComponent(repo))
-    if (G.window._currentView !== 'knowledge') return
+    const d = await getApi().get('/scenes?repo=' + encodeURIComponent(repo))
+    if (workspaceState.view !== 'knowledge') return
     repoScenes.value = (d.scenes || []).map((s) => {
       const fgNodes = (s.pipeline && s.pipeline.flow_graph && Array.isArray(s.pipeline.flow_graph.nodes))
         ? s.pipeline.flow_graph.nodes.filter((n) => n && n.kind === 'agent_step' && n.enabled !== false)
@@ -1034,7 +1036,7 @@ async function confirmAddScenes() {
   submitting.value = true
   const kid = detail.value.id
   try {
-    await G.API.post(
+    await getApi().post(
       '/knowledge/' + kid + '/refs/batch',
       { scene_ids: sceneSelected.value, agent_types: [] },
       15000
@@ -1136,7 +1138,7 @@ async function saveEdit() {
   if (submitting.value) return
   submitting.value = true
   try {
-    await G.API.put(
+    await getApi().put(
       '/knowledge/' + detail.value.id,
       {
         content: editForm.value.content || '',
@@ -1171,7 +1173,7 @@ function deleteKnowledge() {
     if (submitting.value) return
     submitting.value = true
     try {
-      await G.API.del('/knowledge/' + kid, 15000)
+      await getApi().del('/knowledge/' + kid, 15000)
       G.app.showToast(t('knowledge_deleted'))
       backToList()
     } catch (e) {
@@ -1195,7 +1197,7 @@ async function quickDelete(k) {
     if (submitting.value) return
     submitting.value = true
     try {
-      await G.API.del('/knowledge/' + k.id, 15000)
+      await getApi().del('/knowledge/' + k.id, 15000)
       G.app.showToast(t('knowledge_deleted'))
       await loadList()
     } catch (e) {
@@ -1305,7 +1307,7 @@ async function saveCreate() {
   if (submitting.value) return
   submitting.value = true
   try {
-    await G.API.post(
+    await getApi().post(
       '/knowledge/entry',
       {
         repo: currentRepo(),

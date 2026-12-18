@@ -633,18 +633,10 @@ const API = (() => {
     const controller = new AbortController();
     const timer = setTimeout(() => { controller._timedOut = true; controller.abort(); }, timeout || _DEFAULT_TIMEOUT);
     // 合并全局 nav signal + tab signal（读操作合并，写操作跳过）
-    if (!_skipNavSignal) {
-      var navSignal = window._navSignal;
-      var tabSignal = window._tabSignal;
-      // 只跟随「活着的」取消信号：已 abort 的 signal 属于上一次导航，把它挂到新请求上会造成
-      // 每个请求立即 abort → 视图（如 #tasks）永久停在「加载中」，且重试也无法恢复。
-      if (navSignal && !navSignal.aborted) {
-        navSignal.addEventListener('abort', function() { controller.abort(); });
-      }
-      if (tabSignal && !tabSignal.aborted) {
-        tabSignal.addEventListener('abort', function() { controller.abort(); });
-      }
-    }
+    const signals = _skipNavSignal ? [] : [window.grapeWorkspace?.getSignal?.()]
+      .filter(signal => signal && !signal.aborted);
+    const cancel = () => controller.abort();
+    signals.forEach(signal => signal.addEventListener('abort', cancel, {once: true}));
     opts = Object.assign({}, opts, { signal: controller.signal });
     // 同名仓跨平台隔离：把当前打开仓库的带前缀 repo_key 传给后端（X-Repo-Key）。
     // 后端只对「同一个仓」套用该平台（裸 owner/repo 不再默认 gitcode），
@@ -658,7 +650,10 @@ const API = (() => {
         opts.headers = _hdrs;
       }
     } catch (e) {}
-    return fetch(url, opts).finally(() => clearTimeout(timer)).then(r => {
+    return fetch(url, opts).finally(() => {
+      clearTimeout(timer);
+      signals.forEach(signal => signal.removeEventListener('abort', cancel));
+    }).then(r => {
       _reportLatency(url, opts.method || 'GET', r.status, Math.round(performance.now() - _t0));
       return r;
     }).catch(e => {
@@ -675,7 +670,12 @@ const API = (() => {
         if (idempotent && attempt < _MAX_NET_RETRIES) {
           const delay = _NET_RETRY_DELAYS[Math.min(attempt, _NET_RETRY_DELAYS.length - 1)];
           return new Promise(r => setTimeout(r, delay))
-            .then(() => _fetchWithTimeout(url, opts, timeout, attempt + 1, _skipNavSignal));
+            .then(() => {
+              if (signals.some(signal => signal.aborted)) {
+                throw Object.assign(new Error('Navigation cancelled'), {name: 'AbortError', silent: true});
+              }
+              return _fetchWithTimeout(url, opts, timeout, attempt + 1, _skipNavSignal);
+            });
         }
       }
       throw e;
@@ -695,8 +695,31 @@ const API = (() => {
     return h;
   }
 
+  const sharedReads = new Map();
+  const sharedPaths = new Set(['/repos/managed', '/auth/platform-links', '/orgs']);
   function _get(path, timeout) {
-    return _makeHeaders().then(h => _fetchWithTimeout(BASE + path, {headers: h}, timeout, false, false).then(r => handleResp(r, () => _get(path, timeout), (h && h['X-Org-ID']) || '')));
+    const managed = path === '/repos/managed';
+    const nav = managed ? null : window.grapeWorkspace?.getSignal?.();
+    return _makeHeaders().then(h => {
+      if (nav?.aborted) {
+        throw Object.assign(new Error('Navigation cancelled'), {name: 'AbortError', silent: true});
+      }
+      const org = h['X-Org-ID'] || '';
+      const auth = h.Authorization;
+      const active = sharedReads.get(path);
+      if (active && active.org === org && active.auth === auth && active.timeout === timeout &&
+          active.nav === nav) return active.promise;
+      const response = _fetchWithTimeout(BASE + path, {headers: h}, timeout, false, managed);
+      const parse = r => handleResp(r, () => _get(path, timeout), org);
+      if (!sharedPaths.has(path)) return response.then(parse);
+      // Release before handleResp so an authentication retry cannot wait on itself.
+      const request = {org, auth, timeout, nav};
+      sharedReads.set(path, request);
+      request.promise = response.finally(() => {
+        if (sharedReads.get(path) === request) sharedReads.delete(path);
+      }).then(parse);
+      return request.promise;
+    });
   }
   function _post(path, body, timeout) {
     return _makeHeaders().then(h => _fetchWithTimeout(BASE + path, {method: 'POST', headers: h, body: JSON.stringify(body)}, timeout, false, true).then(r => handleResp(r, () => _post(path, body, timeout), ((h && h['X-Org-ID']) || ''))));

@@ -989,6 +989,8 @@
 </template>
 
 <script setup>
+import { workspaceState } from '../lib/workspaceState'
+import { getApi } from '../lib/viewRuntime'
 import { providerFromRepoKey, repoKeyOf } from '../lib/repo-provider.js'
 import { stripRepoPrefix } from '../lib/repo-key.js'
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
@@ -1132,7 +1134,7 @@ const dispatchScenes = ref([])
 const rowMenu = reactive({ open: false, id: null, x: 0, y: 0 })
 
 // ═══ 工具 ═══
-const API = () => G.API
+const API = () => getApi()
 const app = () => G.app
 // 后端 dispatch_state_reason 只下发稳定 code（D1：不下发用户可见文案）。
 // 已知 code → 语言包 key；未知/自由文本 → 回落该位置默认文案，避免直出非当前语言。
@@ -1251,14 +1253,14 @@ function loadTasks() {
   API()
     .get('/autopilot/tasks?repo_key=' + repoKey)
     .then(function (d) {
-      if (G.window._currentView !== 'autopilot') return
+      if (workspaceState.view !== 'autopilot') return
       tasks.value = d.tasks || []
       loaded.value = true
       loadError.value = ''
     })
     .catch(function (e) {
       if (e.name === 'AbortError' && e.silent) return
-      if (G.window._currentView !== 'autopilot') return
+      if (workspaceState.view !== 'autopilot') return
       loadError.value = tt('list.load_failed', { msg: e.message })
       loaded.value = true
     })
@@ -1395,7 +1397,7 @@ function trigger(id) {
     .then(function (d) {
       app().showToast(d.message || tt('trigger.done'))
       loadTasks()
-      if (G.window._currentView === 'autopilot-detail' && String(detailId.value) === String(id)) {
+      if (workspaceState.view === 'autopilot-detail' && String(detailId.value) === String(id)) {
         setTimeout(function () {
           loadExecutions(id)
         }, 2000)
@@ -1811,7 +1813,7 @@ function loadDetail(id) {
   API()
     .get('/autopilot/tasks/' + id)
     .then(function (t) {
-      if (G.window._currentView !== 'autopilot-detail') return
+      if (workspaceState.view !== 'autopilot-detail') return
       detail.value = t
       detailWbOn.value = !!t.work_branch
       detailWbBranch.value = t.work_branch || ''
@@ -2304,7 +2306,7 @@ function markSessionExpired() {
 function resumeAfterSessionRestored() {
   if (!sessionExpired.value) return
   sessionExpired.value = false
-  const view = String(G.window._currentView || '')
+  const view = String(workspaceState.view || '')
   if (view.indexOf('autopilot') !== 0) return
   if (
     logDlg.open &&
@@ -2574,7 +2576,7 @@ function submitForm() {
       loadTasks()
       // 详情页编辑后刷新
       if (
-        G.window._currentView === 'autopilot-detail' &&
+        workspaceState.view === 'autopilot-detail' &&
         detailId.value &&
         String(detailId.value) === String(dlg.editingId)
       ) {
@@ -2812,10 +2814,10 @@ onMounted(function () {
   G.window.addEventListener('grape:session-expired', markSessionExpired)
   G.window.addEventListener('grape:session-restored', resumeAfterSessionRestored)
   if (props.initialDetailId) {
-    G.window._currentView = 'autopilot-detail' // renderAutopilotDetail 契约（入口已设，防御）
+    workspaceState.view = 'autopilot-detail' // renderAutopilotDetail 契约（入口已设，防御）
     loadDetail(props.initialDetailId)
   } else {
-    G.window._currentView = 'autopilot'
+    workspaceState.view = 'autopilot'
     loadTasks()
   }
 })

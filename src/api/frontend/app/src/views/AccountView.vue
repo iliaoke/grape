@@ -496,6 +496,8 @@
 </template>
 
 <script setup>
+import { getApi, useViewTimers } from '../lib/viewRuntime'
+const viewTimers = useViewTimers()
 // Issue #1477：API Key 时间统一走本地时区格式化（后端返回 UTC ISO 串）
 function fmtKeyTime(v) {
   if (!v) return '—'
@@ -690,7 +692,7 @@ const profile = ref({})
 const nickname = ref('')
 function saveProfile() {
   const nick = nickname.value.trim()
-  G.API.put('/auth/profile', { nickname: nick })
+  getApi().put('/auth/profile', { nickname: nick })
     .then(function () {
       profile.value.nickname = nick
       const nameEl = document.getElementById('userName')
@@ -749,7 +751,7 @@ const bindOpen = ref(false)
 function onBindOk(provider) {
   // 绑定成功：本地 bindings 快照走 /auth/me 回读，然后在屏重渲染（与壳侧同源）
   bindOpen.value = false
-  G.API.get('/auth/me')
+  getApi().get('/auth/me')
     .then(function (me) {
       if (me && me.bindings) profile.value.bindings = me.bindings
     })
@@ -814,7 +816,7 @@ function translateOAuthError(errorCode) {
 function confirmBindSuccess(provider, btn, fromPostMessage) {
   const beforeBindings = profile.value.bindings || []
   const wasBound = beforeBindings.indexOf(provider) >= 0
-  G.API.get('/auth/me')
+  getApi().get('/auth/me')
     .then(function (d) {
       const afterBindings = d.bindings || []
       const nowBound = afterBindings.indexOf(provider) >= 0
@@ -858,7 +860,7 @@ function confirmBindSuccess(provider, btn, fromPostMessage) {
 function fetchTransferContext(provider, btn) {
   // Issue #3097：票据只在服务端（popup 模式不回传 body/URL），取票一律走
   // GET /auth/transfer-context；失败必须可见（i18n），不得静默只报「操作失败」。
-  G.API.get('/auth/transfer-context')
+  getApi().get('/auth/transfer-context')
     .then(function (ctx) {
       const ticket = ctx && ctx.binding_ticket
       if (ticket) showTransferConfirm(provider, ticket)
@@ -901,7 +903,7 @@ function showTransferConfirm(provider, ticket, token) {
       btn.disabled = true
       btn.innerHTML = '<span class="acct-btn-spinner"></span>' + esc(t('transfer_confirm_btn'))
       if (errEl) errEl.style.display = 'none'
-      G.API.post(
+      getApi().post(
         '/auth/transfer-bind',
         { binding_ticket: ticket, confirm: true, access_token: token || '' },
         15000
@@ -978,7 +980,7 @@ function unbindProvider(provider) {
   G.app.showConfirm(
     t('unbind_confirm'),
     function () {
-      G.API.del('/auth/bind/' + provider)
+      getApi().del('/auth/bind/' + provider)
         .then(function (d) {
           onUnbindSuccess(provider, d)
         })
@@ -1001,7 +1003,7 @@ function unbindProvider(provider) {
             G.app.showConfirm(
               wmsg,
               function () {
-                G.API.del('/auth/bind/' + provider + '?confirm=true')
+                getApi().del('/auth/bind/' + provider + '?confirm=true')
                   .then(function (d) {
                     onUnbindSuccess(provider, d)
                   })
@@ -1191,11 +1193,11 @@ function showChangePassword() {
         G.app.showToast(t('passwords_do_not_match'))
         return
       }
-      G.API.post('/auth/change-password', { current_password: curr, new_password: np })
+      getApi().post('/auth/change-password', { current_password: curr, new_password: np })
         .then(function (d) {
           if (d.token) {
             G.window.localStorage.setItem('token', d.token)
-            if (G.API.setToken) G.API.setToken(d.token)
+            if (getApi().setToken) getApi().setToken(d.token)
           }
           closeModal()
           G.app.showToast(t('password_changed'), t('other_devices_logged_out'))
@@ -1268,7 +1270,7 @@ function showResetPassword() {
     '</button></div></div>'
   showModal(html, function (root) {
     root.querySelector('#rpSend').onclick = function () {
-      G.API.post('/auth/forgot-password/send-code', { email: email })
+      getApi().post('/auth/forgot-password/send-code', { email: email })
         .then(function () {
           G.app.showToast(t('code_sent'))
           root.querySelector('#rpStep1').style.display = 'none'
@@ -1286,7 +1288,7 @@ function showResetPassword() {
         G.app.showToast(t('please_fill_all'))
         return
       }
-      G.API.post('/auth/forgot-password/reset', { email: email, code: code, new_password: pwd })
+      getApi().post('/auth/forgot-password/reset', { email: email, code: code, new_password: pwd })
         .then(function () {
           closeModal()
           G.window.localStorage.removeItem('token')
@@ -1347,7 +1349,7 @@ function showSetPassword() {
     '</button></div></div>'
   showModal(html, function (root) {
     root.querySelector('#spSend').onclick = function () {
-      G.API.post('/auth/set-password/send-code')
+      getApi().post('/auth/set-password/send-code')
         .then(function () {
           G.app.showToast(t('code_sent'))
           root.querySelector('#spStep1').style.display = 'none'
@@ -1365,7 +1367,7 @@ function showSetPassword() {
         G.app.showToast(t('please_fill_all'))
         return
       }
-      G.API.post('/auth/set-password', { code: code, new_password: pwd })
+      getApi().post('/auth/set-password', { code: code, new_password: pwd })
         .then(function () {
           closeModal()
           G.app.showToast(t('password_set_success'), t('can_login_with_password'))
@@ -1469,7 +1471,7 @@ function showChangeEmail() {
         G.app.showToast(t('enter_email'))
         return
       }
-      G.API.post('/auth/change-email/send-code', { new_email: email })
+      getApi().post('/auth/change-email/send-code', { new_email: email })
         .then(function (d) {
           G.app.showToast(t('code_sent'))
           const hintEl = root.querySelector('#ceStep2Hint')
@@ -1512,7 +1514,7 @@ function showChangeEmail() {
         }
         body.old_email_code = oldCode
       }
-      G.API.post('/auth/change-email', body)
+      getApi().post('/auth/change-email', body)
         .then(function () {
           closeModal()
           G.app.showToast(t('email_changed'), t('old_email_disabled'))
@@ -1637,7 +1639,7 @@ function showDeleteAccount() {
     const sendCode = root.querySelector('#daSendCode')
     if (sendCode)
       sendCode.onclick = function () {
-        G.API.post('/auth/delete-account/send-code')
+        getApi().post('/auth/delete-account/send-code')
           .then(function () {
             G.app.showToast(t('code_sent'))
           })
@@ -1660,7 +1662,7 @@ function doDeleteAccount() {
     G.app.showToast(t('enter_password_or_code'))
     return
   }
-  G.API.post('/auth/delete-account', { password: pwd, code: code })
+  getApi().post('/auth/delete-account', { password: pwd, code: code })
     .then(function () {
       closeModal()
       G.window.localStorage.removeItem('token')
@@ -1681,7 +1683,7 @@ function doDeleteOauth(provider) {
     return
   }
   if (modal.open) modal.locked = true
-  G.API.get('/auth/delete-account/oauth/' + provider + '?popup=true&prompt=login')
+  getApi().get('/auth/delete-account/oauth/' + provider + '?popup=true&prompt=login')
     .then(function (d) {
       if (!d.redirect_url) throw new Error('no_redirect_url')
       popup.location.href = d.redirect_url
@@ -1694,7 +1696,7 @@ function doDeleteOauth(provider) {
           timeoutId = null
         }
         if (pollId) {
-          clearInterval(pollId)
+          viewTimers.stop(pollId)
           pollId = null
         }
         G.window.removeEventListener('message', handler)
@@ -1710,7 +1712,7 @@ function doDeleteOauth(provider) {
         handled = true
         cleanup()
         if (data.action === 'delete' && data.delete_oauth_state) {
-          G.API.post('/auth/delete-account', { oauth_state: data.delete_oauth_state })
+          getApi().post('/auth/delete-account', { oauth_state: data.delete_oauth_state })
             .then(function () {
               closeModal()
               G.window.localStorage.removeItem('token')
@@ -1730,7 +1732,7 @@ function doDeleteOauth(provider) {
         }
       }
       G.window.addEventListener('message', handler)
-      pollId = setInterval(function () {
+      pollId = viewTimers.start(function () {
         if (handled) {
           cleanup()
           return
@@ -1822,7 +1824,7 @@ function doReveal() {
   revealModal.busy = true
   revealModal.error = ''
   // provider 固定 huawei_cloud（本页只有华为云 AK/SK 走 reveal）
-  G.API.post(
+  getApi().post(
     '/settings/credentials/reveal',
     { provider: 'huawei_cloud', field: revealModal.field, password: pwd },
     15000
@@ -1864,7 +1866,7 @@ function saveCloudCreds() {
     G.app.showToast(t('no_changes'))
     return
   }
-  G.API.put('/settings/credentials', body, 15000)
+  getApi().put('/settings/credentials', body, 15000)
     .then(function () {
       G.app.showToast(t('credentials_saved'))
       loadTab()
@@ -1955,7 +1957,7 @@ function clearPat(provider) {
     function () {
       const body = { platform_tokens: {} }
       body.platform_tokens[provider] = ''
-      G.API.put('/settings/credentials', body, 15000)
+      getApi().put('/settings/credentials', body, 15000)
         .then(function () {
           refreshRepoCreds()
           G.app.showToast(t('pat_cleared'))
@@ -2044,7 +2046,7 @@ function showCreateApiKey() {
       return !!val
     },
     onConfirm: function (name) {
-      G.API.post('/settings/api-keys', { name: name })
+      getApi().post('/settings/api-keys', { name: name })
         .then(function (d) {
           apiKeyModal.key = d.plaintext || d.key || ''
           apiKeyModal.open = true
@@ -2079,7 +2081,7 @@ function revokeApiKey(k) {
   G.app.showConfirm(
     t('revoke_key_confirm', { name: k.name }),
     function () {
-      G.API.del('/settings/api-keys/' + k.id)
+      getApi().del('/settings/api-keys/' + k.id)
         .then(function () {
           G.app.showToast(t('revoked'))
           loadApiKeys()
@@ -2123,7 +2125,7 @@ const showBetaHint = computed(function () {
   return b.whitelisted === false
 })
 function loadBetaEligibility() {
-  G.API.get('/auth/beta-eligibility')
+  getApi().get('/auth/beta-eligibility')
     .then(function (d) {
       betaEligibility.value = d || {}
     })
@@ -2145,7 +2147,7 @@ function loadTab() {
   tabError.value = ''
   if (tab.value === 'profile') {
     tabLoading.value = true
-    G.API.get('/auth/me')
+    getApi().get('/auth/me')
       .then(function (d) {
         profile.value = d
         nickname.value = d.nickname || ''
@@ -2157,16 +2159,16 @@ function loadTab() {
       })
   } else if (tab.value === 'security') {
     tabLoading.value = true
-    G.API.get('/auth/providers')
+    getApi().get('/auth/providers')
       .then(function (pd) {
         emailConfigured.value = !!(pd && pd.email_configured)
         providers.value = (pd && pd.providers) || []
-        return G.API.get('/auth/me')
+        return getApi().get('/auth/me')
       })
       .catch(function () {
         emailConfigured.value = true
         providers.value = []
-        return G.API.get('/auth/me')
+        return getApi().get('/auth/me')
       })
       .then(function (d) {
         profile.value = d
@@ -2186,14 +2188,14 @@ function loadTab() {
     tabLoading.value = true
     // 平台卡（/settings/vcs/platforms）+ 凭据存在性 + OAuth 配置态 + 绑定/过期态，四路并发
     Promise.all([
-      G.API.get('/settings/vcs/platforms').catch(function () {
+      getApi().get('/settings/vcs/platforms').catch(function () {
         return { platforms: [] }
       }),
-      G.API.get('/settings/credentials'),
-      G.API.get('/auth/providers').catch(function () {
+      getApi().get('/settings/credentials'),
+      getApi().get('/auth/providers').catch(function () {
         return { providers: [] }
       }),
-      G.API.get('/auth/me').catch(function () {
+      getApi().get('/auth/me').catch(function () {
         return {}
       }),
     ])
@@ -2248,7 +2250,7 @@ function loadTab() {
 }
 function loadApiKeys() {
   tabLoading.value = true
-  G.API.get('/settings/api-keys')
+  getApi().get('/settings/api-keys')
     .then(function (data) {
       let keys = (data && data.keys) || data || []
       if (!Array.isArray(keys)) keys = []
@@ -2261,10 +2263,7 @@ function loadApiKeys() {
     })
 }
 
-// app.js 契约：OAuth 回调页 (need_transfer) 延迟调 _accountShowTransferConfirm
-G.window._accountShowTransferConfirm = showTransferConfirm
-// app.js 契约：回调页 need_transfer 但 URL 不带票据 → 由本函数调接口取票（失败可见）
-G.window._accountFetchTransferContext = fetchTransferContext
+defineExpose({ fetchTransferContext })
 
 onMounted(function () {
   tab.value = resolveInitialTab()

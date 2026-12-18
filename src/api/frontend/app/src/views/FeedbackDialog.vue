@@ -138,6 +138,7 @@
 </template>
 
 <script setup>
+import { getApi } from '../lib/viewRuntime'
 // Batch 16 (feedback): equivalent of legacy feedback.js — a global body-level dialog
 // (not a page view). Contract: window.openFeedbackDialog(opts) with optional
 // { event_seq } for failed-event task-context auto collection.
@@ -219,7 +220,7 @@ function show(opts) {
   })
   if (contextSeq.value) {
     contextState.value = 'loading'
-    G.API.get('/feedback/context/' + contextSeq.value)
+    getApi().get('/feedback/context/' + contextSeq.value)
       .then((ctx) => {
         if (!ctx) {
           contextState.value = 'error'
@@ -292,7 +293,7 @@ function onFileChange(e) {
   fileName.value = file.name + '（上传中...）'
   const fd = new FormData()
   fd.append('file', file)
-  G.API.upload('/feedback/upload', fd)
+  getApi().upload('/feedback/upload', fd)
     .then((resp) => {
       if (resp && resp.error) {
         attachmentUrl.value = ''
@@ -337,7 +338,7 @@ function submit() {
     /* ignore */
   }
   submitting.value = true
-  G.API.post('/feedback', {
+  getApi().post('/feedback', {
     category: selectedCategory.value,
     title,
     description: desc,

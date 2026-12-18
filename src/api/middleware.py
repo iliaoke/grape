@@ -240,6 +240,11 @@ def install_request_middleware(app: FastAPI) -> None:
         except Exception:
             raise
         finally:
+            try:
+                from src.kernel.service_lifecycle import record_request
+                record_request(request.method, _redact_path(path), status)
+            except Exception as exc:
+                _log.debug("Request accounting failed: %s", exc)
             if not skip_log:
                 duration = (time.time() - start) * 1000
                 redacted_path = _redact_path(path)

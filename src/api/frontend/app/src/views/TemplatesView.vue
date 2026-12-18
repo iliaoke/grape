@@ -331,6 +331,9 @@
 </template>
 
 <script setup>
+import { selectRepo } from '../lib/selectRepo'
+import { getApi, useViewTimers } from '../lib/viewRuntime'
+const viewTimers = useViewTimers()
 // Batch 14 (templates): legacy templates.js gallery — rendered inside the ReposView lobby shell
 // (templates is a sub-tab of the repos lobby, one component so one vite chunk keeps the contract simple).
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -624,7 +627,7 @@ function openCreate(tp) {
   modal.progress.pct = null
   modal.progress.text = ''
   modal.open = true
-  G.API.get('/project-templates/' + encodeURIComponent(tp.id) + '/readme')
+  getApi().get('/project-templates/' + encodeURIComponent(tp.id) + '/readme')
     .then((data) => {
       const c = (data.content || '').trim()
       modal.readme = c || '该模板暂无文档'
@@ -633,7 +636,7 @@ function openCreate(tp) {
       modal.readme = '文档加载失败'
     })
   if (!localPreview(tp.id)) {
-    G.API.get('/project-templates/' + encodeURIComponent(tp.id) + '/preview')
+    getApi().get('/project-templates/' + encodeURIComponent(tp.id) + '/preview')
       .then((data) => {
         const c = (data.content || '').trim()
         if (c) modal.fetchedPreview = c
@@ -662,7 +665,7 @@ function setProgress(pct, text) {
 }
 function stopProgressTimer() {
   if (progressTimer) {
-    clearInterval(progressTimer)
+    viewTimers.stop(progressTimer)
     progressTimer = null
   }
 }
@@ -678,7 +681,7 @@ function loadSpaces(provider) {
   if (!provider) return
   modal.spaceLoading = true
   const asked = provider
-  G.API.get('/repos/create-targets?provider=' + encodeURIComponent(provider))
+  getApi().get('/repos/create-targets?provider=' + encodeURIComponent(provider))
     .then((d) => {
       if (modal.provider !== asked) return   // 期间切了平台：丢弃迟到响应
       modal.spaces = (d && d.spaces) || []
@@ -696,7 +699,7 @@ function findAvailableRepoName(baseName, attempt, maxAttempt, onFound, onError) 
   const qs = '/repos/check-name?name=' + encodeURIComponent(candidate)
     + '&provider=' + encodeURIComponent(modal.provider || '')
     + '&owner=' + encodeURIComponent(modal.space || '')
-  G.API.get(qs)
+  getApi().get(qs)
     .then((check) => {
       if (!check.exists) onFound(candidate)
       else if (attempt < maxAttempt)
@@ -714,7 +717,7 @@ function doCreate() {
   modal.submitting = true
   let step = 0
   stopProgressTimer()
-  progressTimer = setInterval(() => {
+  progressTimer = viewTimers.start(() => {
     if (step < PROGRESS_STEPS.length) {
       setProgress(PROGRESS_STEPS[step].pct, t(PROGRESS_STEPS[step].key))
       step++
@@ -732,7 +735,7 @@ function doCreate() {
         G.app.showToast(t('templates.repo_auto_renamed', { name: finalName }))
       }
       setProgress(25, tOr('templates.progress_creating', t('templates.progress_creating_repo')))
-      G.API.post(
+      getApi().post(
         '/project-templates/create',
         { template_id: tp.id, repo_name: repoName, provider, owner: (modal.space || '').trim(),
           private: !!modal.private },
@@ -757,7 +760,7 @@ function doCreate() {
           const rk = repoKeyOf(r)
           if (G.app._forceSyncRepos) G.app._forceSyncRepos()
           setTimeout(() => {
-            G.window.selectRepo(r.full_name, parts[0], parts[1], rk)
+            selectRepo(r.full_name, parts[0], parts[1], rk)
           }, 900)
           emit('create')
         })
@@ -809,8 +812,8 @@ function forkOne() {
     { pct: 80, text: tOr('templates.progress_applying_scene', '正在应用开发场景...') },
   ]
   let step = 0
-  if (forkTimer) clearInterval(forkTimer)
-  forkTimer = setInterval(() => {
+  if (forkTimer) viewTimers.stop(forkTimer)
+  forkTimer = viewTimers.start(() => {
     if (step < steps.length) {
       forkModal.progress.pct = steps[step].pct
       forkModal.progress.text = steps[step].text
@@ -819,9 +822,9 @@ function forkOne() {
   }, 6000)
   forkModal.progress.pct = 15
   forkModal.progress.text = steps[0].text
-  G.API.post('/project-templates/fork', { template_id: tp.id }, 300000)
+  getApi().post('/project-templates/fork', { template_id: tp.id }, 300000)
     .then((r) => {
-      if (forkTimer) clearInterval(forkTimer)
+      if (forkTimer) viewTimers.stop(forkTimer)
       forkModal.progress.pct = 100
       forkModal.progress.text = tOr('templates.progress_done', '✅ 完成！')
       setTimeout(() => {
@@ -839,12 +842,12 @@ function forkOne() {
       const rk = repoKeyOf(r)
       if (G.app._forceSyncRepos) G.app._forceSyncRepos()
       setTimeout(() => {
-        G.window.selectRepo(r.full_name, parts[0], parts[1], rk)
+        selectRepo(r.full_name, parts[0], parts[1], rk)
       }, 900)
       emit('create')
     })
     .catch((e) => {
-      if (forkTimer) clearInterval(forkTimer)
+      if (forkTimer) viewTimers.stop(forkTimer)
       const errMsg = e.message || ''
       let toastMsg = t('templates.fork_failed', { msg: errMsg })
       if (toastMsg === 'templates.fork_failed') toastMsg = 'Fork 失败: ' + errMsg
@@ -870,13 +873,13 @@ function forkOne() {
 
 onMounted(() => {
   // 平台选择的数据源（两条都是轻量接口：platform-links 读关系表，repos/member 命中缓存）
-  G.API.get('/auth/platform-links')
+  getApi().get('/auth/platform-links')
     .then((d) => { linkProviders.value = (d && d.providers) || [] })
     .catch(() => {})
-  G.API.get('/repos/member')
+  getApi().get('/repos/member')
     .then((d) => { repos.value = (d && d.repos) || [] })
     .catch(() => {})
-  G.API.get('/project-templates')
+  getApi().get('/project-templates')
     .then((data) => {
       rawCats.value = data.categories || []
       activeCat.value = 1

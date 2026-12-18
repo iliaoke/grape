@@ -165,6 +165,7 @@ window._cfRevealSecretField = function(input, btn) {
 };
 
 const app = (() => {
+  const workspaceState = window.grapeWorkspace.state;
   const $ = id => document.getElementById(id);
   const VIEWS = ['dash','pipe','coding','chat','im-channel','settings','skills','knowledge','runtimes','event','repos','skill','tasks','observability','scene-market','scene-detail','my-feedback','my-feedback-detail','account','sandbox'];
 
@@ -335,9 +336,9 @@ const AUTO_DEFAULT_REPO_VIEWS = ['autopilot', 'scene-market', 'scene-detail', 's
     if (!repo) return false;
     if (repo.isOrgRepo === true) return true;
     var _rk = repo.repoKey || repo.repo_key || '';
-    if (_rk && window._managedRepoFlags && window._managedRepoFlags[_rk]) return true;
+    if (_rk && workspaceState.managedRepoFlags && workspaceState.managedRepoFlags[_rk]) return true;
     var fn = repo.fullName || '';
-    return !!(fn && window._managedRepoFlags && window._managedRepoFlags[fn]);
+    return !!(fn && workspaceState.managedRepoFlags && workspaceState.managedRepoFlags[fn]);
   }
 
   function _currentOrgMeta() {
@@ -388,7 +389,7 @@ const AUTO_DEFAULT_REPO_VIEWS = ['autopilot', 'scene-market', 'scene-detail', 's
     var isTeam = _isTeamOrgContext();
     var _cur0 = currentRepo() || {};
     var _curIsOrgRepo = _isOrgRepo(_cur0) ||
-      !!(window._managedRepoFlags && _cur0.fullName && window._managedRepoFlags[_cur0.fullName]);
+      !!(workspaceState.managedRepoFlags && _cur0.fullName && workspaceState.managedRepoFlags[_cur0.fullName]);
     // 仅「组织上下文 + 当前仓库是组织仓库（is_org_repo）」显示紫色「组织项目」胶囊。
     // 个人空间、以及组织下关联的普通仓库都不显示。
     badge.style.display = (isTeam && _curIsOrgRepo) ? 'inline-flex' : 'none';
@@ -718,7 +719,7 @@ const AUTO_DEFAULT_REPO_VIEWS = ['autopilot', 'scene-market', 'scene-detail', 's
     var orgRepos = [];
     var normal = [];
     grouped.forEach(function(r) {
-      var isOrg = !!(r.is_org_repo || (window._managedRepoFlags && window._managedRepoFlags[r.full_name]));
+      var isOrg = !!(r.is_org_repo || (workspaceState.managedRepoFlags && workspaceState.managedRepoFlags[r.full_name]));
       if (isOrg) orgRepos.push(r);
       else normal.push(r);
     });
@@ -732,7 +733,7 @@ const AUTO_DEFAULT_REPO_VIEWS = ['autopilot', 'scene-market', 'scene-detail', 's
           (String(current.repoKey || '') ? String(current.repoKey) === _rkPin
                                          : current.fullName === r.full_name) ? ' selected' : '';
         // 组织项目沿用分组内的匿名口径（组织名 / 组织项目），不暴露具体仓库名。
-        var _isOrgPin = !!(r.is_org_repo || (window._managedRepoFlags && window._managedRepoFlags[r.full_name]));
+        var _isOrgPin = !!(r.is_org_repo || (workspaceState.managedRepoFlags && workspaceState.managedRepoFlags[r.full_name]));
         var _labelPin;
         if (_isOrgPin) {
           var _ownerPin = String(r.full_name || '').split('/')[0] || '';
@@ -843,7 +844,7 @@ const AUTO_DEFAULT_REPO_VIEWS = ['autopilot', 'scene-market', 'scene-detail', 's
     _updateRepoOrgBadge();
     // 刷新后 currentRepo 的 isOrgRepo 可能缺失，等 /repos/managed 返回后补一次顶栏文案。
     var _repoViews = ['dash', 'pipe', 'coding', 'chat', 'knowledge', 'skills'];
-    if (_isOrgRepo(current) && _repoViews.indexOf(window._currentView || '') >= 0) {
+    if (_isOrgRepo(current) && _repoViews.indexOf(workspaceState.view || '') >= 0) {
       var _rt = $('repoTitle');
       if (_rt) _rt.innerHTML = _orgProjectLink(current.orgId);
     }
@@ -1260,21 +1261,6 @@ const AUTO_DEFAULT_REPO_VIEWS = ['autopilot', 'scene-market', 'scene-detail', 's
   // 深链仓库就绪后再走原有「hash → 视图」恢复逻辑（顺序不能反：先有仓库才能开详情页）
   // 只有仓库、没有 hash（/app/owner/repo/）：直接进该仓库工作台，而不是弹仓库选择大堂
 
-  // Vue 视图 chunk 是 ES module（defer 执行），hash 路由可能在模块注册 window.renderXxx
-  // 之前就跑到这里 → 直接调用会抛 "renderXxx is not a function"，容器停在「加载中」。
-  // 这里做有界重试（最多 ~4s），既修掉竞态，也不会把真正的加载失败伪装成永久 loading。
-  function _ensureViewFn(name, cb, tries) {
-    tries = tries || 0
-    if (typeof window[name] === 'function') { cb(); return; }
-    if (tries >= 40) {
-      const pc = document.getElementById('pageContent');
-      if (pc) pc.innerHTML = '<div class="error">' + (I18N.t('common.load_failed') || '加载失败') +
-        '（' + name + '）</div>';
-      return;
-    }
-    setTimeout(function () { _ensureViewFn(name, cb, tries + 1); }, 100);
-  }
-
   function _bootRestore() {
     // Issue #5483：刷新/深链路由前必须先拿到组织清单，否则 _repoInScope 只能
     // fail-open（组织未就绪不做过滤），sessionStorage 里上一组织的 currentRepo
@@ -1307,13 +1293,11 @@ const AUTO_DEFAULT_REPO_VIEWS = ['autopilot', 'scene-market', 'scene-detail', 's
               if (h2.length <= 1) { nav('dash'); return; }
             }
             _restoreNavAfterLogin();
-            _resumeScenePollAfterLogin();
           });
         }, 400);
         return;
       }
       _restoreNavAfterLogin();
-      _resumeScenePollAfterLogin();
     });
   }
 
@@ -1391,6 +1375,7 @@ const AUTO_DEFAULT_REPO_VIEWS = ['autopilot', 'scene-market', 'scene-detail', 's
   }
 
   function showLogin() {
+    window.grapeWorkspace.leave();
     // Issue #614：会话失效统一清理明文凭据弹窗（所有登出路径的汇聚点，
     // 与下方 UC16e 停轮询同一收口语义）
     _clearSensitiveModals();
@@ -1409,13 +1394,7 @@ const AUTO_DEFAULT_REPO_VIEWS = ['autopilot', 'scene-market', 'scene-detail', 's
     // 踢人路径（refresh 失败/手动登出/token 失效）的统一收口，在此
     // 停轮询 = 一次修复覆盖全部入口。
     if (_refreshTimer) { clearInterval(_refreshTimer); _refreshTimer = null; }
-    // Issue #600：离开/被踢时停掉流水线卡片轮询
-    if (typeof stopPipePolling === 'function') stopPipePolling();
-    // Issue #3734：被踢时停掉需求看板轮询（此前只收口了 dashboard/pipe，tasks 仍在
-    // 每 30s 裸发 401 → 单日 2.8 万条噪声）；与 _refreshTimer/pipe 同一收口语义
-    if (typeof _stopScenePoll === 'function') _stopScenePoll();
-    // 清除当前视图状态——退出/过期后重新登录时 _restoreNavAfterLogin 需要重新路由
-    window._currentView = '';
+    workspaceState.$reset();
     renderOAuthButtons();
     // 自动聚焦用户名输入
     setTimeout(function(){var el=$('loginUser');if(el)el.focus()},100);
@@ -1466,10 +1445,16 @@ function loadEngineMeta() {
     // 登录/刷新是「重新绘制」入口：先清空视图标记，否则下面的 loading 占位会盖掉
     // 深链 hash 已经渲染好的视图（如 /login#event/9717），而 _restoreNavAfterLogin
     // 的「已有视图不覆盖」守卫又会因标记非空直接 return —— 页面永久停在「加载中」。
-    window._currentView = '';
+    window.grapeWorkspace.leave();
+    workspaceState.view = '';
     $('pageContent').innerHTML = '<div class="loading">' + I18N.t('common.loading') + '</div>';
-    loadAgentTypes();
-    loadEngineMeta();
+    const loadMetadata = () => {
+      if (document.documentElement.getAttribute('data-logged-in') !== '1') return;
+      loadAgentTypes();
+      loadEngineMeta();
+    };
+    if (window.requestIdleCallback) window.requestIdleCallback(loadMetadata, {timeout: 1500});
+    else setTimeout(loadMetadata, 0);
     // 串行加载：loadProfile 获取 bindings → 根据绑定状态和 hash 路由决定渲染哪个页面
     loadProfile().then(() => {
       _bootRestore();
@@ -1516,12 +1501,12 @@ function loadEngineMeta() {
     // 已有视图（如 loadRepos 同步缓存路径已渲染）→ 不覆盖。
     // 例外：视图标记有值但主区只剩 loading 占位（登录流程 showApp 刚把它盖掉），
     // 那是"未渲染"而非"已渲染"——放行按 hash 重绘，否则深链永久卡在加载中。
-    if (window._currentView && window._currentView !== '') {
+    if (workspaceState.view && workspaceState.view !== '') {
       var _pc0 = document.getElementById('pageContent');
       var _onlyLoading = _pc0 && _pc0.children.length === 1 && _pc0.children[0].classList &&
         _pc0.children[0].classList.contains('loading');
       if (!_onlyLoading) return;
-      window._currentView = '';
+      workspaceState.view = '';
     }
 
     const hash = window.location.hash;
@@ -1536,7 +1521,7 @@ function loadEngineMeta() {
       // ——用户首次进入看不到 GitCode/GitHub 绑定提示，只剩密码补全条。
       // 修正：未绑定且无当前仓库 → 一律引导页（hash 丢弃）；绑定引导完成后正常走路由。
       const parts = hash.substring(1).split('/');
-      const view = parts[0];
+      const view = normalizeView(parts[0]);
       const param = parts[1] ? decodeURIComponent(parts[1]) : undefined;
       // Issue #5394：第三段为可选事件 seq（#coding/5394/159539）
       const hashSeq = parts[2] ? decodeURIComponent(parts[2]) : undefined;
@@ -1581,13 +1566,6 @@ function loadEngineMeta() {
     } else {
       // 有绑定且无 hash/仓库/引导需求 → 停留当前视图（显式空分支：语义=无需路由）
     }
-  }
-
-  // Issue #3734：登录恢复后回启 tasks 看板轮询。登出/被踢只切 DOM、不一定卸载
-  // Vue 组件（onMounted 不会重跑），因此由 showApp 链路显式回启；startPoll 自带
-  // 清旧 timer，重复调用不会产生双定时器。
-  function _resumeScenePollAfterLogin() {
-    if (window._currentView === 'tasks' && typeof _startScenePoll === 'function') _startScenePoll();
   }
 
   // 仓库平台关系刷新（D109 对象模型）：PAT / OAuth 绑定后关系行是服务端写的，
@@ -1745,7 +1723,7 @@ function loadEngineMeta() {
   function _orgCreateMenuItem(menuId) {
     // 创建组织：优先在当前页面直接弹出创建弹窗（不切页）；全局函数未就绪时才回退到组织页。
     return '<div style="border-top:1px solid var(--b);margin-top:4px;padding-top:4px">'
-      + '<div onclick="(window.openCreateOrgModal?window.openCreateOrgModal():app.nav(\'organizations\',\'__create__\'));var m=document.getElementById(\'' + menuId + '\');if(m)m.style.display=\'none\'"'
+      + '<div onclick="window.grapeWorkspace.openCreateOrgModal();var m=document.getElementById(\'' + menuId + '\');if(m)m.style.display=\'none\'"'
       + ' style="cursor:pointer;padding:8px 12px;border-radius:8px;color:var(--a);font-size:12px;font-weight:600;display:flex;align-items:center;gap:7px"'
       + ' onmouseover="this.style.background=\'var(--bg)\'" onmouseout="this.style.background=\'transparent\'">'
       + '<span>' + (I18N.t("organizations.create_org") || "＋ 创建组织") + '</span></div></div>';
@@ -1814,9 +1792,9 @@ function loadEngineMeta() {
     if (next && next !== currentId) localStorage.setItem('current_org_id', next);
     // 仓库 org_id 缺失时只用托管清单回填快照（用于「组织项目」标识），不改变组织上下文。
     var repo = currentRepo() || {};
-    if (repo.fullName && !repo.orgId && window._managedRepoOrgMap &&
-        Object.prototype.hasOwnProperty.call(window._managedRepoOrgMap, repo.fullName)) {
-      var repoOrg = String(window._managedRepoOrgMap[repo.fullName] || '');
+    if (repo.fullName && !repo.orgId && workspaceState.managedRepoOrgMap &&
+        Object.prototype.hasOwnProperty.call(workspaceState.managedRepoOrgMap, repo.fullName)) {
+      var repoOrg = String(workspaceState.managedRepoOrgMap[repo.fullName] || '');
       if (repoOrg) {
         repo.orgId = repoOrg;
         try { sessionStorage.setItem('currentRepo', JSON.stringify(repo)); } catch (e) {}
@@ -1841,11 +1819,11 @@ function loadEngineMeta() {
     if (!ctx.id) return true;   // 组织清单还没拿到：不做过滤，保持旧行为
     var oid = String(
       (r && (r.org_id || r.orgId)) ||
-      (window._managedRepoOrgMap && r && window._managedRepoOrgMap[r.full_name]) || ''
+      (workspaceState.managedRepoOrgMap && r && workspaceState.managedRepoOrgMap[r.full_name]) || ''
     );
     if (ctx.isPersonal) {
       var isOrgRepo = !!(r && (r.is_org_repo || r.isOrgRepo ||
-        (window._managedRepoFlags && r.full_name && window._managedRepoFlags[r.full_name])));
+        (workspaceState.managedRepoFlags && r.full_name && workspaceState.managedRepoFlags[r.full_name])));
       return !isOrgRepo;
     }
     return oid === String(ctx.id);
@@ -1921,7 +1899,7 @@ function loadEngineMeta() {
   function _clearRepoContextForEmpty() {
     try { sessionStorage.removeItem('currentRepo'); } catch (e) {}
     try { sessionStorage.removeItem('_bindReturnView'); } catch (e) {}
-    window._currentParam = null;
+    workspaceState.param = null;
   }
 
   // 组织空态主体（无跨组织仓库请求、不沿用上一个仓库的场景/webhook）。
@@ -1933,6 +1911,7 @@ function loadEngineMeta() {
   }
 
   function _renderOrgEmptyWorkspace(view) {
+    window.grapeWorkspace.leave();
     _clearRepoContextForEmpty();
     var sidebar = $('sidebar');
     var tb = $('tb');
@@ -1951,7 +1930,7 @@ function loadEngineMeta() {
     if (rt) rt.textContent = '';
     var pc = $('pageContent');
     if (pc) pc.innerHTML = _orgEmptyPlaceholderHtml();
-    if (view) window._currentView = view;
+    if (view) workspaceState.view = view;
     _updateRepoOrgBadge();
     _updateTbOrgName();
   }
@@ -2218,8 +2197,8 @@ function loadEngineMeta() {
     if (needTransfer) {
       // 延迟调用，确保 account 视图已加载并注册取票函数
       setTimeout(function() {
-        if (typeof window._accountFetchTransferContext === 'function') {
-          window._accountFetchTransferContext(needTransfer);
+        if (window.grapeWorkspace.activePage()?.fetchTransferContext) {
+          window.grapeWorkspace.activePage().fetchTransferContext(needTransfer);
         } else {
           showToast(I18N.t('app.login.bind_failed'),
                     I18N.t('app.account.transfer_context_expired'));
@@ -2282,7 +2261,7 @@ function loadEngineMeta() {
         + '<span>🔒</span><span>' + I18N.t('app.login.account_security_menu') + '</span></div>';
     }
     // 反馈
-    html += '<div onclick="openFeedbackDialog()" style="' + itemStyle + ';color:var(--t)"' + hoverScript + '>'
+    html += '<div onclick="window.grapeWorkspace.openFeedbackDialog()" style="' + itemStyle + ';color:var(--t)"' + hoverScript + '>'
       + '<span>💬</span><span>' + (I18N.t('app.feedback.link_text') || '反馈') + '</span></div>';
     // 帮助
     html += '<div onclick="app.openHelp()" style="' + itemStyle + ';color:var(--t)"' + hoverScript + '>'
@@ -2375,13 +2354,13 @@ function loadEngineMeta() {
         // 更新侧边栏仓库下拉
         initSidebarRepos();
         // 刷新当前页面数据（切换组织后所有视图都重新加载）
-        if (window._currentView === 'repos') {
-          selectRepo(first.full_name, first.owner, first.name, first.repo_key || '');
-        } else if (window._currentView === 'organizations' || window._currentView === 'org-pipeline') {
+        if (workspaceState.view === 'repos') {
+          window.grapeWorkspace.selectRepo(first.full_name, first.owner, first.name, first.repo_key || '');
+        } else if (workspaceState.view === 'organizations' || workspaceState.view === 'org-pipeline') {
           // 组织管理/组织流水线跟随组织切换，不要继续显示旧组织详情
-          nav(window._currentView, orgId);
-        } else if (window._currentView) {
-          nav(window._currentView, _currentParam);
+          nav(workspaceState.view, orgId);
+        } else if (workspaceState.view) {
+          nav(workspaceState.view, workspaceState.param);
         }
       } else {
         // Issue #5483：目标组织 0 仓库 —— 必须收敛到组织空态，而不是沿用上一个
@@ -2393,12 +2372,12 @@ function loadEngineMeta() {
         initSidebarRepos();
         showToast(I18N.t("organizations.switch_org.no_repos"));
         // 切换组织后所有视图都重新加载（显示空态或刷新数据）
-        if (window._currentView === 'repos') {
+        if (workspaceState.view === 'repos') {
           goToRepos();
-        } else if (window._currentView === 'organizations' || window._currentView === 'org-pipeline') {
-          nav(window._currentView, orgId);
-        } else if (window._currentView) {
-          nav(window._currentView, null, { orgEmpty: true });
+        } else if (workspaceState.view === 'organizations' || workspaceState.view === 'org-pipeline') {
+          nav(workspaceState.view, orgId);
+        } else if (workspaceState.view) {
+          nav(workspaceState.view, null, { orgEmpty: true });
         }
       }
       // 刷新右上角组织名
@@ -2541,16 +2520,14 @@ function loadEngineMeta() {
     console.log("[loadRepos] start");
     // 我的项目 / 项目模板 / 工作区入口统一守卫：关系为空 → 只渲染引导页，不拉仓库。
     // （重入保护：引导页本身不调用 loadRepos，不会递归）
-    _ensureRepoLinksFresh(0).then(function(links) {
+    return _ensureRepoLinksFresh(0).then(function(links) {
       var _broken = (((links && links.credential_broken) || []).length
                      || Object.keys((links && links.credential_error) || {}).length) > 0;
       if (!(links && links.has_any) && !_broken) {
-        goToRepos();
-        return;
+        return goToRepos();
       }
-      _loadReposInner(forceRefresh);
-    }).catch(function() { _loadReposInner(forceRefresh); });
-    return;
+      return _loadReposInner(forceRefresh);
+    }, function() { return _loadReposInner(forceRefresh); });
   }
 
   function _loadReposInner(forceRefresh) {
@@ -2564,14 +2541,14 @@ function loadEngineMeta() {
     if (cachedRepos && !forceRefresh) {
       // Issue #82: cachedRepos 路径也需 _currentView 守卫，与 API 回调路径一致——
       // 用户已进入某页面时不应覆盖布局 DOM，只更新侧边栏下拉
-      if (window._currentView && window._currentView !== '') {
+      if (workspaceState.view && workspaceState.view !== '') {
         initSidebarRepos();
       } else {
         renderReposFromData(cachedRepos);
       }
     }
 
-    API.get('/repos/member').then(d => {
+    return API.get('/repos/member').then(d => {
       const repos = d.repos || [];
       // 更新 localStorage 缓存（记录时间）
       try {
@@ -2584,7 +2561,7 @@ function loadEngineMeta() {
         // Issue #63: 异步回调里调 renderReposFromData 会操作布局 DOM
         // 如果 nav 已经执行了（_currentView 已设），说明用户已进入某页面，
         // 不应覆盖——只更新缓存，不渲染
-        if (window._currentView && window._currentView !== '') {
+        if (workspaceState.view && workspaceState.view !== '') {
           initSidebarRepos();
         } else {
           renderReposFromData(repos);
@@ -2631,6 +2608,8 @@ function loadEngineMeta() {
       // Issue #5483：账号整体 0 托管仓库同样是空态入口，必须清掉上一仓库/视图参数。
       _clearRepoContextForEmpty();
       _pushHistory('repos', null);
+      window.grapeWorkspace.leave();
+      window.grapeWorkspace.navigate('repos');
       $('sidebar').style.display = 'none';
       $('tb').style.display = 'none';
       $('mainView').style.display = 'flex';
@@ -2639,7 +2618,7 @@ function loadEngineMeta() {
       $('mainView').style.zIndex = '100';
       $('pageTitle').textContent = I18N.t('app.current_project');
       // 已绑定但无仓库 → 显示项目页空态（不是新手引导）
-      renderRepoSelection(repos);
+      window.grapeWorkspace.renderRepoSelection(repos);
       return;
     }
 
@@ -2648,7 +2627,7 @@ function loadEngineMeta() {
     // _scopedRepoList 内部已对「组织清单未就绪」fail-open，无需在调用方再判一次。
     var _orgScoped = _scopedRepoList(managedRepos);
     if (_orgScoped.length === 0) {
-      _renderOrgEmptyWorkspace(window._currentView || 'dash');
+      _renderOrgEmptyWorkspace(workspaceState.view || 'dash');
       return;
     }
     // 后续工作台一律使用作用域内清单（默认仓选择不得跨组织）。
@@ -2677,7 +2656,7 @@ function loadEngineMeta() {
     var _restored = false;
     if (_h && _h.length > 1) {
       var _hp = _h.substring(1).split('/');
-      var _hv = _hp[0];
+      var _hv = normalizeView(_hp[0]);
       // 包含 VIEWS 数组 + nav() 视图开关中的额外视图（不在 VIEWS 但有对应渲染分支）
       var _validHashViews = VIEWS.concat(['skill-sub', 'scene-detail-local', 'autopilot', 'autopilot-detail', 'organizations', 'org-pipeline']);
       if (_validHashViews.indexOf(_hv) !== -1) {
@@ -2703,14 +2682,14 @@ function loadEngineMeta() {
     var _name = r.name || _seg[_seg.length - 1];
     if (!_owner || !_name) return null;
     var _oid = String(r.org_id || r.orgId ||
-      (window._managedRepoOrgMap && window._managedRepoOrgMap[_full]) || '');
+      (workspaceState.managedRepoOrgMap && workspaceState.managedRepoOrgMap[_full]) || '');
     return {
       fullName: _full,
       owner: _owner,
       name: _name,
       repoKey: r.repo_key || r.repoKey || '',
       isOrgRepo: !!(r.is_org_repo || r.isOrgRepo ||
-        (window._managedRepoFlags && window._managedRepoFlags[_full])),
+        (workspaceState.managedRepoFlags && workspaceState.managedRepoFlags[_full])),
       orgId: _oid
     };
   }
@@ -2782,30 +2761,30 @@ function loadEngineMeta() {
       }
       return API.get('/repos/managed').then(d => {
         const repos = d.repos || [];
-        window._managedRepoMap = {};
-        window._managedRepoFlags = {};
-        window._managedRepoOrgMap = {};
+        workspaceState.managedRepoMap = {};
+        workspaceState.managedRepoFlags = {};
+        workspaceState.managedRepoOrgMap = {};
         repos.forEach(r => {
-          window._managedRepoMap[r.repo_key || r.full_name] = r.repo_key || '';
-          window._managedRepoMap[r.full_name] = r.repo_key || window._managedRepoMap[r.full_name] || '';
+          workspaceState.managedRepoMap[r.repo_key || r.full_name] = r.repo_key || '';
+          workspaceState.managedRepoMap[r.full_name] = r.repo_key || workspaceState.managedRepoMap[r.full_name] || '';
           // 同名仓跨平台：full_name 是两行共用的键，只按它索引会互相覆盖
           // （GitHub 仓继承 GitCode 仓的组织徽标/归属）。带前缀 repo_key 再索引一份，读侧优先用它。
-          window._managedRepoFlags[r.full_name] = !!r.is_org_repo;
-          window._managedRepoOrgMap[r.full_name] = r.org_id || '';
+          workspaceState.managedRepoFlags[r.full_name] = !!r.is_org_repo;
+          workspaceState.managedRepoOrgMap[r.full_name] = r.org_id || '';
           if (r.repo_key) {
-            window._managedRepoFlags[r.repo_key] = !!r.is_org_repo;
-            window._managedRepoOrgMap[r.repo_key] = r.org_id || '';
+            workspaceState.managedRepoFlags[r.repo_key] = !!r.is_org_repo;
+            workspaceState.managedRepoOrgMap[r.repo_key] = r.org_id || '';
           }
         });
         // 回填当前仓库的组织归属，让顶栏组织名与仓库下拉作用域跟当前仓库一致
         var _cur = currentRepo();
         if (_cur && _cur.fullName && !_cur.orgId) {
-          var _curOrg = (_cur.repoKey && window._managedRepoOrgMap[_cur.repoKey]) ||
-            window._managedRepoOrgMap[_cur.fullName] || '';
+          var _curOrg = (_cur.repoKey && workspaceState.managedRepoOrgMap[_cur.repoKey]) ||
+            workspaceState.managedRepoOrgMap[_cur.fullName] || '';
           if (_curOrg) {
             _cur.orgId = _curOrg;
-            _cur.isOrgRepo = !!((_cur.repoKey && window._managedRepoFlags[_cur.repoKey]) ||
-              window._managedRepoFlags[_cur.fullName] || _cur.isOrgRepo);
+            _cur.isOrgRepo = !!((_cur.repoKey && workspaceState.managedRepoFlags[_cur.repoKey]) ||
+              workspaceState.managedRepoFlags[_cur.fullName] || _cur.isOrgRepo);
             sessionStorage.setItem('currentRepo', JSON.stringify(_cur));
           }
         }
@@ -2852,17 +2831,17 @@ function loadEngineMeta() {
   }
 
   function _updateSidebarRepos(repos) {
-    window._managedRepoMap = window._managedRepoMap || {};
-    window._managedRepoFlags = window._managedRepoFlags || {};
-    window._managedRepoOrgMap = window._managedRepoOrgMap || {};
+    workspaceState.managedRepoMap = workspaceState.managedRepoMap || {};
+    workspaceState.managedRepoFlags = workspaceState.managedRepoFlags || {};
+    workspaceState.managedRepoOrgMap = workspaceState.managedRepoOrgMap || {};
     (repos || []).forEach(function(r) {
-      window._managedRepoMap[r.repo_key || r.full_name] = r.repo_key || '';
-      window._managedRepoMap[r.full_name] = r.repo_key || window._managedRepoMap[r.full_name] || '';
-      window._managedRepoFlags[r.full_name] = !!(r.is_org_repo || window._managedRepoFlags[r.full_name]);
-      window._managedRepoOrgMap[r.full_name] = r.org_id || window._managedRepoOrgMap[r.full_name] || '';
+      workspaceState.managedRepoMap[r.repo_key || r.full_name] = r.repo_key || '';
+      workspaceState.managedRepoMap[r.full_name] = r.repo_key || workspaceState.managedRepoMap[r.full_name] || '';
+      workspaceState.managedRepoFlags[r.full_name] = !!(r.is_org_repo || workspaceState.managedRepoFlags[r.full_name]);
+      workspaceState.managedRepoOrgMap[r.full_name] = r.org_id || workspaceState.managedRepoOrgMap[r.full_name] || '';
       if (r.repo_key) {
-        window._managedRepoFlags[r.repo_key] = !!r.is_org_repo;
-        window._managedRepoOrgMap[r.repo_key] = r.org_id || '';
+        workspaceState.managedRepoFlags[r.repo_key] = !!r.is_org_repo;
+        workspaceState.managedRepoOrgMap[r.repo_key] = r.org_id || '';
       }
     });
     _renderSidebarRepoOptions(repos || []);
@@ -2889,11 +2868,11 @@ function loadEngineMeta() {
     // 进而把关注/组织归属挂到错误仓库上（Issue #4962 联调实测踩到）。
     const _rk = (String(val).indexOf(':') > 0 ? String(val) : '')
       || (_selOpt && _selOpt.getAttribute && _selOpt.getAttribute('data-rk'))
-      || (window._managedRepoMap && window._managedRepoMap[_val]) || '';
-    const _isOrg = !!((_rk && window._managedRepoFlags && window._managedRepoFlags[_rk]) ||
-      (window._managedRepoFlags && window._managedRepoFlags[_val]));
-    const _repoOrgId = ((_rk && window._managedRepoOrgMap && window._managedRepoOrgMap[_rk]) ||
-      (window._managedRepoOrgMap && window._managedRepoOrgMap[_val]) || '');
+      || (workspaceState.managedRepoMap && workspaceState.managedRepoMap[_val]) || '';
+    const _isOrg = !!((_rk && workspaceState.managedRepoFlags && workspaceState.managedRepoFlags[_rk]) ||
+      (workspaceState.managedRepoFlags && workspaceState.managedRepoFlags[_val]));
+    const _repoOrgId = ((_rk && workspaceState.managedRepoOrgMap && workspaceState.managedRepoOrgMap[_rk]) ||
+      (workspaceState.managedRepoOrgMap && workspaceState.managedRepoOrgMap[_val]) || '');
     sessionStorage.setItem('currentRepo', JSON.stringify({
       fullName: _val, owner: parts[0], name: parts[1], repoKey: _rk,
       isOrgRepo: _isOrg, orgId: _repoOrgId
@@ -3042,20 +3021,7 @@ function loadEngineMeta() {
       avatar: avatar || '',
       lang: I18N.getLang()
     };
-    var _tries = 0;
-    (function _mountOnboarding() {
-      if (typeof window.renderOnboarding === 'function') {
-        window.renderOnboarding(_payload);
-        return;
-      }
-      if (_tries++ > 200) {   // ~10s 兜底：chunk 加载失败要让用户看见，而不是白屏
-        d.innerHTML = '<div style="padding:40px;text-align:center;color:var(--t2)">'
-          + (I18N.t('app.login.ob_chunk_failed') || 'onboarding view failed to load')
-          + '</div>';
-        return;
-      }
-      setTimeout(_mountOnboarding, 50);
-    })();
+    window.grapeWorkspace.renderOnboarding(_payload);
     _updateTbOrgName();
     _updateLobbyOrgName();
   }
@@ -3095,7 +3061,7 @@ function loadEngineMeta() {
       // 不弹——与 runtimes 页（页内已有空态引导）同一类排除，复用 NO_REPO_VIEWS
       // 单一事实源。currentRepo() 读的是 localStorage 持久化的
       // "最近选中仓库"，不代表用户当前正在看仓库视图，故必须另行按 _currentView 判断。
-      if (NO_REPO_VIEWS.indexOf(window._currentView) >= 0) return;
+      if (NO_REPO_VIEWS.indexOf(workspaceState.view) >= 0) return;
       if (document.getElementById('engineBanner')) return;  // 已显示
       // 全局横幅优先级（Adobe Spectrum 替换式，评审采纳）：安全补全 > 引擎引导。
       // 安全横幅在场时引擎引导不显示（单向抑制，不互推不偏移）；
@@ -3194,9 +3160,11 @@ function loadEngineMeta() {
     } catch (e) {}
     _syncAppPathToRoot();
     _pushHistory('repos', null);
+    window.grapeWorkspace.leave();
+    window.grapeWorkspace.navigate('repos');
     if (_refreshTimer) { clearInterval(_refreshTimer); _refreshTimer = null; }
     localStorage.setItem('sidebarTab', 'projects');
-    window._currentView = 'repos';
+    workspaceState.view = 'repos';
 
     // 叠加轻量 loading 遮罩，不改动当前 DOM 布局
     let ov = document.getElementById('gotoReposOverlay');
@@ -3227,7 +3195,7 @@ function loadEngineMeta() {
 
     // 已绑定 → 调 /repos/member 加载仓库列表
     API.get('/repos/member').then(d => {
-      if (window._currentView !== 'repos') return;  // stale guard
+      if (workspaceState.view !== 'repos') return;  // stale guard
       // 缓存数据供语言切换时轻量重渲染使用（不发 API 请求）
       _cachedReposData = d;
       // 数据就绪，一次性切换 UI
@@ -3240,12 +3208,12 @@ function loadEngineMeta() {
       mv.style.inset = '0';
       mv.style.zIndex = '100';
       $('pageTitle').textContent = I18N.t('app.current_project');
-      renderRepoSelection(d.repos || []);
+      window.grapeWorkspace.renderRepoSelection(d.repos || []);
       // 加载 lobby 组织下拉名
       _updateTbOrgName();
       _updateLobbyOrgName();
     }).catch(e => {
-      if (window._currentView !== 'repos') return;  // stale guard
+      if (workspaceState.view !== 'repos') return;  // stale guard
       if (e.silent) return;  // Issue #372 §40: 外部 abort 静默，不显示错误
       if (ov) ov.remove();
       $('sidebar').style.display = 'none';
@@ -3268,7 +3236,7 @@ function loadEngineMeta() {
 
   // UC16e：dashboard 轮询定时器（showLogin 统一收口清理，声明前置避免 TDZ 风险）
   let _refreshTimer = null;
-  let _currentParam = null;
+
   let _hiddenSince = 0;
   // 语言切换时缓存 /repos/member 数据，轻量重渲染不发 API 请求
   let _cachedReposData = null;
@@ -3289,7 +3257,7 @@ function loadEngineMeta() {
     // 已绑定 → 用缓存数据重新渲染仓库列表（不发 /repos/member）
     if (_cachedReposData) {
       $('pageTitle').textContent = I18N.t('app.current_project');
-      renderRepoSelection(_cachedReposData.repos || []);
+      window.grapeWorkspace.renderRepoSelection(_cachedReposData.repos || []);
       _updateTbOrgName();
       _updateLobbyOrgName();
     } else {
@@ -3301,16 +3269,16 @@ function loadEngineMeta() {
   document.addEventListener('visibilitychange', function() {
     if (document.visibilityState === 'hidden') {
       _hiddenSince = Date.now();
-    } else if (document.visibilityState === 'visible' && window._currentView && _hiddenSince) {
+    } else if (document.visibilityState === 'visible' && workspaceState.view && _hiddenSince) {
       // Issue #86: Tab 切回前台——重设定时器（后台 setTimeout 被浏览器节流可能没触发）
       API.scheduleProactiveRefresh();
       // Issue #407: 编辑态下不重渲染（避免未保存的表单内容丢失）
       //   - _dashboardEditing: dashboard 场景编辑/创建模式（PR #598）
       //   - _chatEditing: ChatAgent 图片/视频附件 pending（本次扩展，附件闲置返回不丢）
-      if (Date.now() - _hiddenSince > 60000 && !(window._dashboardEditing || window._chatEditing)) {
-        var _v = window._currentView || '';
+      if (Date.now() - _hiddenSince > 60000 && !(workspaceState.dashboardEditing || workspaceState.chatEditing)) {
+        var _v = workspaceState.view || '';
         var _baseView = _v.split(':')[0];
-        setTimeout(function() { if (typeof app !== 'undefined' && app.nav) app.nav(_baseView, window._currentParam); }, 300);
+        setTimeout(function() { if (typeof app !== 'undefined' && app.nav) app.nav(_baseView, workspaceState.param); }, 300);
       }
       _hiddenSince = 0;
     }
@@ -3502,12 +3470,15 @@ function loadEngineMeta() {
     return true;
   }
 
-  function nav(view, param, opts) {
-    // 旧版插件市场与 5 阶段独立 Agent 视图已下线，旧深链自动收口到新入口。
-    if (view === 'plugins') view = 'skills';
-    if (view === 'vod' || view === 'issue' || view === 'qa' || view === 'sre') view = 'coding';
-    // 组织流水线独立页面已下线：旧深链（#org-pipeline/<id>）回落到组织工作台详情。
-    if (view === 'org-pipeline') view = 'organizations';
+  function normalizeView(view) {
+    if (view === 'plugins') return 'skills';
+    if (['vod', 'issue', 'qa', 'sre'].includes(view)) return 'coding';
+    if (view === 'org-pipeline') return 'organizations';
+    return view;
+  }
+
+  async function nav(view, param, opts) {
+    view = normalizeView(view);
     // Issue #5415: pipeline entry from event detail carries the event's repo/stage.
     const _navOpts = opts || {};
     if (view === 'pipe' && _navOpts.repoKey && !_ensureRepoForNav(_navOpts.repoKey)) {
@@ -3522,7 +3493,7 @@ function loadEngineMeta() {
     // 不退"已在场"的横幅（实测复现：侧栏进入后横幅残留）。
     if (view === 'runtimes') _dismissEngineBanner();
     // Issue #67: 已在 knowledge 页面且 Vue 应用存在时，不重复执行 nav（防止多次 mount 报错）
-    if (view === 'knowledge' && window._currentView === 'knowledge' && typeof _knowledgeVueApp !== 'undefined' && _knowledgeVueApp) {
+    if (view === 'knowledge' && workspaceState.view === 'knowledge' && window.grapeWorkspace.hasPage()) {
       return;
     }
     let repo = currentRepo();
@@ -3541,7 +3512,7 @@ function loadEngineMeta() {
     // Issue #5483：切到 0 仓库组织时 switchOrg 携带 orgEmpty 标记——早退到组织空态，
     // 跳过 ensureCurrentRepo 的自动补仓（否则会拿其它组织的仓库复活上一个上下文）。
     if (opts && opts.orgEmpty && _repoDependentViews.indexOf(view) >= 0) {
-      window._currentParam = param;
+      workspaceState.param = param;
       _pushHistory(view, param);
       _renderOrgEmptyWorkspace(view);
       return;
@@ -3585,22 +3556,6 @@ function loadEngineMeta() {
       return;
     }
 
-    // v31: 离开 Chat 页面时中断 SSE（但不清任务状态，后台任务继续跑）
-    if (view !== 'chat' && typeof _chatStreamAbort !== 'undefined' && _chatStreamAbort) {
-      _chatStreamAbort.abort();
-      _chatStreamAbort = null;
-    }
-    // 离开事件详情时中断对话 SSE（后台任务继续跑）
-    if (view !== 'event' && typeof _convStreamAbort !== 'undefined' && _convStreamAbort) {
-      _convStreamAbort.abort();
-      _convStreamAbort = null;
-    }
-    // Issue #342：离开事件详情立即停止 running 轮询定时器（不等下一 tick 自检，
-    // 避免离开后 5s 内残留 tick 触发无效请求/局部更新）
-    if (view !== 'event' && typeof _stopEventPoll === 'function') {
-      _stopEventPoll();
-    }
-
     // Issue #4260：技能详情缺 id（空/undefined/null）时回退技能列表，绝不以字面量
     // undefined 请求 /api/skills/by-id/undefined。守卫必须在任何取数之前 return；
     // popstate 重放复用本分支，天然覆盖刷新/前进后退。
@@ -3632,10 +3587,10 @@ function loadEngineMeta() {
     // 技能详情返回：记录来源视图（pushHistory 之前 history.state 还是上一个视图）
     if (view === 'skill') {
       const _prev = window.history.state;
-      window._skillDetailFrom = (_prev && _prev.view) ? {view: _prev.view, param: _prev.param || null} : null;
+      workspaceState.skillDetailFrom = (_prev && _prev.view) ? {view: _prev.view, param: _prev.param || null} : null;
     }
 
-    window._currentParam = param;
+    workspaceState.param = param;
     _pushHistory(view, param, opts);
 
     document.querySelectorAll('.sb-nav a').forEach(a => a.classList.remove('act'));
@@ -3674,29 +3629,13 @@ function loadEngineMeta() {
     const repoTitle = $('repoTitle');
     const pc = $('pageContent');
 
-    // Issue #67: 离开 knowledge 页面时先卸载 Vue 应用（必须在 innerHTML 替换之前）
-    if (view !== 'knowledge' && typeof _knowledgeVueApp !== 'undefined' && _knowledgeVueApp) {
-      try { _knowledgeVueApp.unmount(); } catch(e) {}
-      _knowledgeVueApp = null;
-    }
-    // [沙箱迁移] 离开 sandbox 页面时卸载 Vue 应用（与 knowledge 一致，避免内存泄漏）
-    if (view !== 'sandbox' && typeof _sandboxVueApp !== 'undefined' && _sandboxVueApp) {
-      try { _sandboxVueApp.unmount(); } catch(e) {}
-      _sandboxVueApp = null;
-    }
-
-    // Issue #67: 已在 knowledge 页面且 Vue 应用存在时，不覆盖 DOM（避免 Vue 虚拟 DOM 不一致）
-    if (!(view === 'knowledge' && typeof _knowledgeVueApp !== 'undefined' && _knowledgeVueApp)) {
-      pc.innerHTML = '<div class="loading">' + I18N.t('common.loading') + '</div>';
-    }
+    window.grapeWorkspace.leave();
+    pc.innerHTML = '<div class="loading">' + I18N.t('common.loading') + '</div>';
 
     if (_refreshTimer) { clearInterval(_refreshTimer); _refreshTimer = null; }
     // Issue #63: 切 tab 时主动取消旧请求 + 设全局 signal + 停定时轮询
-    if (window._navAbortController) window._navAbortController.abort();
-    window._navAbortController = new AbortController();
-    window._navSignal = window._navAbortController.signal;
-    window._tabSignal = null;  // 重置 tab signal
-    window._currentView = view;
+    const signal = window.grapeWorkspace.beginNavigation();
+    workspaceState.view = view;
     // 需求24: 进入非引导页时显示未绑定提示条（在 _currentView 设置后检查）
     _showBindBannerIfNeeded();
     // 引擎引导横幅是仓库维度的提示：进入非仓库视图时隐藏（仅摘 DOM+复位
@@ -3717,14 +3656,8 @@ function loadEngineMeta() {
       var tb = $('tb'); if (tb) tb.style.display = 'flex';
       var mv = $('mainView'); if (mv) { mv.style.position = ''; mv.style.inset = ''; mv.style.zIndex = ''; }
     }
-    // 离开需求中心时停止场景识别轮询（该全局在 IssuesView 首次渲染后才存在，保留守卫）
-    if (view !== 'tasks' && typeof _stopScenePoll === 'function') _stopScenePoll();
-    // 离开 observability 时停止定时轮询（同上：渲染后才挂载）
-    if (view !== 'observability' && typeof stopObsAuto === 'function') stopObsAuto();
-    // 离开 chat 时停止飞书接入轮询（同上：渲染后才挂载）
-    if (view !== 'chat' && typeof _stopOnboardPoll === 'function') _stopOnboardPoll();
     // 离开场景中心时清除编辑标志（防止 _dashboardEditing 泄漏导致重新进入时卡在加载中）
-    window._dashboardEditing = false;
+    workspaceState.dashboardEditing = false;
     // 同家族泄漏（D 审计，2026-10-28）：_isCreateMode 原先只在"返回按钮/创建成功/创建
     // 失败"三条路径重置，用户直接点侧栏离开场景创建流程时残留 true——下次渲染 dash
     // 智能体卡片仍按创建模式跳过 skill 名显示（幽灵行为，与 _rtOpenPanelOnEnter 同款）。
@@ -3769,19 +3702,24 @@ function loadEngineMeta() {
       return _repoEmptyPlaceholderHtml({ title: I18N.t('organizations.switch_org.no_repos') });
     }
 
+    let page;
+    {
+      try {
+        page = await window.grapeWorkspace.navigate(view, param);
+      } catch (error) {
+        if (!signal.aborted && workspaceState.view === view) {
+          pc.textContent = I18N.t('common.load_failed');
+          console.error('View import failed', view, error);
+        }
+        return;
+      }
+      if (signal.aborted || workspaceState.view !== view) return;
+    }
+
     if (view === 'dash') {
       title.textContent = I18N.t('app.current_project');
-      window._dashboardEditing = false;
+      workspaceState.dashboardEditing = false;
       if (!repo) { pc.innerHTML = _noRepoPlaceholder(); return; }
-      // Issue #501: 场景列表分页——不带 page 的老调用方不受影响，前端带 page 时后端按页切片
-      // 切换仓库时页码/搜索词归位，避免带着旧仓库的页码拉新仓库（越界返回空列表）
-      if (window._sceneListRepo !== (repo.fullName || '')) {
-        window._sceneListRepo = repo.fullName || '';
-        window._sceneListPage = 1;
-        window._sceneListQ = '';
-      }
-      // 检索参数（Issue #501 增量）：q 为空串时不携带，保持 URL 简洁。
-      // 必须在 loadDash 内部取值——闭包外取值会被 30s 自动刷新/_sceneReload 复用旧 q，静默丢搜索词
       const loadDash = () => {
         // Issue #4962：owner/name 必须有效，否则会在网络上打出
         // /api/dashboard/undefined/undefined（后端 403 → 用户看到「无访问权限」）。
@@ -3789,40 +3727,32 @@ function loadEngineMeta() {
           pc.innerHTML = _noRepoPlaceholder();
           return Promise.resolve();
         }
-        const _q = (window._sceneListQ || '').trim();
-        const _qParam = _q ? '&q=' + encodeURIComponent(_q) : '';
-        const _sort = window._sceneListSort || 'id';
-        const _sortParam = _sort !== 'id' ? '&sort=' + encodeURIComponent(_sort) : '';
         return Promise.all([
         API.get('/dashboard/' + repo.owner + '/' + repo.name),
         // Issue #501 A 方案：卡片+技能链合并为 with-pipeline 单一来源（原 /scenes+with-pipeline
         // 双请求查同表同页数据双倍付费，30s 自动刷新每轮省 1 请求 1 次 DB 读）
-        API.get('/scenes/with-pipeline?repo=' + encodeURIComponent(repo.owner + '/' + repo.name) + '&page=' + (window._sceneListPage || 1) + '&page_size=' + (window._sceneListPageSize || 20) + _qParam + _sortParam),
+        API.get('/scenes/with-pipeline?repo=' + encodeURIComponent(repo.owner + '/' + repo.name)),
       ]).then(([dashData, scenesData]) => {
-        if (window._currentView !== 'dash') return;  // stale guard
+        if (workspaceState.view !== 'dash') return;  // stale guard
         // 编辑中不覆盖 UI，避免丢失用户正在进行的修改
-        if (window._dashboardEditing) return;
-        // Issue #501 深审优化：挂到 window 供场景分页条局部重载（替代整页 app.nav('dash')）
-        window._sceneReload = loadDash;
+        if (workspaceState.dashboardEditing) return;
         // R14.17: dashboard 成功加载时清除 403 去重列表，权限恢复后可切回之前 403 的仓库
         window._tried403Repos = null;
         dashData._scenes = scenesData.scenes || [];
-        // 分页角标/分页条用跨页总数 total（老后端无 total 时回退当前页条数）
-        dashData._scenesTotal = (typeof scenesData.total === 'number') ? scenesData.total : (scenesData.scenes || []).length;
         // A 方案：同一响应直接产出技能链映射，dashboard.js 不再二次拉 with-pipeline
         dashData._pipelines = {};
         (scenesData.scenes || []).forEach(s => { dashData._pipelines[s.id] = s.pipeline || {}; });
         dashData._owner = repo.owner;
         dashData._name = repo.name;
-        renderDashboard(dashData);
+        page.renderDashboard(dashData);
         // 同步侧边栏角色为「当前选中仓库」的真实角色（随仓库切换刷新）
         const _curRole = dashData.role || 'Member';
         $('userRole').textContent = _curRole === 'Maintainer' ? I18N.t('dashboard.admin') : I18N.t('dashboard.member');
       }).catch(e => {
         if (e.name === 'AbortError' && e.silent) return;  // Issue #63: abort 静默
-        if (window._currentView !== 'dash') return;  // stale guard
+        if (workspaceState.view !== 'dash') return;  // stale guard
         // 编辑中出错只 toast 不覆盖 UI；非编辑中清 loading 显示错误
-        if (window._dashboardEditing) { app.showToast && app.showToast(I18N.t('common.load_failed') + ': ' + errMsg(e)); return; }
+        if (workspaceState.dashboardEditing) { app.showToast && app.showToast(I18N.t('common.load_failed') + ': ' + errMsg(e)); return; }
         // R13.6: dashboard 403 = 当前仓库无权限，自动切换到下一个有权限仓库
         if (e.status === 403) {
           sessionStorage.removeItem('currentRepo');
@@ -3859,7 +3789,6 @@ function loadEngineMeta() {
       });
       };
       loadDash();
-      _refreshTimer = setInterval(loadDash, 30000);
     } else if (view === 'pipe') {
       title.textContent = I18N.t('app.current_project');
       if (!repo) { pc.innerHTML = _noRepoPlaceholder(); return; }
@@ -3868,66 +3797,61 @@ function loadEngineMeta() {
       var _pipeRk = (repo.repoKey && String(repo.repoKey).indexOf(':') > 0)
         ? repo.repoKey : (repo.owner + '/' + repo.name);
       var _focusStage = window._pipeFocusStage;
-      API.get('/pipeline/flow-runs?repo_key=' + encodeURIComponent(_pipeRk)).then(d => { if (window._currentView !== 'pipe') return; renderPipeline(d, param, _focusStage); }).catch(e => {
+      API.get('/pipeline/flow-runs?repo_key=' + encodeURIComponent(_pipeRk)).then(d => { if (workspaceState.view !== 'pipe') return; page.renderPipeline(d, param, _focusStage); }).catch(e => {
         if (e.name === 'AbortError' && e.silent) return;
-        if (window._currentView !== 'pipe') return;
+        if (workspaceState.view !== 'pipe') return;
         // 403/404 = 仓库不属于当前用户 / 已解绑 / 已改名：清上下文回大厅，
         // 不再把一行裸 "No permission to access this repository" 留在内容区。
         if (e.status === 403 || e.status === 404) { _bailRepoForbidden(); return; }
         pc.innerHTML = '<div class="error">' + I18N.t('common.load_failed') + ': ' + errMsg(e) + '</div>';
       });
-      // Issue #600：流水线卡片轮询——重派成功/新终态到达后自动刷新，无手动刷新依赖
-      if (typeof startPipePolling === 'function') startPipePolling();
     } else if (view === 'coding') {
       title.textContent = I18N.t('app.current_project');
       if (!repo) { pc.innerHTML = _noRepoPlaceholder(); return; }
       var _agentQs = param ? '?issue_number=' + encodeURIComponent(param) : '';
       // Issue #5394：可选 seq 透传后端 → highlight_seq + 目标事件所在页
       if (opts && opts.seq) _agentQs += (_agentQs ? '&' : '?') + 'seq=' + encodeURIComponent(opts.seq);
-      API.get('/agents/' + view + '/' + repo.owner + '/' + repo.name + _agentQs).then(d => { if (window._currentView !== view) return; renderAgent(view, d); }).catch(e => {
+      API.get('/agents/' + view + '/' + repo.owner + '/' + repo.name + _agentQs).then(d => { if (workspaceState.view !== view) return; page.renderAgent(view, d); }).catch(e => {
         if (e.name === 'AbortError' && e.silent) return;
-        if (window._currentView !== view) return;
+        if (workspaceState.view !== view) return;
         if (e.status === 403 || e.status === 404) { _bailRepoForbidden(); return; }
         pc.innerHTML = '<div class="error">' + I18N.t('common.load_failed') + ': ' + errMsg(e) + '</div>';
       });
     } else if (view === 'event') {
       // 路由入口清理：非 _jumpToNodeEvent 触发的进入（如全局搜索 / 直接路由）清除残留来源标志，
       // 防止上次任务详情遗留的 _eventFromTask 导致事件页错误显示「返回需求详情」按钮。
-      if (!window._eventNavFromTask) {
-        window._eventFromTask = null;
+      if (!workspaceState.eventNavFromTask) {
+        workspaceState.eventFromTask = null;
       }
       // 消费瞬态标志（仅本次跳转有效，后续任何再进入都需重新标记）
-      window._eventNavFromTask = false;
+      workspaceState.eventNavFromTask = false;
       title.textContent = I18N.t('app.current_project');
-      API.get('/events/detail/' + param).then(d => { if (window._currentView !== 'event') return; renderEventDetail(d); }).catch(e => { if (e.name === 'AbortError' && e.silent) return; if (window._currentView !== 'event') return; pc.innerHTML = '<div class="error">' + I18N.t('common.load_failed') + ': ' + errMsg(e) + '</div>'; });
+      API.get('/events/detail/' + param).then(d => { if (workspaceState.view !== 'event') return; page.renderEventDetail(d); }).catch(e => { if (e.name === 'AbortError' && e.silent) return; if (workspaceState.view !== 'event') return; pc.innerHTML = '<div class="error">' + I18N.t('common.load_failed') + ': ' + errMsg(e) + '</div>'; });
       // 切换回事件详情时恢复活跃对话查询
       if (typeof resumeConvTask === 'function') setTimeout(resumeConvTask, 500);
     } else if (view === 'chat') {
       title.textContent = I18N.t('app.current_project');
-      _ensureViewFn('renderChat', function () {
-        if (window._currentView !== 'chat') return;   // 等待期间已切走 → 不覆盖新视图
-        renderChat(param || null);
-      });
+      page.renderChat(param || null);
       // 切换回 Chat 页面时恢复活跃查询（不中断）
       if (typeof resumeChatTask === 'function') setTimeout(resumeChatTask, 500);
     } else if (view === 'im-channel') {
       title.textContent = I18N.t('app.nav.im_channel');
-      _ensureViewFn('renderImChannel', function () { renderImChannel(); });
+      page.renderImChannel();
     } else if (view === 'tasks') {
       title.textContent = I18N.t('app.current_project');
       // Issue #341: #tasks/<issue号> 深链——把 hash 中的编号透传给需求中心，
       // 纯数字 param 由 renderTasks 解析为待打开详情的 issue_number
-      _ensureViewFn('renderTasks', function () { renderTasks(param); });
+      page.renderTasks(param);
     } else if (view === 'settings') {
       title.textContent = I18N.t('app.current_project');
-      _ensureViewFn('renderSettings', function () { renderSettings(param || 'gitcode'); });
+      window.grapeWorkspace.renderSettings(param || 'gitcode');
     } else if (view === 'account') {
       title.textContent = I18N.t('app.account.center_title');
       // R13.2: 用户设置页不展示仓库信息——清空顶栏仓库名
       repoTitle.textContent = '';
       // 用户设置：只隐藏侧边栏，保留顶栏，mainView 保持正常布局
       var _accSb = $('sidebar'); if (_accSb) _accSb.style.display = 'none';
-      _ensureViewFn('renderAccount', function () { renderAccount(param || 'profile'); });
+      page.renderAccount(param || 'profile');
     } else if (view === 'organizations') {
       title.textContent = param
         ? (I18N.t('organizations.workbench.title') || '组织工作台')
@@ -3939,33 +3863,29 @@ function loadEngineMeta() {
       var _orgSb = $('sidebar'); if (_orgSb) _orgSb.style.display = 'none';
       var _orgCreateOnly = param === '__create__';
       var _orgDetailId = _orgCreateOnly ? '' : (param || localStorage.getItem('current_org_id') || '');
-      _ensureViewFn('renderOrganizations', function () {
-        renderOrganizations(_orgDetailId, _orgCreateOnly);
-      });
+      window.grapeWorkspace.renderOrganizations(_orgDetailId, _orgCreateOnly);
     } else if (view === 'my-feedback') {
       title.textContent = '我的反馈';
-      _ensureViewFn('renderMyFeedback', function () { renderMyFeedback(); });
+      page.renderMyFeedback();
     } else if (view === 'my-feedback-detail') {
       title.textContent = '反馈详情';
-      renderMyFeedbackDetail(param);
+      page.renderMyFeedbackDetail(param);
     } else if (view === 'skills') {
       title.textContent = I18N.t('app.current_project');
-      renderSkills();
+      page.renderSkills();
     } else if (view === 'knowledge') {
       title.textContent = I18N.t('app.current_project');
-      if (typeof _knowledgeVueApp === 'undefined' || !_knowledgeVueApp) {
-        renderKnowledge();
-      }
+      page.renderKnowledge();
     } else if (view === 'sandbox') {
       title.textContent = I18N.t('app.current_project');
-      renderSandbox();  // B2: Vue chunk — 深链 #sandbox/provider/{id} 由组件自解析
+      page.renderSandbox();  // B2: Vue chunk — 深链 #sandbox/provider/{id} 由组件自解析
     } else if (view === 'runtimes') {
       title.textContent = I18N.t('app.current_project');
-      renderRuntimes();  // batch 11: Vue chunk 自管分页重置与数据加载
+      page.renderRuntimes();  // batch 11: Vue chunk 自管分页重置与数据加载
     } else if (view === 'observability') {
       title.textContent = I18N.t('app.current_project');
       // param = 分区（overview/devices/inspect），由侧栏子项写入 URL，可深链
-      renderObservability(param);
+      page.renderObservability(param);
     } else if (view === 'repos') {
       title.textContent = I18N.t('app.current_project');
       goToRepos();
@@ -3974,10 +3894,10 @@ function loadEngineMeta() {
       const _cr = currentRepo();
       const _qs = _cr && _cr.fullName ? '?repo=' + encodeURIComponent(_cr.fullName) : '';
       API.get('/skills/by-id/' + encodeURIComponent(param) + _qs)
-        .then(d => { if (window._currentView !== 'skill') return; renderSkillDetail(d); })
+        .then(d => { if (workspaceState.view !== 'skill') return; page.renderSkillDetail(d); })
         .catch(e => {
           if (e.name === 'AbortError' && e.silent) return;
-          if (window._currentView !== 'skill') return;
+          if (workspaceState.view !== 'skill') return;
           // Issue #4260：400=参数错误（缺少/无效的技能 ID），必须与 404「技能不存在」文案分离。
           if (e.status === 400) {
             pc.innerHTML = '<div class="error">' + (I18N.t('common.invalid_param') || '缺少或无效的技能 ID') + '</div>';
@@ -3988,22 +3908,22 @@ function loadEngineMeta() {
     } else if (view === 'skill-sub') {
       // 技能包子技能详情（如 "38/huawei-ecs"）
       title.textContent = I18N.t('app.current_project');
-      API.get('/skills/package-sub/' + param).then(d => { if (window._currentView !== 'skill-sub') return; renderSkillDetail(d); }).catch(e => { if (e.name === 'AbortError' && e.silent) return; if (window._currentView !== 'skill-sub') return; pc.innerHTML = '<div class="error">' + I18N.t('common.load_failed') + ': ' + errMsg(e) + '</div>'; });
+      API.get('/skills/package-sub/' + param).then(d => { if (workspaceState.view !== 'skill-sub') return; page.renderSkillDetail(d); }).catch(e => { if (e.name === 'AbortError' && e.silent) return; if (workspaceState.view !== 'skill-sub') return; pc.innerHTML = '<div class="error">' + I18N.t('common.load_failed') + ': ' + errMsg(e) + '</div>'; });
     } else if (view === 'scene-market') {
       title.textContent = I18N.t('app.current_project');
-      renderSceneMarket();
+      page.renderSceneMarket();
     } else if (view === 'scene-detail') {
       title.textContent = I18N.t('app.current_project');
-      renderSceneDetail(param);
+      page.renderSceneDetail(param);
     } else if (view === 'scene-detail-local') {
       title.textContent = I18N.t('app.current_project');
-      renderSceneDetailLocal(param);
+      page.renderSceneDetailLocal(param);
     } else if (view === 'autopilot') {
       title.textContent = I18N.t('app.current_project');
-      renderAutopilot();
+      page.renderAutopilot();
     } else if (view === 'autopilot-detail') {
       title.textContent = I18N.t('app.current_project');
-      renderAutopilotDetail(param);
+      page.renderAutopilotDetail(param);
     }
 
     // 团队组织上下文：面包屑前段只保留「组织项目 / 关联仓库」，不再显示“当前项目”。
@@ -4033,7 +3953,7 @@ function loadEngineMeta() {
         const hash = window.location.hash;
         if (hash && hash.length > 1) {
           const parts = hash.substring(1).split('/');
-          const view = parts[0];
+          const view = normalizeView(parts[0]);
           const noRepoViews = NO_REPO_VIEWS;
           if (noRepoViews.includes(view) || currentRepo()) {
             nav(view, parts[1] ? decodeURIComponent(parts[1]) : undefined,
@@ -5112,7 +5032,7 @@ function openBetaApply() {
     API.post('/auth/set-password', {code: code, new_password: pwd}).then(function() {
       closeConfirm();
       showToast(I18N.t('app.login.password_set'));
-      renderSettings('account');
+      window.grapeWorkspace.renderSettings('account');
     }).catch(function(e) { showToast(errMsg(e) || I18N.t('app.account.error_failed')); });
   }
 
@@ -5217,7 +5137,7 @@ function openBetaApply() {
     API.post('/auth/change-email', body).then(function() {
       closeConfirm();
       showToast(I18N.t('app.login.email_changed'));
-      renderSettings('account');
+      window.grapeWorkspace.renderSettings('account');
     }).catch(function(e) {
       // 后端回 NEED_SECOND_FACTOR 时带 require_factor：补渲染缺的因子框，让用户就地补，
       // 不用重新走一遍 send-code（也避免「因子档位与前端渲染不一致」时用户卡死）。
@@ -5232,8 +5152,8 @@ function openBetaApply() {
   // 引导页 / 账号页的绑定弹层都由 Vue 组件实现（allowPat 控制双模式或纯 OAuth），
   // shell 侧只保留一个兼容入口：点击引导页卡片 → 组件内的 openBind。
   function _openBindModal(provider, allowPat) {
-    if (typeof window.__grapeOnboardingOpenBind === 'function') {
-      window.__grapeOnboardingOpenBind(provider);
+    if (window.grapeWorkspace.activePage()?.openBind) {
+      window.grapeWorkspace.activePage().openBind(provider);
       return;
     }
     if (typeof window.openBindDialog === 'function') {
@@ -6029,19 +5949,27 @@ function _vcsUrl(repoKey, path) {
   if (!dom) dom = 'gitcode.com';
   return 'https://' + dom + '/' + repoPath + (path || '');
 }
-document.addEventListener('DOMContentLoaded', function() {
-  // 等 i18n 语言包异步加载完成后初始化，避免刷新页面时 I18N.t() 返回 key
-  if (typeof I18N !== 'undefined' && !I18N.isLangLoaded(I18N.getLang())) {
-    // i18n.init 刚触发 loadPacks（异步），等待最多 3 秒
-    var _waitI18n = function(attempts) {
-      if (I18N.isLangLoaded(I18N.getLang()) || attempts <= 0) {
-        app.init();
-      } else {
-        setTimeout(function() { _waitI18n(attempts - 1); }, 50);
-      }
-    };
-    _waitI18n(60); // 60 * 50ms = 3s
-  } else {
+document.addEventListener('DOMContentLoaded', async function() {
+  const content = document.getElementById('pageContent');
+  if (content && window.performance && performance.measure && window.MutationObserver) {
+    const observer = new MutationObserver(() => {
+      if (!content.firstElementChild || content.querySelector('.loading')) return;
+      observer.disconnect();
+      requestAnimationFrame(() => performance.measure('grape:first-view'));
+    });
+    observer.observe(content, {childList: true, subtree: true});
+    window.addEventListener('pagehide', () => observer.disconnect(), {once: true});
+  }
+  if (typeof I18N === 'undefined') return app.init();
+  // Inline translations keep the shell usable if a pack stalls.
+  let timeout;
+  try {
+    await Promise.race([
+      I18N.init(window.__I18N_CACHE_VER__ || ''),
+      new Promise(resolve => { timeout = setTimeout(resolve, 3000); }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
     app.init();
   }
 });

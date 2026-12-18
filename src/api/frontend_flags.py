@@ -101,9 +101,9 @@ def apply_feature_flags(html: str) -> str:
 # faro.receiver）；未配置时反代固定 503，此时前端仍注入 SDK 只会每会话打空包
 # → 这里在渲染 shell HTML 时整块移除（配了上游即自动恢复，无需改代码）。
 _FARO_SCRIPT_RE = re.compile(
-    r"[ \t]*<script[^>]*src=\"/static/js/vendor/faro-web-sdk\.iife\.js[^\"]*\"[^>]*>\s*</script>[ \t]*(?:<!--.*?-->)?[ \t]*\r?\n"
-    r"[ \t]*<script[^>]*src=\"/static/js/vendor/faro-web-tracing\.iife\.js[^\"]*\"[^>]*>\s*</script>[ \t]*(?:<!--.*?-->)?[ \t]*\r?\n"
-    r"[ \t]*<script[^>]*src=\"/static/js/faro\.js[^\"]*\"[^>]*>\s*</script>[ \t]*(?:<!--.*?-->)?[ \t]*\r?\n?",
+    r"[ \t]*<script[^>]*src=\"/static/js/vendor/faro-web-sdk\.iife(?:\.[a-f0-9]{16})?\.js[^\"]*\"[^>]*>\s*</script>[ \t]*(?:<!--.*?-->)?[ \t]*\r?\n"
+    r"[ \t]*<script[^>]*src=\"/static/js/vendor/faro-web-tracing\.iife(?:\.[a-f0-9]{16})?\.js[^\"]*\"[^>]*>\s*</script>[ \t]*(?:<!--.*?-->)?[ \t]*\r?\n"
+    r"[ \t]*<script[^>]*src=\"/static/js/faro(?:\.[a-f0-9]{16})?\.js[^\"]*\"[^>]*>\s*</script>[ \t]*(?:<!--.*?-->)?[ \t]*\r?\n?",
     re.DOTALL,
 )
 

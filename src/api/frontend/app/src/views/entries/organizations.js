@@ -1,15 +1,11 @@
-import { createApp } from 'vue'
+import { mountSurface, showPage } from '../../workspace'
 import Organizations from '../Organizations.vue'
 
-// Batch 2c (organizations): legacy shell contract — global renderOrganizations() mounts into #pageContent.
-// app.js also calls app.nav('organizations') which invokes this render; detail view is internal (no separate route).
-window.renderOrganizations = function (orgId, createOnly) {
-  const el = document.getElementById('pageContent')
-  if (!el) return
-  createApp(Organizations, {
+export function renderOrganizations(orgId, createOnly) {
+  showPage(Organizations, {
     initialDetailId: orgId ? String(orgId) : null,
     initialCreate: !!createOnly,
-  }).mount(el)
+  })
 }
 
 // 全局「创建组织」悬浮弹窗：任意页面点击「＋ 创建组织」直接在当前页面弹出，
@@ -32,13 +28,13 @@ function _closeCreateModal() {
   if (host && host.parentNode) host.parentNode.removeChild(host)
 }
 
-window.openCreateOrgModal = function () {
+export function openCreateOrgModal() {
   if (_createApp) return
   const host = document.createElement('div')
   host.id = 'globalCreateOrgHost'
   document.body.appendChild(host)
   _createHost = host
-  _createApp = createApp(Organizations, {
+  _createApp = mountSurface(host, Organizations, {
     modalOnly: true,
     initialCreate: true,
     onClose: _closeCreateModal,
@@ -50,5 +46,4 @@ window.openCreateOrgModal = function () {
       }
     },
   })
-  _createApp.mount(host)
 }

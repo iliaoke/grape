@@ -59,15 +59,6 @@
                 </button>
                 <!-- eslint-disable-next-line vue/no-v-html — 老代码用 renderMarkdown+chat_img 替换产出 HTML -->
                 <span v-html="renderMsg(m)"></span>
-                <!-- Issue #5462：assistant 消息角标显示本条实际携带插件（历史回看仍可见） -->
-                <div
-                  v-if="m.role !== 'user' && m.plugins && m.plugins.length"
-                  class="chat-msg-plugins"
-                >
-                  <span v-for="pn in m.plugins" :key="pn" class="chat-msg-plugin"
-                    >🧩 {{ pn }}</span
-                  >
-                </div>
               </template>
             </div>
           </template>
@@ -462,6 +453,9 @@
 </template>
 
 <script setup>
+import { workspaceState } from '../lib/workspaceState'
+import { getApi, useViewTimers } from '../lib/viewRuntime'
+const viewTimers = useViewTimers()
 import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { ONBOARD_POLL_MS } from '@/lib/onboard.js'
 
@@ -508,25 +502,6 @@ const DEFAULTS = {
   skill_config_tip: '选择技能',
   engine_label: '引擎',
   skill_label: '技能',
-  // Issue #3169：插件多选
-  plugin_config_tip: '选择插件',
-  plugin_label: '插件',
-  plugin_multi_hint: '可多选，随会话上下文提交',
-  'plugin.no_installed': '暂无已安装插件，去插件市场安装',
-  'plugin.clear': '清除全部',
-  // #3355：双源合并来源徽标 + 降级提示
-  'plugin.source_installed': '已安装',
-  'plugin.source_market': '市场',
-  'plugin.degraded_hint': '清单可能含未安装插件',
-  // Issue #5462：搜索 / 四组分组 / 会话默认 / 安装引导
-  'plugin.search_placeholder': '搜索插件',
-  'plugin.no_match': '没有匹配的插件',
-  'plugin.group_installed': '已安装',
-  'plugin.group_official': '官方',
-  'plugin.group_repo': '仓库',
-  'plugin.group_user': '个人',
-  'plugin.set_default': '设为会话默认',
-  'plugin.install_guide': '所选包含未安装插件，请先在插件市场安装',
   current_engine: '当前',
   // I4（#3396 收尾）：离线引擎状态文案兜底（与 locales/{zh,en}/chat.json 平齐）
   'engine.unavailable': '该引擎当前不可用，请选择在线引擎',
@@ -805,7 +780,7 @@ const pendingVideo = ref(null)
 const pendingFiles = ref([])
 function updateEditingGuard() {
   try {
-    G.window._chatEditing =
+    workspaceState.chatEditing =
       pendingImages.value.length > 0 || !!pendingVideo.value || pendingFiles.value.length > 0
   } catch (e) {
     /* storage 不可用降级 */
@@ -1004,7 +979,7 @@ function clearFiles() {
 // ── 会话列表 ──
 function loadConversations(autoSelect) {
   const repoKey = issueParam && issueParam.repo ? issueParam.repo : openTarget ? '' : repoKeyOf()
-  G.API.get('/chat/conversations' + (repoKey ? '?repo_key=' + encodeURIComponent(repoKey) : ''))
+  getApi().get('/chat/conversations' + (repoKey ? '?repo_key=' + encodeURIComponent(repoKey) : ''))
     .then(function (d) {
       convs.value = d.conversations || []
       if (!convs.value.length) {
@@ -1013,7 +988,7 @@ function loadConversations(autoSelect) {
       }
       if (autoSelect && !currentConvId.value) {
         if (issueParam) {
-          G.API.post('/chat/conversations/ensure-issue', {
+          getApi().post('/chat/conversations/ensure-issue', {
             repo_key: issueParam.repo,
             issue_number: parseInt(issueParam.num, 10),
           })
@@ -1047,7 +1022,7 @@ function loadConversations(autoSelect) {
 }
 function newConversation() {
   const repo = currentRepo()
-  G.API.post('/chat/conversations', repo ? { repo_key: repoKeyOf() } : {})
+  getApi().post('/chat/conversations', repo ? { repo_key: repoKeyOf() } : {})
     .then(function (d) {
       if (currentConvId.value && currentConvId.value !== d.conversation_id) {
         saveDraft(currentConvId.value, draft.value)
@@ -1087,7 +1062,7 @@ function doDeleteConv() {
   closeDelPopover()
   clearDraft(convId)
   clearChatImages(convId)
-  G.API.del('/chat/conversations/' + convId)
+  getApi().del('/chat/conversations/' + convId)
     .then(function () {
       if (currentConvId.value === convId) {
         currentConvId.value = null
@@ -1159,7 +1134,7 @@ function recallMessage(m, idx) {
   G.app.showConfirm(
     t('recall.confirm'),
     function () {
-      G.API.post('/chat/messages/' + id + '/recall')
+      getApi().post('/chat/messages/' + id + '/recall')
         .then(function () {
           // 原地换成撤回提示（服务端软删除，刷新后该条不再返回）
           const cur = messages.value[idx]
@@ -1231,7 +1206,7 @@ function switchConversation(convId) {
   loadConversations()
   bodyLoading.value = true
   bodyError.value = false
-  G.API.get('/chat/messages/' + convId)
+  getApi().get('/chat/messages/' + convId)
     .then(function (d) {
       const msgs = d.messages || []
       const conv = d.conversation || {}
@@ -1263,7 +1238,7 @@ function switchConversation(convId) {
         const hasAgentReply = msgs.some(function (m) {
           return m.role === 'agent' && m.task_id === lastMsg.task_id
         })
-        G.API.get('/chat/task/' + lastMsg.task_id + '/status')
+        getApi().get('/chat/task/' + lastMsg.task_id + '/status')
           .then(function (st) {
             if (st.status === 'running' && !hasAgentReply) {
               if (currentConvId.value !== convId) return
@@ -1284,7 +1259,7 @@ function switchConversation(convId) {
             } else if (st.status === 'done' || st.status === 'error' || hasAgentReply) {
               if (hasAgentReply) clearStoredTask(convId)
               else {
-                G.API.get('/chat/messages/' + convId).then(function (d2) {
+                getApi().get('/chat/messages/' + convId).then(function (d2) {
                   messages.value = dedupeMessages(d2.messages || [])
                   loadConversations()
                 })
@@ -1390,7 +1365,7 @@ function sendChatStream() {
   if (!text && pendingImages.value.length === 0 && !pendingVideo.value && pendingFiles.value.length === 0)
     return
   if (!currentConvId.value) {
-    G.API.post('/chat/conversations', currentRepo() ? { repo_key: repoKeyOf() } : {})
+    getApi().post('/chat/conversations', currentRepo() ? { repo_key: repoKeyOf() } : {})
       .then(function (d) {
         currentConvId.value = d.conversation_id
         saveLastConv(d.conversation_id)
@@ -1454,13 +1429,9 @@ function doSend() {
   // Issue #5462：始终显式携带 plugins（空数组=本条不携带），后端据此区分「取默认/本条为空」。
   // CS2-05（PR #2871 双轨第 24 轮）：不得加 length 守卫——用户取消全部插件后省略键会被
   // 后端按 None 回退会话默认，「本条显式为空」被静默反转；#5462 验收「不勾=仅本条」。
-  G.API.post('/chat/submit', submitBody, hasMedia ? 120000 : undefined)
+  getApi().post('/chat/submit', submitBody, hasMedia ? 120000 : undefined)
     .then(function (r) {
       const cid = r.conversation_id || convId
-      // Issue #5462：非「会话默认」选择仅对本次消息生效 → 发送后恢复默认
-      // 未安装插件软引用引导（缺失仅告警，不阻塞）
-      const missing = (r && r.plugin_warnings) || []
-      if (missing.length) G.app.showToast(t('plugin.install_guide') + ': ' + missing.join(', '))
       if (r.status === 'error') {
         finishStream(renderMarkdown(r.error || t('no_reply')))
         clearStoredTask(cid)
@@ -1520,7 +1491,7 @@ async function startStream(taskId, elId, convId) {
   const isOwnerConv = () => currentConvId.value === convId
   let finalText = ''
   try {
-    const token = (await G.API.ensureTokenValid()) || ''
+    const token = (await getApi().ensureTokenValid()) || ''
     const resp = await fetch('/api/chat/task/' + taskId + '/stream', {
       headers: { Authorization: 'Bearer ' + token },
       signal: ac.signal,
@@ -1613,12 +1584,7 @@ const skillLoading = ref(false)
 // 旧实现既没加 .show 也没给定位 → 点了按钮 DOM 虽在、屏幕上一片空白。
 const pickerStyle = ref({})
 function positionPicker() {
-  const btnId =
-    pickerOpen.value === 'skill'
-      ? 'chatSkillBtn'
-      : pickerOpen.value === 'plugin'
-        ? 'chatPluginBtn'
-        : 'chatModelBtn'
+  const btnId = pickerOpen.value === 'skill' ? 'chatSkillBtn' : 'chatModelBtn'
   const btn = document.getElementById(btnId)
   if (!btn) return
   const r = btn.getBoundingClientRect()
@@ -1655,7 +1621,7 @@ function onPickerDocClick(ev) {
   const t = ev.target
   if (!t || typeof t.closest !== 'function') return
   if (t.closest('.chat-picker-pop')) return
-  if (t.closest('#chatModelBtn') || t.closest('#chatSkillBtn') || t.closest('#chatPluginBtn')) return
+  if (t.closest('#chatModelBtn') || t.closest('#chatSkillBtn')) return
   closePicker()
 }
 function switchSkillScope(s) {
@@ -1687,7 +1653,7 @@ function engineStatusText(b) {
 function loadConfigData() {
   const repo = currentRepo()
   const qs = repo ? '?repo=' + encodeURIComponent(repo.fullName) : ''
-  G.API.get('/chat/config' + qs)
+  getApi().get('/chat/config' + qs)
     .then(function (d) {
       configData.value = d
       backends.value = d._backends || []
@@ -1718,7 +1684,7 @@ function loadSkillItems() {
   const repo = repoKeyOf()
   let qs = '?scope=' + skillScope.value
   if (repo) qs += '&repo=' + encodeURIComponent(repo)
-  G.API.get('/skills' + qs)
+  getApi().get('/skills' + qs)
     .then(function (data) {
       skillItems.value = (data.skills || []).filter(function (s) {
         return s.agent_type === 'chat'
@@ -1743,7 +1709,7 @@ function saveModelConfig(b) {
   const body = { backend: b.name }
   if (b.engine_uid) body.engine_uid = b.engine_uid
   if (b.runtime_id) body.runtime_id = parseInt(b.runtime_id, 10)
-  G.API.put('/chat/config' + qs, body)
+  getApi().put('/chat/config' + qs, body)
     .then(function () {
       G.app.showToast(t('config.saved'))
       loadConfigData()
@@ -1760,7 +1726,7 @@ function saveSkillConfig(skillId) {
   }
   const repo = currentRepo()
   const qs = repo ? '?repo=' + encodeURIComponent(repo.fullName) : ''
-  G.API.put('/chat/config' + qs, { skill_id: skillId })
+  getApi().put('/chat/config' + qs, { skill_id: skillId })
     .then(function () {
       G.app.showToast(t('config.saved'))
       if (configData.value) configData.value.skill_id = skillId
@@ -1791,7 +1757,7 @@ function startFeishuOnboard(botType, repoKey, skipRebindCheck) {
   onboardBotType = botType || 'chat_bot'
   onboardRepoKey = repoKey || ''
   if (!skipRebindCheck) {
-    G.API.get('/chat/config')
+    getApi().get('/chat/config')
       .then(function (cfg) {
         const existing = (cfg && cfg.im && cfg.im.feishu && cfg.im.feishu.app_id) || ''
         if (existing) {
@@ -1815,7 +1781,7 @@ function startFeishuOnboard(botType, repoKey, skipRebindCheck) {
   function doStartOnboard() {
     const body = { bot_type: onboardBotType }
     if (onboardRepoKey) body.repo_key = onboardRepoKey
-    G.API.post('/feishu/onboard/start', body)
+    getApi().post('/feishu/onboard/start', body)
       .then(function (d) {
         onboardTaskId = d.task_id
         onboard.open = true
@@ -1830,7 +1796,7 @@ function startFeishuOnboard(botType, repoKey, skipRebindCheck) {
             t('onboard.confirm_restart'),
             function () {
               if (oldTaskId) {
-                G.API.post('/feishu/onboard/cancel', { task_id: oldTaskId }).finally(function () {
+                getApi().post('/feishu/onboard/cancel', { task_id: oldTaskId }).finally(function () {
                   startFeishuOnboard(onboardBotType, onboardRepoKey, true)
                 })
               } else startFeishuOnboard(onboardBotType, onboardRepoKey, true)
@@ -1844,15 +1810,15 @@ function startFeishuOnboard(botType, repoKey, skipRebindCheck) {
   }
 }
 function pollOnboardStatus() {
-  if (onboardTimer) clearInterval(onboardTimer)
-  onboardTimer = setInterval(async function () {
+  if (onboardTimer) viewTimers.stop(onboardTimer)
+  onboardTimer = viewTimers.start(async function () {
     if (!onboardTaskId) {
-      clearInterval(onboardTimer)
+      viewTimers.stop(onboardTimer)
       onboardTimer = null
       return
     }
     try {
-      const d = await G.API.get('/feishu/onboard/status?task_id=' + onboardTaskId)
+      const d = await getApi().get('/feishu/onboard/status?task_id=' + onboardTaskId)
       onboard.status = d.status
       onboard.appId = d.app_id || onboard.appId
       onboard.error = d.error || ''
@@ -1868,34 +1834,34 @@ function pollOnboardStatus() {
         })
       }
       if (d.status === 'connected' || d.status === 'failed') {
-        clearInterval(onboardTimer)
+        viewTimers.stop(onboardTimer)
         onboardTimer = null
       }
     } catch (e) {
-      clearInterval(onboardTimer)
+      viewTimers.stop(onboardTimer)
       onboardTimer = null
     }
   }, ONBOARD_POLL_MS)
 }
 function stopOnboardPoll() {
   if (onboardTimer) {
-    clearInterval(onboardTimer)
+    viewTimers.stop(onboardTimer)
     onboardTimer = null
   }
 }
 function startCountdown() {
-  if (countdownTimer) clearInterval(countdownTimer)
-  countdownTimer = setInterval(function () {
+  if (countdownTimer) viewTimers.stop(countdownTimer)
+  countdownTimer = viewTimers.start(function () {
     const el = document.getElementById('onboardCountdown' + uid)
     if (!el || !onboardExpireAt) {
-      clearInterval(countdownTimer)
+      viewTimers.stop(countdownTimer)
       countdownTimer = null
       return
     }
     const remain = Math.max(0, Math.round((onboardExpireAt - Date.now()) / 1000))
     if (remain <= 0) {
       el.textContent = t('onboard.qr_expired')
-      clearInterval(countdownTimer)
+      viewTimers.stop(countdownTimer)
       countdownTimer = null
       return
     }
@@ -1920,7 +1886,7 @@ function cancelOnboard() {
       t('onboard.confirm_close'),
       function () {
         if (onboardTaskId)
-          G.API.post('/feishu/onboard/cancel', { task_id: onboardTaskId }).catch(function () {})
+          getApi().post('/feishu/onboard/cancel', { task_id: onboardTaskId }).catch(function () {})
         closeOnboardModal()
       },
       { danger: true }
@@ -1937,22 +1903,19 @@ function closeOnboardModal(refresh) {
   onboard.status = 'pending'
   onboard.qrUrl = ''
   if (onboardTimer) {
-    clearInterval(onboardTimer)
+    viewTimers.stop(onboardTimer)
     onboardTimer = null
   }
   if (countdownTimer) {
-    clearInterval(countdownTimer)
+    viewTimers.stop(countdownTimer)
     countdownTimer = null
   }
   if (refresh) {
-    // 按当前所处页面刷新对应数据源（im-channel 页 / VOD 页 / chat 页）
     if (
-      G.window._currentView === 'im-channel' &&
+      workspaceState.view === 'im-channel' &&
       typeof G.window.loadImChannelConfig === 'function'
     ) {
       G.window.loadImChannelConfig()
-    } else if (onboardBotType === 'vod_bot' && typeof G.window.refreshVodOnboard === 'function') {
-      G.window.refreshVodOnboard()
     } else {
       loadConfigData()
     }
@@ -1966,10 +1929,10 @@ G.window.resumeChatTask = function () {
   if (!currentConvId.value) return
   const task = getStoredTask(currentConvId.value)
   if (task && task.task_id) {
-    G.API.get('/chat/task/' + task.task_id + '/status')
+    getApi().get('/chat/task/' + task.task_id + '/status')
       .then(function (st) {
         if (st.status === 'running') {
-          G.API.get('/chat/messages/' + currentConvId.value)
+          getApi().get('/chat/messages/' + currentConvId.value)
             .then(function (d2) {
               const msgs2 = d2.messages || []
               const hasAgent = msgs2.some(function (m) {
@@ -1994,7 +1957,7 @@ G.window.resumeChatTask = function () {
             })
         } else {
           clearStoredTask(currentConvId.value)
-          G.API.get('/chat/messages/' + currentConvId.value)
+          getApi().get('/chat/messages/' + currentConvId.value)
             .then(function (d) {
               messages.value = d.messages || []
               loadConversations()
@@ -2004,7 +1967,7 @@ G.window.resumeChatTask = function () {
       })
       .catch(function () {})
   } else {
-    G.API.get('/chat/messages/' + currentConvId.value)
+    getApi().get('/chat/messages/' + currentConvId.value)
       .then(function (d) {
         const msgs = d.messages || []
         const lastMsg = msgs[msgs.length - 1]
@@ -2020,24 +1983,6 @@ G.window.resumeChatTask = function () {
       .catch(function () {})
   }
 }
-// app.js 离开 chat 页调用 _stopOnboardPoll / abort _chatStreamAbort（模块级变量在 Vue 域内，导出同名句柄）
-G.window._stopOnboardPoll = stopOnboardPoll
-try {
-  G.window._chatStreamAbort = null
-} catch (e) {
-  /* ignore：与老代码同款静默降级 */
-}
-// 让 app.js 的 abort 语句能触达本实例的 AbortController：
-// app.js 引用的是 window._chatStreamAbort，我们同步一个 setter 桥
-let _lastAbortRef = null
-// 同步 streamAbort 引用到 window._chatStreamAbort（app.js 离开 chat 页时 abort 它）
-function syncAbortBridge() {
-  if (streamAbort !== _lastAbortRef) {
-    _lastAbortRef = streamAbort
-    G.window._chatStreamAbort = streamAbort
-  }
-}
-
 onBeforeUnmount(function () {
   G.window.removeEventListener('resize', onPickerResize)
   G.document.removeEventListener('click', onPickerDocClick, true)
@@ -2052,18 +1997,13 @@ onBeforeUnmount(function () {
     programmaticScrollTimer = 0
   }
   stopOnboardPoll()
-  if (countdownTimer) clearInterval(countdownTimer)
+  if (countdownTimer) viewTimers.stop(countdownTimer)
   if (streamAbort) streamAbort.abort()
-  syncAbortBridge()
-  try {
-    G.window._chatEditing = false
-  } catch (e) {
-    /* storage 不可用降级 */
-  }
+  workspaceState.chatEditing = false
 })
 
 onMounted(function () {
-  G.window._currentView = 'chat'
+  workspaceState.view = 'chat'
   loadConversations(true)
   loadConfigData()
   G.window.addEventListener('resize', onPickerResize)
@@ -2439,115 +2379,4 @@ onMounted(function () {
   text-decoration: underline;
 }
 
-/* Issue #3169：插件多选按钮徽标 + picker 浮层内插件行修饰 */
-.cv__plugin-count {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--a);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  line-height: 1;
-}
-#chatPluginBtn {
-  position: relative;
-}
-.cv__plugin-hint {
-  font-size: 10px;
-  font-weight: 400;
-  color: var(--t3);
-  margin-left: 6px;
-}
-.cv__plugin-ver {
-  font-size: 10px;
-  color: var(--t3);
-  margin-left: auto;
-  margin-right: 2px;
-}
-/* #3355：来源徽标 + 降级提示 */
-.cv__plugin-src {
-  font-size: 9px;
-  color: var(--t3);
-  background: var(--bg);
-  border-radius: 6px;
-  padding: 1px 6px;
-  white-space: nowrap;
-}
-.cv__plugin-src-inst {
-  color: var(--g);
-  background: rgba(52, 199, 89, 0.1);
-}
-.cv__plugin-degraded {
-  font-size: 10px;
-  color: var(--y);
-  background: rgba(212, 156, 15, 0.08);
-  border-radius: 8px;
-  padding: 4px 10px;
-  margin: 2px 12px 6px;
-}
-.cv__plugin-footer {
-  padding: 8px;
-  border-top: 1px solid var(--b);
-  display: flex;
-  justify-content: flex-end;
-}
-/* Issue #5462：搜索 / 四组分组 / 会话默认开关 / 未安装引导 / 消息角标 */
-.cv__plugin-search {
-  padding: 2px 12px 6px;
-}
-.cv__plugin-search-in {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 5px 9px;
-  font-size: 12px;
-  border: 1px solid var(--b);
-  border-radius: 8px;
-  background: var(--bg);
-  color: var(--t1);
-  outline: none;
-}
-.cv__plugin-group-hdr {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--t3);
-  padding: 7px 12px 3px;
-  text-transform: none;
-}
-.cv__plugin-default {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--t2);
-  margin-right: auto;
-  cursor: pointer;
-}
-.cv__plugin-guide {
-  font-size: 10px;
-  color: var(--y);
-  margin-right: 8px;
-  align-self: center;
-}
-.chat-msg-plugins {
-  margin-top: 5px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.chat-msg-plugin {
-  font-size: 10px;
-  color: var(--t2);
-  background: var(--bg);
-  border-radius: 6px;
-  padding: 1px 6px;
-  white-space: nowrap;
-}
 </style>

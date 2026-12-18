@@ -1276,11 +1276,15 @@
 </template>
 
 <script setup>
+import { selectRepo } from '../lib/selectRepo'
+import { workspaceState } from '../lib/workspaceState'
+import { getApi, useViewTimers } from '../lib/viewRuntime'
+const viewTimers = useViewTimers()
 import {
   ref, shallowRef, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { stripRepoPrefix } from '../lib/repo-key.js'
 // Issue #6693：事件返回落点判定（有真实 Issue 号且带仓库才直达详情）
-import { resolveBackTarget } from '../lib/event-issue-nav.js'
+import { setRepoFromKey } from '../lib/event-issue-nav.js'
 import { buildPersonalOrgMap, isPersonalOrg } from '../lib/personalOrg.js'
 import {
   boardFrameKey,
@@ -1290,6 +1294,7 @@ import {
   decideBoardRound,
 } from '../lib/boardRound.js'
 // Issue #3734：轮询决策纯函数（401 立即停机 / 连续失败降频 / 成功复位）
+import { formatApprovalTime, useApprovals } from '../lib/useApprovals.js'
 import { nextPollAction, pollIntervalFor, POLL_INTERVAL_MS } from '../lib/pollGuard.js'
 
 const G = globalThis
@@ -1489,11 +1494,6 @@ function td(key, params) {
 function t2(key, params) {
   return td(key, params)
 }
-function tp(key, params) {
-  const full = 'pipeline.' + key
-  const v = G.I18N.t(full, params)
-  return v && v !== full ? v : key
-}
 function tc(key) {
   const map = {
     save: '保存',
@@ -1505,7 +1505,7 @@ function tc(key) {
 }
 
 // ═══════════ 工具函数 ═══════════
-const API = () => G.API
+const API = () => getApi()
 const app = () => G.app
 function fmtLocal(s) {
   return G.fmtLocalTime ? G.fmtLocalTime(s) : String(s || '')
@@ -1663,6 +1663,7 @@ function statusInfo(tk) {
 }
 
 // ═══════════ 过滤/分页 ═══════════
+let deeplinkIssueNumberPending = null
 const tasksById = computed(() => {
   const m = {}
   tasks.value.forEach((tk) => {
@@ -1670,14 +1671,6 @@ const tasksById = computed(() => {
   })
   return m
 })
-// 同步到 window（与老代码 window._tasksById 契约一致，跨模块引用）
-watch(
-  tasksById,
-  function (m) {
-    G.window._tasksById = m
-  },
-  { immediate: true }
-)
 const filtered = computed(() => {
   let list = tasks.value
   if (filterStatuses.value.length > 0) {
@@ -1831,79 +1824,23 @@ function switchViewMode(mode) {
 }
 
 // ═══════════ 手动批准（待批准列表 + 批准/拒绝） ═══════════
-const approvalsList = ref([])
-const pendingApprovalCount = ref(0)
-const approvalsLoading = ref(false)
-const approvalStatusFilter = ref('pending')
-const approvalComments = reactive({})
-const approvalDeciding = reactive({})
-let approvalPollTimer = null
-
-function formatApprovalTime(ts) {
-  if (!ts) return ''
-  try {
-    const d = new Date(ts)
-    if (Number.isNaN(d.getTime())) return String(ts)
-    const pad = (n) => String(n).padStart(2, '0')
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-  } catch {
-    return String(ts)
-  }
-}
-
-async function loadApprovals() {
-  approvalsLoading.value = true
-  try {
-    const repo = repoOf()
-    const repoKey = repo ? repo.repoKey || repo.fullName || '' : ''
-    const params = new URLSearchParams()
-    params.set('status', approvalStatusFilter.value || 'pending')
-    if (repoKey) params.set('repo_key', repoKey)
-    const res = await fetch('/api/approvals?' + params.toString(), { credentials: 'same-origin' })
-    if (!res.ok) return
-    const data = await res.json()
-    if (data && data.ok) {
-      approvalsList.value = Array.isArray(data.approvals) ? data.approvals : []
-      pendingApprovalCount.value = Number(data.pending_count || 0)
-    }
-  } catch {
-    /* 轮询静默忽略网络抖动 */
-  } finally {
-    approvalsLoading.value = false
-  }
-}
-
-async function decideApproval(ap, decision) {
-  if (!ap || !ap.id || approvalDeciding[ap.id]) return
-  approvalDeciding[ap.id] = decision
-  try {
-    const comment = (approvalComments[ap.id] || '').trim()
-    const res = await fetch('/api/approvals/' + encodeURIComponent(ap.id) + '/decide', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ decision, comment }),
-    })
-    const data = await res.json().catch(() => ({}))
-    if (!res.ok || !data.ok) {
-      alert(data.detail || '审批提交失败')
-      return
-    }
-    delete approvalComments[ap.id]
-    await loadApprovals()
+let scenePolling = false
+const approvals = useApprovals({
+  api: API,
+  getRepo: repoOf,
+  canPoll: () => scenePolling && !document.hidden && !sessionExpired.value,
+  onSessionExpired: markSessionExpired,
+  onError: (message) => G.alert(message),
+  onDecision() {
     if (boardPagedView.value) loadBoardAll({ merge: true })
     else loadTasks({ merge: true })
     if (detailTarget.value) refreshActivePipeline()
-  } catch (e) {
-    alert('审批请求异常：' + (e && e.message ? e.message : e))
-  } finally {
-    delete approvalDeciding[ap.id]
-  }
-}
+  },
+})
+const {
+  pendingApprovalCount, pendingApprovalsList, approvalComments, approvalDeciding, loadApprovals, decideApproval,
+} = approvals
 
-const pendingApprovalsList = computed(() =>
-  (approvalsList.value || []).filter((ap) => ap && ap.status === 'pending')
-)
 const unmatchedApprovalTasks = computed(() => {
   const coveredIssues = new Set(
     pendingApprovalsList.value
@@ -2003,7 +1940,6 @@ function resetBoardCursors() {
     boardFrameId.value = fk
     tasks.value = []
     sel.value = null
-    G.window._tasksById = {}
   }
   tasksHasMore.value = false
   tasksTotal.value = null
@@ -2125,7 +2061,7 @@ function boardFetch(key, opts) {
         markSessionExpired()
         return
       }
-      if (G.window._currentView !== 'tasks') {
+      if (workspaceState.view !== 'tasks') {
         if (round) abandonBoardRound(round)
         return
       }
@@ -2152,7 +2088,7 @@ function loadTakeovers() {
     takeovers.value = {}
     return
   }
-  G.API.get('/takeover/sessions?repo_key=' + encodeURIComponent(key) + '&status=active&limit=50')
+  getApi().get('/takeover/sessions?repo_key=' + encodeURIComponent(key) + '&status=active&limit=50')
     .then(function (d) {
       const map = {}
       ;((d && d.sessions) || []).forEach(function (s) {
@@ -2178,7 +2114,7 @@ function abortTakeover(tk) {
   const s = takeoverOf(tk)
   if (!s) return
   G.app.showConfirm(t('takeover.abort_confirm'), function () {
-    G.API.post('/takeover/sessions/' + s.id + '/abort', { reason: 'aborted from task board' })
+    getApi().post('/takeover/sessions/' + s.id + '/abort', { reason: 'aborted from task board' })
       .then(function () {
         G.app.showToast(t('takeover.abort_done'))
         loadTakeovers()
@@ -2213,7 +2149,7 @@ function commitBoardRound(round) {
   if (round !== boardRound.value) return // 已被更新的整刷取代
   boardRound.value = null
   const decision = decideBoardRound(round, {
-    inBoardView: boardPagedView.value && G.window._currentView === 'tasks',
+    inBoardView: boardPagedView.value && workspaceState.view === 'tasks',
     hasOldFrame: tasks.value.length > 0,
   })
   if (decision.action === 'drop') return
@@ -2601,11 +2537,11 @@ const activeIssueStepDetail = computed(() => {
 
 function fetchIssueStepEvent(seq) {
   const key = String(seq || '')
-  if (!key || !G.API || issueStepEventCache.value[key]) return
+  if (!key || !getApi() || issueStepEventCache.value[key]) return
   issueStepEventCache.value = Object.assign({}, issueStepEventCache.value, {
     [key]: { loading: true, output: '', error: '' },
   })
-  G.API.get('/events/' + encodeURIComponent(key))
+  getApi().get('/events/' + encodeURIComponent(key))
     .then(function (d) {
       const ev = (d && d.event) || d || {}
       const out = ev.result || ev.output || ev.summary || ev.log || ''
@@ -2648,10 +2584,10 @@ watch(
 )
 function jumpToNodeEvent(seq) {
   if (!seq) return
-  G.window._taskDetailFromScene = null
+  workspaceState.taskDetailFromScene = null
   const tk = currentDetailTask()
-  G.window._eventFromTask = tk && tk.id ? { taskId: tk.id } : null
-  G.window._eventNavFromTask = true
+  workspaceState.eventFromTask = tk && tk.id ? { taskId: tk.id } : null
+  workspaceState.eventNavFromTask = true
   if (tk && tk.repo_key) setRepoFromKey(tk.repo_key)
   G.window.location.hash = '#event/' + seq
 }
@@ -2661,20 +2597,6 @@ function jumpToPipePage() {
   setRepoFromKey(tk.repo_key)
   const issueNum = tk.issue_number || ''
   app().nav('pipe', issueNum ? String(issueNum) : undefined)
-}
-function setRepoFromKey(repoKeyRaw) {
-  const rk = stripRepoPrefix(repoKeyRaw)
-  const parts = rk.split('/')
-  if (parts.length < 2) return
-  G.sessionStorage.setItem(
-    'currentRepo',
-    JSON.stringify({
-      owner: parts[0],
-      name: parts[1],
-      fullName: parts[0] + '/' + parts[1],
-      repoKey: repoKeyRaw,
-    })
-  )
 }
 function currentDetailTask() {
   return detailView.value || (sel.value && !sel.value.is_pr_event ? sel.value : null)
@@ -2720,7 +2642,7 @@ function fetchPersonalOrgMap() {
     return personalOrgMapPromise
   }
   personalOrgMapAt = now
-  personalOrgMapPromise = G.API.get('/orgs')
+  personalOrgMapPromise = getApi().get('/orgs')
     .then(function (orgs) {
       return buildPersonalOrgMap(orgs)
     })
@@ -2766,7 +2688,7 @@ function loadDispatchDetails(tk) {
       return
     }
     dispatchPersonal.value = false
-    G.API.get(
+    getApi().get(
       '/orgs/' +
         encodeURIComponent(orgId) +
         '/dispatches?org_issue_number=' +
@@ -2778,7 +2700,7 @@ function loadDispatchDetails(tk) {
         return Promise.all(
           items.map(function (it) {
             if (!it || !it.id) return it
-            return G.API.get('/orgs/' + encodeURIComponent(orgId) + '/dispatches/' + it.id).catch(
+            return getApi().get('/orgs/' + encodeURIComponent(orgId) + '/dispatches/' + it.id).catch(
               function () {
                 return it
               }
@@ -2835,12 +2757,7 @@ function openDispatchRepo(t) {
     if (typeof G.app.nav === 'function') G.app.nav('tasks', issueNumber)
     return
   }
-  if (typeof G.selectRepo === 'function') {
-    G.selectRepo(fullName, parts[0], parts[1], repoKey)
-    if (G.app && typeof G.app.initSidebarRepos === 'function') G.app.initSidebarRepos()
-  } else if (G.app && typeof G.app.switchRepo === 'function') {
-    G.app.switchRepo(repoKey)
-  }
+  selectRepo(fullName, parts[0], parts[1], repoKey)
 }
 watch(
   function () {
@@ -3029,7 +2946,7 @@ function loadPrQa() {
 // ═══════════ 详情打开/关闭 ═══════════
 function openDetailFromBoard(tk) {
   detailView.value = tk
-  stopPoll() // 老代码进详情停轮询防覆盖
+  stopTaskTimer() // 老代码进详情停轮询防覆盖
   loadDetailExtras(tk)
 }
 function closeDetail() {
@@ -3037,7 +2954,7 @@ function closeDetail() {
   prQaHtml.value = ''
 }
 const backLabel = computed(() => {
-  if (G.window._taskDetailFromScene)
+  if (workspaceState.taskDetailFromScene)
     return (
       '← ' +
       (G.I18N && G.I18N.t('dashboard.scene_detail')
@@ -3047,9 +2964,9 @@ const backLabel = computed(() => {
   return t('back_to_board') || '返回看板'
 })
 function backFromDetail() {
-  const fromScene = G.window._taskDetailFromScene
+  const fromScene = workspaceState.taskDetailFromScene
   if (fromScene) {
-    G.window._taskDetailFromScene = null
+    workspaceState.taskDetailFromScene = null
     G.window.history.back()
     return
   }
@@ -3147,7 +3064,7 @@ function withTaskLoading(apiCall, successMsg, errorFn) {
   actionBusy.value = true
   apiCall()
     .then(function () {
-      if (G.window._currentView !== 'tasks') {
+      if (workspaceState.view !== 'tasks') {
         actionBusy.value = false
         return
       }
@@ -3160,7 +3077,7 @@ function withTaskLoading(apiCall, successMsg, errorFn) {
         actionBusy.value = false
         return
       }
-      if (G.window._currentView !== 'tasks') {
+      if (workspaceState.view !== 'tasks') {
         actionBusy.value = false
         return
       }
@@ -3511,7 +3428,7 @@ function openCreateModal() {
   modal.submitting = false
   modal.sceneWarn = null
   createAttachments.value = []
-  loadScenes(defaultRepoName(), true)
+  loadScenes(defaultRepoName())
 }
 function openCopyModal(tk) {
   modal.open = true
@@ -3528,7 +3445,7 @@ function openCopyModal(tk) {
   modal.submitting = false
   modal.sceneWarn = null
   createAttachments.value = []
-  loadScenes(defaultRepoName(), false)
+  loadScenes(defaultRepoName())
 }
 function openPrInterveneModal(tk) {
   if (!tk || !tk.is_pr_event) return
@@ -3579,7 +3496,7 @@ function openCrossPipelineModal(tk) {
       modal.error = (td('cross_pipeline.err_failed') || '移交失败: ') + msg
     })
 }
-function loadScenes(repoName, withOfflineWarn) {
+function loadScenes(repoName) {
   modal.scenes = []
   API()
     .get('/scenes/with-pipeline?repo=' + encodeURIComponent(repoName))
@@ -3928,10 +3845,6 @@ function loadTasks(opts) {
   if (append && tasksAppendLoading.value) return // 追加去重；重置请求一律放行
   const seq = ++taskReqSeq
   const reqPage = merge ? 1 : append ? taskServerPage : 1
-  // 「仓库全部」视图：服务端分页 + q/statuses 过滤；「我的需求」：条数有限，保持全量拉取
-  // 「仓库全部」与「我的需求」都走服务端分页（需求量大的账号全量拉取要 4MB/3.6s
-  // —— _batch_* 富化 2935 条 + 巨型 JSON）。URL 按 viewMode 分支；分页响应处理共用。
-  const usePaging = true
   const repoAll = viewMode.value === 'repo_all' && !!repo
   let apiUrl
   if (repoAll) {
@@ -3989,7 +3902,7 @@ function loadTasks(opts) {
     .get(apiUrl)
     .then(function (d) {
       if (seq !== taskReqSeq) return // 已被更新的请求取代：loading 旗标归最新请求所有
-      if (G.window._currentView !== 'tasks') {
+      if (workspaceState.view !== 'tasks') {
         tasksLoading.value = false
         tasksAppendLoading.value = false
         return // stale guard
@@ -4051,38 +3964,39 @@ function loadTasks(opts) {
       }
       if (!sel.value && !detailView.value && tasks.value.length > 0) sel.value = tasks.value[0]
       // Issue #166/#341: pendingIssueNumber 深链匹配（从 window 实时读）
-      const pendingIssueNumber = G.window._pendingIssueNumber
-      const deeplinkIssueNumber = G.window._deeplinkIssueNumber
-      const fromScene = G.window._taskDetailFromScene
+      const pendingIssueNumber = workspaceState.pendingIssueNumber
+      const deeplinkIssueNumber = deeplinkIssueNumberPending
+      const fromScene = workspaceState.taskDetailFromScene
       if (pendingIssueNumber) {
         const pinNum = pendingIssueNumber
-        G.window._pendingIssueNumber = null
+        workspaceState.pendingIssueNumber = null
         const match = tasks.value.find(function (tk) {
           return String(tk.issue_number) === pinNum
         })
         if (match) {
-          G.window._deeplinkIssueNumber = null
+          deeplinkIssueNumberPending = null
           openDetailFromBoard(match)
         } else if (repo && (serverPagedView.value || viewMode.value === 'repo_all')) {
           // Issue #926：分页后深链不再依赖全量已加载页 → 走详情接口直达
-          G.window._taskDetailFromScene = null
+          workspaceState.taskDetailFromScene = null
           openDeeplinkDetailViaApi(repo, pinNum)
         } else if (fromScene && fromScene.latestSeq) {
-          G.window._taskDetailFromScene = null
+          workspaceState.taskDetailFromScene = null
           app().nav('event', fromScene.latestSeq)
         } else {
-          G.window._taskDetailFromScene = null
-          if (deeplinkIssueNumber && G.window._deeplinkIssueNumber) {
-            G.window._deeplinkIssueNumber = null
+          workspaceState.taskDetailFromScene = null
+          if (deeplinkIssueNumber && deeplinkIssueNumberPending) {
+            deeplinkIssueNumberPending = null
             app().showToast(t('deeplink_not_found', { n: deeplinkIssueNumber }))
           }
         }
       }
       // 事件页返回：_pendingTaskDetailId（批8 EventView 的 _backToTaskDetail 契约）
-      if (G.window._pendingTaskDetailId) {
-        const pid = G.window._pendingTaskDetailId
-        G.window._pendingTaskDetailId = null
+      if (workspaceState.pendingTaskDetailId) {
+        const pid = workspaceState.pendingTaskDetailId
+        workspaceState.pendingTaskDetailId = null
         if (tasksById.value[pid]) openDetailFromBoard(tasksById.value[pid])
+        else app().showToast(t('back_target_unavailable'))
       }
       if (append) {
         // 空页兜底：服务端 has_more 与空页同时出现时停止续拉，避免空转请求
@@ -4101,7 +4015,7 @@ function loadTasks(opts) {
       // 实测证据：请求已返回 200、signal 却已 abort（st=200 且 ab=1），then 不执行、
       // catch 静默 return，加载终态无人写。
       if (e.name === 'AbortError' && e.silent) {
-        if (G.window._currentView !== 'tasks') return   // 真离开了：静默丢弃
+        if (workspaceState.view !== 'tasks') return   // 真离开了：静默丢弃
         if (loaded.value) return                        // 已有数据：保留旧帧，不打扰
         // 视图还在且首屏仍空 → 先自动重拉一次（此刻导航已结束，新 signal 是活的）
         if (!_silentAbortRetried) {
@@ -4120,14 +4034,14 @@ function loadTasks(opts) {
       // Issue #3734：401/会话失效 → 停轮询 + 会话失效横幅（不再裸发下个周期）。
       // 置于 left-view 守卫之前：api.js 先 showLogin 再广播，_currentView 已清空。
       if (isAuthError(e) || sessionExpired.value) {
-        G.window._pendingTaskDetailId = null
-        G.window._deeplinkIssueNumber = null
+        workspaceState.pendingTaskDetailId = null
+        deeplinkIssueNumberPending = null
         markSessionExpired()
         return
       }
-      if (G.window._currentView !== 'tasks') return
-      G.window._pendingTaskDetailId = null
-      G.window._deeplinkIssueNumber = null
+      if (workspaceState.view !== 'tasks') return
+      workspaceState.pendingTaskDetailId = null
+      deeplinkIssueNumberPending = null
       notePollFailure(e) // Issue #3734：非 401 连续失败达 3 次 → 降频 60s
       loadError.value = t('load_failed', { msg: e.message })
       loaded.value = true
@@ -4136,8 +4050,8 @@ function loadTasks(opts) {
 
 // Issue #926：深链/待打开编号不在已加载分屏内 → 按详情接口构造卡片直达详情
 function openDeeplinkDetailViaApi(repo, issueNum) {
-  const dn = G.window._deeplinkIssueNumber
-  G.window._deeplinkIssueNumber = null
+  const dn = deeplinkIssueNumberPending
+  deeplinkIssueNumberPending = null
   function giveUp() {
     if (dn) app().showToast(t('deeplink_not_found', { n: dn }))
   }
@@ -4171,9 +4085,7 @@ function openDeeplinkDetailViaApi(repo, issueNum) {
         giveUp()
         return
       }
-      G.window._tasksById = G.window._tasksById || {}
-      G.window._tasksById[card.id] = card
-      G.window._pendingTaskDetailId = null
+      workspaceState.pendingTaskDetailId = null
       openDetailFromBoard(card)
     })
     .catch(giveUp)
@@ -4230,13 +4142,15 @@ function armLoadWatchdog() {
   if (_loadWatchdog) clearTimeout(_loadWatchdog)
   _loadWatchdog = setTimeout(function () {
     _loadWatchdog = null
-    if (loaded.value || G.window._currentView !== 'tasks') return
+    if (loaded.value || workspaceState.view !== 'tasks') return
     try {
       loadTasks()
-    } catch (e) {}
+    } catch {
+      // A synchronous failure must still arm the retry prompt.
+    }
     _loadWatchdog = setTimeout(function () {
       _loadWatchdog = null
-      if (loaded.value || G.window._currentView !== 'tasks') return
+      if (loaded.value || workspaceState.view !== 'tasks') return
       loadError.value = t('load_failed', { msg: 'request aborted or timed out' })
       loaded.value = true
     }, 10000)
@@ -4349,11 +4263,11 @@ function hasActiveFlowDetail() {
 // Issue #3734：按当前节奏挂表（先清旧 timer，确保任何路径都不会双定时器）
 // 有进行中的 Flow 详情时自动切到 6s 快轮询，否则回退标准 POLL_INTERVAL_MS
 function armPollTimer() {
-  if (pollTimer) clearInterval(pollTimer)
+  if (pollTimer) viewTimers.stop(pollTimer)
   pollTimer = null
-  if (sessionExpired.value) return
+  if (!scenePolling || document.hidden || sessionExpired.value) return
   const effMs = hasActiveFlowDetail() ? Math.min(pollIntervalMs, 6000) : pollIntervalMs
-  pollTimer = setInterval(pollTick, effMs)
+  pollTimer = viewTimers.start(pollTick, effMs)
 }
 function pollTick() {
   if (sessionExpired.value) {
@@ -4374,12 +4288,13 @@ function pollTick() {
       )
     })
   if (needRefresh) {
+    if (tasksLoading.value || tasksAppendLoading.value || boardRound.value) return
     // Issue #926：分屏视图只刷新第 1 屏做增量对账，不重置已滚动加载的分屏
     if (boardPagedView.value) loadBoardAll({ merge: true })
     else if (serverPagedView.value) loadTasks({ merge: true })
     else loadTasks()
   } else {
-    stopPoll()
+    stopTaskTimer()
   }
 }
 function startPoll() {
@@ -4387,45 +4302,34 @@ function startPoll() {
   pollFailures = 0
   pollIntervalMs = POLL_INTERVAL_MS
   sessionExpired.value = false
+  scenePolling = true
+  resumePolling()
+}
+function resumePolling() {
+  if (!scenePolling || document.hidden || sessionExpired.value) return
   armPollTimer()
+  approvals.start()
+}
+function onPollVisibilityChange() {
+  if (document.hidden) {
+    stopTaskTimer()
+    approvals.pause()
+  } else if (scenePolling && !sessionExpired.value) {
+    resumePolling()
+    pollTick()
+  }
 }
 function stopPoll() {
+  scenePolling = false
+  approvals.stop()
+  stopTaskTimer()
+}
+function stopTaskTimer() {
   if (pollTimer) {
-    clearInterval(pollTimer)
+    viewTimers.stop(pollTimer)
     pollTimer = null
   }
 }
-// app.js 离开 tasks 时调用（typeof 判空安全，保持函数名契约）
-G.window._stopScenePoll = stopPoll
-// Issue #3734：与 _stopScenePoll 对称——重新登录后 app.js 无需重挂 Vue 组件即可回启轮询
-G.window._startScenePoll = startPoll
-
-// ═══════════ 跨模块桥接（window 契约） ═══════════
-// 批8 EventView「返回需求详情」按钮引用（legacy 从未定义——本批补齐）
-// Issue 事件返回：按事件携带的 Issue 号直达该需求详情（列表命中或 API 深链）。
-// 无 Issue 号 / 无仓库 / 任务不在列表时给出可见提示再回列表，不静默回落。
-G.window._backToTaskDetail = function (taskId, issueNum, repoKey) {
-  G.window._eventFromTask = null
-  G.window._eventNavFromTask = false
-  const target = resolveBackTarget(issueNum, repoKey, !!tasksById.value[taskId])
-  if (target.action === 'issue') {
-    setRepoFromKey(repoKey)
-    app().nav('tasks', target.num)
-    return
-  }
-  if (target.action === 'task') {
-    G.window._pendingTaskDetailId = taskId
-    if (G.window._currentView !== 'tasks') app().nav('tasks')
-    else loadTasks()
-    return
-  }
-  app().showToast(t('back_target_unavailable'))
-  app().nav('tasks')
-}
-// 事件页跳流水线节点（老代码 _jumpToNodeEvent/_jumpToPipeline 全局契约）
-G.window._jumpToNodeEvent = jumpToNodeEvent
-G.window._jumpToPipeline = jumpToPipePage
-
 // Issue #926：进入/离开列表分屏时挂载/卸载尾部哨兵观察器
 watch(serverPagedView, function () {
   teardownListObserver()
@@ -4444,7 +4348,7 @@ function relogin() {
   if (app() && app().showLogin) app().showLogin()
 }
 onMounted(function () {
-  G.window._currentView = 'tasks' // renderTasks 入口契约（app.js 已设，防御性再设）
+  workspaceState.view = 'tasks' // renderTasks 入口契约（app.js 已设，防御性再设）
   G.window.addEventListener('grape:session-expired', onSessionExpired)
   // Issue #341: 纯数字 param 视为深链 issue_number
   if (
@@ -4452,8 +4356,8 @@ onMounted(function () {
     props.initialParam !== null &&
     /^\d+$/.test(String(props.initialParam))
   ) {
-    G.window._pendingIssueNumber = String(props.initialParam)
-    G.window._deeplinkIssueNumber = String(props.initialParam)
+    workspaceState.pendingIssueNumber = String(props.initialParam)
+    deeplinkIssueNumberPending = String(props.initialParam)
     // 深链直达需求详情：两处视图前提（Issue #341 补齐）——
     // ① viewMode=repo_all：默认 mine 只看用户级活跃卡，种子/他人需求的卡片
     //   不在列表里，pending 匹配会 miss；
@@ -4464,13 +4368,12 @@ onMounted(function () {
     taskView.value = 'list'
     try { localStorage.setItem(VIEW_MODE_KEY, 'repo_all') } catch (e) { /* 存储失败不阻断 */ }
   } else {
-    G.window._deeplinkIssueNumber = null
+    deeplinkIssueNumberPending = null
   }
-  G.window._pendingTaskDetailId = null
+  workspaceState.pendingTaskDetailId = null
   loadTasks()
   loadTakeovers()
-  loadApprovals()
-  approvalPollTimer = setInterval(loadApprovals, 15000)
+  document.addEventListener('visibilitychange', onPollVisibilityChange)
   startPoll()
   loadDeployLink()
   armLoadWatchdog()
@@ -4479,7 +4382,8 @@ onBeforeUnmount(function () {
   G.window.removeEventListener('grape:session-expired', onSessionExpired)
   disarmLoadWatchdog()
   stopPoll()
-  if (approvalPollTimer) clearInterval(approvalPollTimer)
+  document.removeEventListener('visibilitychange', onPollVisibilityChange)
+  approvals.dispose()
   teardownListObserver()
   if (deployLongPressTimer) clearTimeout(deployLongPressTimer)
 })

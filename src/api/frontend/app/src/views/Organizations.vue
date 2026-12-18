@@ -962,6 +962,9 @@
 </template>
 
 <script setup>
+import { selectRepo } from '../lib/selectRepo'
+import { getApi, useViewTimers } from '../lib/viewRuntime'
+const viewTimers = useViewTimers()
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import AGCard from '@/components/ui/AGCard.vue'
 import AGButton from '@/components/ui/AGButton.vue'
@@ -1351,10 +1354,8 @@ function openRepoWorkspace(repo) {
     })
     if (typeof G.app.initSidebarRepos === 'function') G.app.initSidebarRepos()
     if (typeof G.app.nav === 'function') G.app.nav('dash')
-  } else if (typeof G.selectRepo === 'function') {
-    G.selectRepo(fullName, parts[0], parts[1], repoKey)
-  } else if (G.app && typeof G.app.switchRepo === 'function') {
-    G.app.switchRepo(repoKey)
+  } else {
+    selectRepo(fullName, parts[0], parts[1], repoKey)
   }
 }
 function autoNameFromSlug() {
@@ -1426,7 +1427,7 @@ function selectProvider(p) {
 
 function openProviderBind(provider) {
   bindProviderTarget.value = provider
-  G.API.get('/auth/providers')
+  getApi().get('/auth/providers')
     .then(function (pd) {
       authProviders.value = (pd && pd.providers) || []
     })
@@ -1445,7 +1446,7 @@ function onProviderBound(provider) {
       : Promise.resolve(null)
   Promise.resolve(links)
     .then(function () {
-      return G.API.get('/auth/profile').catch(function () { return null })
+      return getApi().get('/auth/profile').catch(function () { return null })
     })
     .then(function () {
       loadNamespaces(true)
@@ -1460,7 +1461,7 @@ function fetchNamespaces(force) {
   var now = Date.now()
   if (force || !G.__orgNsPromise || now - (G.__orgNsAt || 0) > 60000) {
     G.__orgNsAt = now
-    G.__orgNsPromise = G.API.get('/orgs/repo-namespaces').catch(function (e) {
+    G.__orgNsPromise = getApi().get('/orgs/repo-namespaces').catch(function (e) {
       G.__orgNsPromise = null
       throw e
     })
@@ -1514,7 +1515,7 @@ watch(
 function load() {
   loading.value = true
   error.value = ''
-  G.API.get('/orgs')
+  getApi().get('/orgs')
     .then(function (d) {
       orgs.value = d || []
       loading.value = false
@@ -1565,7 +1566,7 @@ function _waitProvision(orgId, cb) {
   _stopProvisionPoll()
   var tries = 0
   function tick() {
-    G.API.get('/orgs/' + orgId + '/provision')
+    getApi().get('/orgs/' + orgId + '/provision')
       .then(function (p) {
         var st = String((p && p.provision_status) || '')
         if (st === 'ready' || st === 'failed' || st === 'none') {
@@ -1601,7 +1602,7 @@ function retryProvision() {
   var id = String((detail.value && detail.value.id) || '')
   if (!id || retryingProvision.value) return
   retryingProvision.value = true
-  G.API.post('/orgs/' + id + '/provision/retry')
+  getApi().post('/orgs/' + id + '/provision/retry')
     .then(function () {
       G.app.showToast(t('detail.provision_retry_started'))
       _waitProvision(id, function () {
@@ -1623,7 +1624,7 @@ function upgradeOrg() {
   }
   upgradingOrg.value = true
   upgradeOrgError.value = ''
-  G.API.post('/orgs/' + detailId.value + '/provision/upgrade')
+  getApi().post('/orgs/' + detailId.value + '/provision/upgrade')
     .then(function (p) {
       var st = String((p && p.provision_status) || '')
       if (st === 'failed') {
@@ -1672,13 +1673,13 @@ function loadDetail(id) {
   linkedBranchError.value = {}
   linkedBranchTruncated.value = {}
   Promise.all([
-    G.API.get('/orgs/' + id),
-    G.API.get('/orgs/' + id + '/members'),
+    getApi().get('/orgs/' + id),
+    getApi().get('/orgs/' + id + '/members'),
     // 个人组织没有关联仓库管理，接口会 400；这里统一降级为空列表。
-    G.API.get('/orgs/' + id + '/repos').catch(function () {
+    getApi().get('/orgs/' + id + '/repos').catch(function () {
       return { repos: [] }
     }),
-    G.API.get('/orgs/' + id + '/repo-map').catch(function () {
+    getApi().get('/orgs/' + id + '/repo-map').catch(function () {
       return { repos: [], summary: { total: 0, ready: 0, coverage: 0 } }
     }),
   ])
@@ -1753,13 +1754,13 @@ const MAP_POLL_GRACE_MS = 3000
 const MAP_POLL_MAX_MS = 30 * 60 * 1000
 function _stopMapPoll() {
   if (_mapPollTimer) {
-    clearInterval(_mapPollTimer)
+    viewTimers.stop(_mapPollTimer)
     _mapPollTimer = null
   }
 }
 function loadRepoMap() {
   if (!detailId.value) return Promise.resolve()
-  return G.API.get('/orgs/' + detailId.value + '/repo-map')
+  return getApi().get('/orgs/' + detailId.value + '/repo-map')
     .then(function (d) {
       repoMap.value = (d && d.repos) || []
       repoMapSummary.value = (d && d.summary) || { total: 0, ready: 0, coverage: 0 }
@@ -1775,7 +1776,7 @@ function loadLinkedBranchOptions(repo) {
   const parts = fullName.split('/')
   if (parts.length < 2) return
   linkedBranchLoading.value = { ...linkedBranchLoading.value, [key]: true }
-  G.API.get(
+  getApi().get(
     '/scenes/branches/' +
       encodeURIComponent(parts[0]) +
       '/' +
@@ -1825,7 +1826,7 @@ function changeLinkedRepoBranch(repo, value) {
   if (!key || !branch || branch === old || linkedBranchUpdating.value[key]) return
   linkedBranchUpdating.value = { ...linkedBranchUpdating.value, [key]: true }
   linkedBranchError.value = { ...linkedBranchError.value, [key]: '' }
-  G.API.put(
+  getApi().put(
     '/orgs/' + detailId.value + '/repos/' + encodeURIComponent(key) + '/branch',
     { branch: branch }
   )
@@ -1869,7 +1870,7 @@ function openBindRepo() {
   bindRepoBranchTruncated.value = {}
   bindRepoLoading.value = true
   bindRepoInventory.value = {}
-  G.API.get('/orgs/' + detailId.value + '/repos/available')
+  getApi().get('/orgs/' + detailId.value + '/repos/available')
     .then(function (d) {
       const rows = (d && d.repos) || []
       // 已关联的、组织自动仓库不进入可关联列表；组织下枚举到但未托管的仓库
@@ -1957,7 +1958,7 @@ function loadBindRepoBranches(key) {
     return
   }
   bindRepoBranchLoading.value = { ...bindRepoBranchLoading.value, [key]: true }
-  G.API.get(
+  getApi().get(
     '/scenes/branches/' +
       encodeURIComponent(parts[0]) +
       '/' +
@@ -2011,7 +2012,7 @@ function submitBindRepos() {
     branches[key] = branch
   }
   bindRepoSubmitting.value = true
-  G.API.post('/orgs/' + detailId.value + '/repos/batch', {
+  getApi().post('/orgs/' + detailId.value + '/repos/batch', {
     repo_keys: keys,
     branches,
   }, 120000)
@@ -2048,7 +2049,7 @@ function openTransfer(repo) {
   transferRepoRow.value = repo
   transferTargetId.value = ''
   transferring.value = false
-  G.API.get('/orgs')
+  getApi().get('/orgs')
     .then(function (list) {
       transferOrgs.value = (list || []).filter(function (o) {
         return (
@@ -2076,7 +2077,7 @@ function submitTransfer() {
   }
   if (!transferRepoRow.value) return
   transferring.value = true
-  G.API.post(
+  getApi().post(
     '/orgs/' +
       detailId.value +
       '/repos/' +
@@ -2105,7 +2106,7 @@ function unbindRepo(repo) {
     confirmText: ct('organizations.workbench.repos.unbind'),
     danger: true,
     onConfirm: function () {
-      G.API.del(
+      getApi().del(
         '/orgs/' + detailId.value + '/repos/' +
         encodeURIComponent(repo.repo_key) + '?confirm=true'
       )
@@ -2123,7 +2124,7 @@ function unbindRepo(repo) {
 function _startMapPoll() {
   _stopMapPoll()
   var started = Date.now()
-  _mapPollTimer = setInterval(function () {
+  _mapPollTimer = viewTimers.start(function () {
     loadRepoMap().then(function () {
       var pending = repoMap.value.some(function (x) {
         var st = repoMapStatus(x)
@@ -2146,7 +2147,7 @@ function _startMapPoll() {
 function analyzeAllMap() {
   if (!detailId.value || mapRunning.value) return
   mapBusy.value = true
-  G.API.post('/orgs/' + detailId.value + '/repo-analysis/run', { mode: 'all' })
+  getApi().post('/orgs/' + detailId.value + '/repo-analysis/run', { mode: 'all' })
     .then(function (d) {
       if (d && d.skipped) {
         G.app.showToast(
@@ -2180,7 +2181,7 @@ function analyzeAllMap() {
 function analyzeOneMap(item) {
   if (!detailId.value || !item || !item.repo_key || mapRunning.value) return
   mapBusy.value = true
-  G.API.post('/orgs/' + detailId.value + '/repo-analysis/run', {
+  getApi().post('/orgs/' + detailId.value + '/repo-analysis/run', {
     mode: 'single',
     repo_key: item.repo_key,
   })
@@ -2208,7 +2209,7 @@ function openMapSummary(item) {
   mapSummaryUrl.value = String(item.summary_url || '')
   ensureRepoMapSynced()
     .then(function () {
-      return G.API.get('/orgs/' + detailId.value + '/repo-map/' + encodeURIComponent(item.repo_key))
+      return getApi().get('/orgs/' + detailId.value + '/repo-map/' + encodeURIComponent(item.repo_key))
     })
     .then(function (d) {
       mapSummaryTitle.value = (d && (d.full_name || d.repo_key)) || item.full_name || ''
@@ -2222,7 +2223,7 @@ function openMapSummary(item) {
 
 function ensureRepoMapSynced() {
   if (!detailId.value) return Promise.resolve()
-  return G.API.post('/orgs/' + detailId.value + '/repo-map/sync', {}, 60000)
+  return getApi().post('/orgs/' + detailId.value + '/repo-map/sync', {}, 60000)
     .catch(function () {
       return null
     })
@@ -2236,7 +2237,7 @@ function openRepoMapSummary() {
   if (!detailId.value) return
   ensureRepoMapSynced()
     .then(function () {
-      return G.API.get('/orgs/' + detailId.value + '/repo-map/summary')
+      return getApi().get('/orgs/' + detailId.value + '/repo-map/summary')
     })
     .then(function (d) {
       repoMapSummaryData.value = d || {}
@@ -2272,7 +2273,7 @@ function createOrg() {
       provider === 'gitcode' ? (createForm.repo_path || '').trim() : ''
     payload.repo_private = !!createForm.repo_private
   }
-  G.API.post('/orgs', payload)
+  getApi().post('/orgs', payload)
     .then(function (org) {
       var newId = org && (org.id || org.org_id)
       var st = String((org && org.provision_status) || '')
@@ -2326,7 +2327,7 @@ function searchUsers() {
     return
   }
   searchTimer = setTimeout(function () {
-    G.API.get('/orgs/search/users?q=' + encodeURIComponent(q))
+    getApi().get('/orgs/search/users?q=' + encodeURIComponent(q))
       .then(function (d) {
         suggestions.value = d || []
       })
@@ -2344,7 +2345,7 @@ function addMember() {
   const username = addMemberForm.username.trim()
   if (!username) return G.app.showToast(t('add_member.username_required'))
   addingMember.value = true
-  G.API.post('/orgs/' + detailId.value + '/members', {
+  getApi().post('/orgs/' + detailId.value + '/members', {
     username,
     role: addMemberForm.role,
   })
@@ -2368,7 +2369,7 @@ function removeMember(m) {
       confirmText: ct('common.remove'),
       danger: true,
       onConfirm: function () {
-        G.API.del('/orgs/' + detailId.value + '/members/' + m.user_id)
+        getApi().del('/orgs/' + detailId.value + '/members/' + m.user_id)
           .then(function () {
             G.app.showToast(t('remove_member.success'))
             loadDetail(detailId.value)
@@ -2400,7 +2401,7 @@ function _resetOrgContextAfterDelete(orgId) {
     if (G.app && typeof G.app._updateTbOrgName === 'function') G.app._updateTbOrgName()
     if (G.app && typeof G.app.initSidebarRepos === 'function') G.app.initSidebarRepos()
   }
-  G.API.get('/orgs')
+  getApi().get('/orgs')
     .then(function (orgs) {
       var personal = (orgs || []).find(function (o) { return o.is_personal })
       if (personal) {
@@ -2420,7 +2421,7 @@ function deleteOrg() {
       danger: true,
       onConfirm: function () {
         var deletedId = String(detailId.value || '')
-        G.API.del('/orgs/' + detailId.value)
+        getApi().del('/orgs/' + detailId.value)
           .then(function () {
             G.app.showToast(t('delete_org.success'))
             _resetOrgContextAfterDelete(deletedId)
@@ -2458,7 +2459,7 @@ function saveEdit() {
     const maxRepos = parseInt(editForm.max_repos)
     payload.max_repos = Number.isFinite(maxRepos) && maxRepos >= 0 ? maxRepos : 20
   }
-  G.API.put('/orgs/' + detailId.value, payload)
+  getApi().put('/orgs/' + detailId.value, payload)
     .then(function () {
       G.app.showToast(t('detail.edit_success') || '组织信息已更新')
       showEdit.value = false

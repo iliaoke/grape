@@ -4,74 +4,77 @@
     <div v-if="loadError" class="error">{{ loadError }}</div>
     <div v-else-if="!loaded" class="loading">{{ t('loading') }}</div>
 
-    <!-- ═══ 创建新场景模式 ═══ -->
-    <template v-else-if="mode === 'create'">
-      <button class="ap-btn" style="margin-bottom: 12px" @click="exitCreateMode()">
-        ← {{ t('scene_center_title') }}
-      </button>
-      <div class="cd dbv-headcard">
-        <div class="dbv-headrow">
-          <div
-            class="dbv-scene-icon"
-            style="cursor: pointer"
-            @click="iconPickerOpen = !iconPickerOpen"
-          >
-            {{ createIcon }}
-          </div>
-          <div class="dbv-headfields">
-            <input
-              v-model="createName"
-              class="dbv-name-input"
-              :placeholder="t('scene_name_placeholder')"
-            />
-            <input v-model="createDesc" class="dbv-desc-input" :placeholder="t('desc_optional')" />
-            <div v-if="iconPickerOpen" class="dbv-iconpicker">
-              <span
-                v-for="ic in CUSTOM_ICONS"
-                :key="ic"
-                :class="['dbv-iconpick', { on: ic === createIcon }]"
-                @click="createIcon = ic"
-                >{{ ic }}</span
-              >
-            </div>
-          </div>
-          <button class="ap-btn" style="margin-top: 4px" @click="saveCreateScene()">
-            {{ t('save') }}
-          </button>
+    <template v-else>
+      <div v-if="hostBanner" :class="['dbv-hostbanner', { error: hostBanner.error }]">
+        ⚠️ {{ hostBanner.text }}
+        <button @click="repairHost()">{{ hostBanner.btn }}</button>
+      </div>
+
+      <!-- 画布顶栏 -->
+      <div class="dbv-canvas-topbar">
+        <div class="dbv-canvas-top-l">
+          <span class="dbv-canvas-repo">{{ dashOwner }}/{{ dashName }}</span>
+          <span class="dbv-canvas-tag">{{ homeActiveBranch }}</span>
+          <span class="dbv-canvas-stat">
+            运行中 <b>{{ metrics.active_agents || 0 }}</b> · 任务 <b>{{ metrics.total_issues || 0 }}</b>
+          </span>
         </div>
       </div>
-      <div class="det-card-wrap">
-        <div class="dbv-sechead">
-          <h2>{{ t('execution_flow') }}</h2>
-        </div>
-        <!-- Issue #3508：健康查询失败兜底——可读错误 + 重试，不白屏 -->
+
         <div v-if="sceneEngineHealth.error" class="dbv-enghealth-err">
-          ⚠️ {{ sceneEngineHealth.error }}
-          <a @click="retrySceneEngineHealth">{{ t('retry') }}</a>
-        </div>
+        ⚠️ {{ sceneEngineHealth.error }}
+        <a @click="retrySceneEngineHealth">{{ t('retry') }}</a>
+      </div>
+
+      <!-- 全屏可编辑 Flow 画布主体 -->
+      <div v-if="canvasesLoading" class="loading">{{ t('loading') }}</div>
+      <div v-else-if="canvasLoadError" class="error">
+        {{ canvasLoadError }}
+        <button type="button" class="ap-btn" @click="loadBranchCanvases">{{ t('retry') }}</button>
+      </div>
+      <div v-else-if="homeActiveBranch" class="dbv-canvas-full">
         <SceneFlowCanvas
-          v-if="editFlowGraph"
-          :model-value="editFlowGraph"
+          :key="JSON.stringify([dashOwner, dashName, homeActiveBranch])"
+          :model-value="homeCanvasGraph || defaultHomeFlowGraph"
           :editing="true"
+          :fullscreen="true"
+          :show-save="true"
+          :saving="homeFlowSaving"
+          :dirty="editedBranches.has(homeActiveBranch) && homeFlowDirty"
           :engine-label="flowEngineLabel"
           :role-color="agentColor"
           :role-label="agentLabel"
-          @update:model-value="onFlowGraphUpdate"
+          @update:model-value="onHomeFlowUpdate"
+          @save="saveHomeFlowCanvas"
           @pick-main-engine="onFlowPickMainEngine"
           @pick-skill="onFlowPickSkill"
           @pick-soul="onFlowPickSoul"
-        />
+        >
+          <template #workflow-actions>
+            <button v-if="copyOptions.length" type="button" class="sfc-btn" @click="copySceneFromDetail">复制工作流</button>
+          </template>
+        </SceneFlowCanvas>
       </div>
-      <!-- 高级选项 -->
-      <div class="det-card-wrap">
-        <div class="dbv-sechead">
-          <h2>{{ t('advanced_options') }}</h2>
+
+      <!-- 分支画布切换栏（直接切换不同分支及其独立画布） -->
+      <div class="dbv-branch-bar">
+        <div class="dbv-branch-tabs">
+          <button
+            v-for="tab in homeBranchTabs"
+            :key="tab.name"
+            type="button"
+            :class="['dbv-branch-tab', { active: tab.name === homeActiveBranch, custom: tab.hasCustomGraph }]"
+            @click="switchHomeBranch(tab.name)"
+          >
+            <span class="dbv-branch-icon">🌿</span>
+            <span class="dbv-branch-name">{{ tab.name }}</span>
+            <span class="dbv-branch-meta">{{ tab.stepCount }} 步</span>
+          </button>
         </div>
-        <div class="adv-row">
-          <span class="adv-label">{{ t('work_branch') }}</span>
+        <div class="dbv-branch-actions">
           <AGSearchSelect
-            v-model="advWorkBranch"
-            class="adv-branchsel"
+            :model-value="homeActiveBranch"
+            class="dbv-branch-picker"
             :options="branchOptions"
             :placeholder="t('branch_search_placeholder')"
             :loading="branchesLoading"
@@ -79,278 +82,44 @@
             :error-text="branchesError ? t('branches_load_failed') : ''"
             :retry-text="t('retry')"
             :empty-text="t('branch_no_match')"
+            @update:model-value="onPickHomeBranch"
             @retry="retryBranches()"
-            @open="onBranchMenuOpen"
           />
-          <button class="ap-btn" @click="newBranchOpen = !newBranchOpen">
+          <button type="button" class="ap-btn" @click="newBranchOpen = !newBranchOpen">
             {{ newBranchOpen ? t('cancel') : t('create_branch') }}
           </button>
         </div>
-        <div v-if="newBranchOpen" class="dbv-newbranch">
-          <input v-model="newBranchName" :placeholder="t('branch_name')" class="dbv-nb-input" />
-          <AGSearchSelect
-            v-model="newBranchRef"
-            class="dbv-nb-sel"
-            :options="branchOptions"
-            :placeholder="t('branch_search_placeholder')"
-            :loading="branchesLoading"
-            :loading-text="t('branches_loading')"
-            :error-text="branchesError ? t('branches_load_failed') : ''"
-            :retry-text="t('retry')"
-            :empty-text="t('branch_no_match')"
-            @retry="retryBranches()"
-            @open="onBranchMenuOpen"
-          />
-          <button class="ap-btn" @click="createNewBranch()">{{ t('create') }}</button>
-        </div>
-        <div class="dbv-advsec">
-          <div class="dbv-advsec-t">{{ t('custom_config') }}</div>
-          <div class="dbv-cflist">
-            <div v-for="(f, i) in advPaged" :key="i" class="dbv-cfrow">
-              <input
-                v-model="f.name"
-                class="dbv-cfkey"
-                placeholder="name"
-                :class="{ 'cf-invalid': nameError(f.name) }"
-              />
-              <input
-                v-model="f.value"
-                :type="f.show ? 'text' : 'password'"
-                class="dbv-cfval"
-                :placeholder="phHint(f)"
-                @input="onFieldInput(f)"
-              />
-              <button class="dbv-cfeye" @click="f.keepValue ? openReveal(f) : (f.show = !f.show)">
-                {{ f.show ? '🙈' : '👁' }}
-              </button>
-              <button class="dbv-cfdel" @click="removeAdvField(f)">×</button>
-            </div>
-          </div>
-          <div class="dbv-cf-actions">
-            <button
-              class="ap-btn dbv-addbtn-sm"
-              @click="addAdvField({ name: '', value: '', show: false })"
-            >
-              + {{ t('add_config') }}
-            </button>
-            <div v-if="advFields.length > ADV_PAGE_SIZE" class="dbv-cf-pager">
-              <div class="dbv-pg-group">
-                <button
-                  class="dbv-pg-btn"
-                  :disabled="advPageSafe <= 1"
-                  :aria-label="t('prev_page')"
-                  @click="advPage = advPageSafe - 1"
-                >
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
-                       stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="15 18 9 12 15 6" />
-                  </svg>
-                </button>
-                <span class="dbv-pg-info"><b>{{ advPageSafe }}</b> / {{ advPageCount }}</span>
-                <button
-                  class="dbv-pg-btn"
-                  :disabled="advPageSafe >= advPageCount"
-                  :aria-label="t('next_page')"
-                  @click="advPage = advPageSafe + 1"
-                >
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
-                       stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="9 18 15 12 9 6" />
-                  </svg>
-                </button>
-              </div>
-            </div>          </div>
-
-        </div>
-        <div class="dbv-advsec dbv-advsep">
-          <div class="dbv-advsec-t">{{ t('linked_repo_title') }}</div>
-          <div class="dbv-advsec-d">{{ t('linked_repo_hint') }}</div>
-          <div class="dbv-cflist">
-            <div v-for="(lr, i) in linkedRepos" :key="i" class="dbv-lrrow">
-              <AGSearchSelect
-                :model-value="lr.repoKey"
-                class="dbv-lrrepo"
-                :options="linkedRepoPickerOptions"
-                :placeholder="t('linked_repo_select')"
-                :empty-text="t('linked_repo_no_match')"
-                @update:model-value="(v) => pickLinkedRepo(i, v)"
-              />
-              <select v-model="lr.branch" class="dbv-lrbranch">
-                <option value="">分支（默认 main）</option>
-                <option v-for="br in lr.branches" :key="br.name" :value="br.name">
-                  {{ br.name }}{{ br.protected ? ' 🔒' : '' }}
-                </option>
-              </select>
-              <button class="dbv-cfdel" @click="linkedRepos.splice(i, 1)">×</button>
-            </div>
-          </div>
-          <button class="ap-btn dbv-addbtn-sm" @click="addLinkedRepo()">+ {{ t('linked_repo_add') }}</button>
-        </div>
       </div>
-    </template>
+      <div v-if="newBranchOpen" class="dbv-newbranch dbv-newbranch-bar">
+        <input v-model="newBranchName" :placeholder="t('branch_name')" class="dbv-nb-input" />
+        <AGSearchSelect
+          v-model="newBranchRef"
+          class="dbv-nb-sel"
+          :options="branchOptions"
+          :placeholder="t('branch_search_placeholder')"
+          :loading="branchesLoading"
+          :loading-text="t('branches_loading')"
+          :error-text="branchesError ? t('branches_load_failed') : ''"
+          :retry-text="t('retry')"
+          :empty-text="t('branch_no_match')"
+          @retry="retryBranches()"
+          @open="onBranchMenuOpen"
+        />
+        <button class="ap-btn" @click="createNewBranch()">{{ t('create') }}</button>
+      </div>
 
-    <!-- ═══ 场景详情页 ═══ -->
-    <template v-else-if="mode === 'detail'">
-      <div v-if="detailError" class="error">{{ detailError }}</div>
-      <div v-else-if="!detail" class="loading">{{ t('loading') }}</div>
-      <template v-else>
-        <button class="ap-btn" style="margin-bottom: 12px" @click="G.app.nav('dash')">
-          ← {{ t('scene_center_title') }}
-        </button>
-        <!-- 名称/描述卡片（内联编辑） -->
-        <div class="cd dbv-headcard">
-          <div class="dbv-headrow">
-            <div class="dbv-scene-icon">{{ detailIcon }}</div>
-            <div class="dbv-headfields">
-              <span v-if="detailUserSkillBadge" class="dbv-skill-badge">{{
-                detailUserSkillBadge
-              }}</span>
-              <span v-if="detailSoulBadge" class="dbv-soul-badge">{{ detailSoulBadge }}</span>
-              <div v-if="!inlineEdit" class="dbv-name-display" @click="enterInlineEdit('name')">
-                {{ detail.display_name || detail.name }}
-              </div>
-              <input
-                v-else
-                v-model="inlineName"
-                class="dbv-name-input"
-                @keyup.enter="saveInlineEdit('name')"
-                @blur="onInlineBlur('name')"
-              />
-              <div v-if="!inlineEditDesc" class="dbv-desc-display" @click="enterInlineEdit('desc')">
-                <template v-if="detail.description">{{ detail.description }}</template>
-                <span v-else class="dbv-desc-ph">{{ t('desc_optional') }}</span>
-              </div>
-              <input
-                v-else
-                v-model="inlineDesc"
-                class="dbv-desc-input"
-                @keyup.enter="saveInlineEdit('desc')"
-                @blur="onInlineBlur('desc')"
-              />
-            </div>
-            <div class="dbv-deployglobe">
-              <template v-if="!deployUrlEdit">
-                <a
-                  v-if="deployUrl"
-                  :href="deployUrl"
-                  target="_blank"
-                  rel="noopener"
-                  class="dbv-globe-link"
-                  :title="deployUrl"
-                  @contextmenu.prevent="startDeployUrlEdit()"
-                  @touchstart.passive="deployUrlPressStart()"
-                  @touchend="deployUrlPressEnd()"
-                  @touchmove="deployUrlPressEnd()"
-                  >🔗</a
-                >
-                <button
-                  v-else
-                  class="dbv-globe-empty"
-                  :title="t('dv2.reg_url_tip')"
-                  @click="startDeployUrlEdit()"
-                >
-                  🌐
-                </button>
-              </template>
-              <template v-else>
-                <input
-                  v-model="deployUrlDraft"
-                  class="dbv-deployurl-input"
-                  placeholder="https://..."
-                  @keyup.enter="saveDeployUrl()"
-                />
-                <button class="ap-btn bt-mini" @click="saveDeployUrl()">{{ t('save') }}</button>
-                <button class="ap-btn bt-mini" @click="cancelDeployUrlEdit()">
-                  {{ t('cancel') }}
-                </button>
-              </template>
-            </div>
-            <button class="ap-btn" style="margin-top: 4px" @click="copySceneFromDetail()">
-              {{ t('copy_scene') }}
-            </button>
-            <button
-              v-if="detail.scope !== 'official'"
-              class="ap-btn ap-btn-d"
-              style="margin-top: 4px"
-              @click="confirmDeleteScene(detail.id, detail.display_name || detail.name)"
-            >
-              {{ t('delete') }}
-            </button>
-          </div>
-        </div>
-        <!-- 执行流程 -->
-        <div class="det-card-wrap">
-          <div class="dbv-sechead">
-            <h2>{{ t('execution_flow') }}</h2>
-            <div style="display: flex; gap: 8px; align-items: center">
-              <template v-if="flowEditing">
-                <button class="ap-btn" @click="saveSceneEdit()">{{ t('save') }}</button>
-                <button class="ap-btn" @click="cancelSceneEdit()">{{ t('cancel') }}</button>
-              </template>
-              <button
-                v-else-if="detail.scope !== 'official'"
-                class="ap-btn"
-                @click="enterFlowEdit()"
-              >
-                {{ t('edit') }}
-              </button>
-            </div>
-          </div>
-          <SceneFlowCanvas
-            v-if="flowEditing ? editFlowGraph : viewFlowGraph"
-            :model-value="flowEditing ? editFlowGraph : viewFlowGraph"
-            :editing="flowEditing"
-            :engine-label="flowEngineLabel"
-              :role-color="agentColor"
-            :role-label="agentLabel"
-            @update:model-value="onFlowGraphUpdate"
-            @pick-main-engine="onFlowPickMainEngine"
-            @pick-skill="onFlowPickSkill"
-              @pick-soul="onFlowPickSoul"
-          />
-        </div>
-        <!-- 高级选项 -->
+      <!-- 融入主界面的场景配置与相关流水线 -->
+      <div v-if="homeActiveBranch && !canvasesLoading && !canvasLoadError" class="dbv-home-panels">
+        <!-- 自定义配置、关联仓库 -->
         <div class="det-card-wrap">
           <div class="dbv-sechead">
             <h2>{{ t('advanced_options') }}</h2>
-            <button class="ap-btn" @click="saveAdvancedOptions()">{{ t('save') }}</button>
+            <button class="ap-btn" :disabled="!advancedOptionsReady" @click="saveAdvancedOptions()">{{ t('save') }}</button>
           </div>
-          <div class="adv-row">
-            <span class="adv-label">{{ t('work_branch') }}</span>
-            <AGSearchSelect
-              v-model="advWorkBranch"
-              class="adv-branchsel"
-              :options="branchOptions"
-              :placeholder="t('branch_search_placeholder')"
-              :loading="branchesLoading"
-              :loading-text="t('branches_loading')"
-              :error-text="branchesError ? t('branches_load_failed') : ''"
-              :retry-text="t('retry')"
-              :empty-text="t('branch_no_match')"
-              @retry="retryBranches()"
-              @open="onBranchMenuOpen"
-            />
-            <button class="ap-btn" @click="newBranchOpen = !newBranchOpen">
-              {{ newBranchOpen ? t('cancel') : t('create_branch') }}
-            </button>
-          </div>
-          <div v-if="newBranchOpen" class="dbv-newbranch">
-            <input v-model="newBranchName" :placeholder="t('branch_name')" class="dbv-nb-input" />
-            <AGSearchSelect
-              v-model="newBranchRef"
-              class="dbv-nb-sel"
-              :options="branchOptions"
-              :placeholder="t('branch_search_placeholder')"
-              :loading="branchesLoading"
-              :loading-text="t('branches_loading')"
-              :error-text="branchesError ? t('branches_load_failed') : ''"
-              :retry-text="t('retry')"
-              :empty-text="t('branch_no_match')"
-              @retry="retryBranches()"
-              @open="onBranchMenuOpen"
-            />
-            <button class="ap-btn" @click="createNewBranch()">{{ t('create') }}</button>
-          </div>
+          <button v-if="advancedOptionsError" class="ap-btn" @click="loadHomeSceneExtras(homeActiveScene, true)">
+            {{ t('retry') }}
+          </button>
+          <fieldset class="dbv-advanced-fields" :disabled="!!homeActiveScene && !advancedOptionsReady">
           <div class="dbv-advsec">
             <div class="dbv-advsec-hd">
               <div class="dbv-advsec-t">{{ t('custom_config') }}</div>
@@ -410,7 +179,7 @@
               >
                 + {{ t('add_config') }}
               </button>
-            <div v-if="advFields.length > ADV_PAGE_SIZE" class="dbv-cf-pager">
+              <div v-if="advFields.length > ADV_PAGE_SIZE" class="dbv-cf-pager">
                 <div class="dbv-pg-group">
                   <button
                     class="dbv-pg-btn"
@@ -436,8 +205,8 @@
                     </svg>
                   </button>
                 </div>
-              </div>            </div>
-
+              </div>
+            </div>
           </div>
           <div class="dbv-advsec dbv-advsep">
             <div class="dbv-advsec-t">{{ t('linked_repo_title') }}</div>
@@ -463,7 +232,9 @@
             </div>
             <button class="ap-btn dbv-addbtn-sm" @click="addLinkedRepo()">+ {{ t('linked_repo_add') }}</button>
           </div>
+          </fieldset>
         </div>
+
         <!-- 相关流水线 -->
         <div class="det-card-wrap">
           <div class="dbv-sechead">
@@ -568,235 +339,23 @@
               <button
                 class="bt bt-o bt-s"
                 :disabled="pipePage <= 0"
-                @click="loadScenePipePage(detail && detail.id, pipePage - 1)"
+                @click="loadScenePipePage(homeActiveScene && homeActiveScene.id, pipePage - 1)"
               >
                 {{ t('prev_page') }}
               </button>
               <button
                 class="bt bt-o bt-s"
                 :disabled="pipePage >= pipeTotalPages - 1"
-                @click="loadScenePipePage(detail && detail.id, pipePage + 1)"
+                @click="loadScenePipePage(homeActiveScene && homeActiveScene.id, pipePage + 1)"
               >
                 {{ t('next_page') }}
               </button>
             </div>
           </template>
         </div>
-      </template>
-    </template>
-
-    <!-- ═══ 场景中心主页：全屏 Flow 大画布 ═══ -->
-    <template v-else>
-      <div v-if="hostBanner" :class="['dbv-hostbanner', { error: hostBanner.error }]">
-        ⚠️ {{ hostBanner.text }}
-        <button @click="repairHost()">{{ hostBanner.btn }}</button>
       </div>
 
-      <!-- 极简画布顶栏 -->
-      <div class="dbv-canvas-topbar">
-        <div class="dbv-canvas-top-l">
-          <span class="dbv-canvas-repo">{{ dashOwner }}/{{ dashName }}</span>
-          <select
-            v-if="scenes.length"
-            v-model="homeSelectedSceneId"
-            class="dbv-canvas-sel"
-            @change="onHomeSceneSelectChange()"
-          >
-            <option v-for="s in scenes" :key="s.id" :value="s.id">
-              {{ s.display_name || s.name }}
-            </option>
-          </select>
-          <span v-else class="dbv-canvas-tag">默认 Flow 画布</span>
-          <span class="dbv-canvas-stat">
-            运行中 <b>{{ metrics.active_agents || 0 }}</b> · 任务 <b>{{ metrics.total_issues || 0 }}</b>
-          </span>
-        </div>
-        <div class="dbv-canvas-top-r">
-          <button
-            v-if="homeActiveScene"
-            type="button"
-            class="ap-btn"
-            @click="G.app.nav('scene-detail-local', homeActiveScene.id)"
-          >
-            高级设置
-          </button>
-          <button
-            type="button"
-            class="ap-btn"
-            @click="homeManageOpen = !homeManageOpen"
-          >
-            {{ homeManageOpen ? '收起场景列表' : `场景管理 (${sceneTotal || scenes.length})` }}
-          </button>
-          <button type="button" class="ap-btn" @click="enterCreateMode()">＋ 新建画布</button>
-        </div>
-      </div>
 
-      <!-- 全屏可编辑 Flow 画布主体 -->
-      <div class="dbv-canvas-full">
-        <SceneFlowCanvas
-          :model-value="homeDraftGraph || defaultHomeFlowGraph"
-          :editing="true"
-          :fullscreen="true"
-          :show-save="true"
-          :saving="homeFlowSaving"
-          :dirty="homeFlowDirty"
-          :engine-label="flowEngineLabel"
-          :role-color="agentColor"
-          :role-label="agentLabel"
-          @update:model-value="onHomeFlowUpdate"
-          @save="saveHomeFlowCanvas"
-          @pick-main-engine="onFlowPickMainEngine"
-          @pick-skill="onFlowPickSkill"
-          @pick-soul="onFlowPickSoul"
-        />
-      </div>
-
-      <!-- 可折叠的场景管理与市场面板（默认收起） -->
-      <template v-if="homeManageOpen">
-        <div class="apple-card dbv-marketcard" style="margin-top: 16px">
-          <div class="dbv-marketrow">
-            <div style="font-size: 32px; flex-shrink: 0">🏪</div>
-            <div style="flex: 1; min-width: 0">
-              <div class="dbv-market-t">{{ t('market_intro_title') }}</div>
-              <div class="dbv-market-d">{{ t('market_intro_desc') }}</div>
-            </div>
-            <button class="ap-btn" @click="G.app.nav('scene-market')">
-              {{ t('goto_market') }} →
-            </button>
-          </div>
-        </div>
-        <template v-if="scenes.length">
-        <div class="apple-card dbv-scenecard">
-          <div class="cd-h dbv-scenehead">
-            <h2>
-              {{ t('scene_center_title') }}
-              <span class="dbv-scene-count">{{ sceneTotal }}</span>
-            </h2>
-            <div class="dbv-scenehead-right">
-              <div class="dbv-scenesearch">
-                <input
-                  v-model="sceneQuery"
-                  class="dbv-scenesearch-input"
-                  :placeholder="t('scene_search_placeholder')"
-                  @input="onSceneSearchInput"
-                  @keyup.enter="commitSceneSearch()"
-                />
-                <button v-if="sceneQuery" class="dbv-scenesearch-clear" @click="clearSceneSearch()">
-                  ✕
-                </button>
-              </div>
-              <button
-                class="ap-btn"
-                :disabled="!(dashOwner && dashName)"
-                @click="auditAndRepairSceneSkillScope()"
-              >
-                {{ t('dv2.skill_scope_audit') }}
-              </button>
-              <button class="ap-btn" @click="enterCreateMode()">＋ {{ t('add_scene') }}</button>
-            </div>
-          </div>
-          <div class="scn-list">
-            <div
-              v-for="(s, idx) in scenes"
-              :key="s.id"
-              class="scn-row"
-              @click="G.app.nav('scene-detail-local', s.id)"
-            >
-              <div
-                class="scn-row-icon"
-                :style="{ background: morandiColors[idx % morandiColors.length] }"
-              >
-                {{ sceneIcon(s) }}
-              </div>
-              <div class="scn-row-mid">
-                <div style="display: flex; align-items: center; gap: 8px">
-                  <span class="scn-row-name">{{ s.display_name || s.name }}</span>
-                  <span v-if="s.is_pinned" class="dbv-pin-badge" :title="t('scene_pinned')">
-                    {{ t('scene_pinned') }}
-                  </span>
-                  <span v-if="s.created_by" class="dbv-scene-owner">@{{ s.created_by }}</span>
-                  <span v-if="sceneUserSkillBadge(s)" class="dbv-skill-badge">{{
-                    sceneUserSkillBadge(s)
-                  }}</span>
-                  <span v-if="sceneHasSoul(s)" class="dbv-soul-badge">{{ t('soul_mode_soul') }}</span>
-                </div>
-                <div class="dbv-scene-descrow">
-                  <span class="scn-row-desc" :title="s.description">{{
-                    s.description || '—'
-                  }}</span>
-                </div>
-              </div>
-              <div class="scn-row-chain">
-                <span class="scn-tag">{{ sceneFlowSummary(s) }}</span>
-              </div>
-              <div class="scn-row-right">
-                <button
-                  class="scn-pin-toggle"
-                  :class="{ on: s.is_pinned }"
-                  :title="s.is_pinned ? t('scene_unpin') : t('scene_pin')"
-                  :aria-label="s.is_pinned ? t('scene_unpin') : t('scene_pin')"
-                  :disabled="!(dashOwner && dashName)"
-                  @click.stop="toggleScenePin(s)"
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    :fill="s.is_pinned ? 'currentColor' : 'none'"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M12 17v5" />
-                    <path
-                      d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
-                    />
-                  </svg>
-                </button>
-                <span class="scn-branch-tag">🌿 {{ s.work_branch || 'main' }}</span>
-              </div>
-            </div>
-          </div>
-          <!-- Issue #501：服务端分页 -->
-          <div v-if="sceneTotalPages > 1" class="dbv-scenepager">
-            <span>{{ t('page_info', { cur: scenePage, total: sceneTotalPages }) }}</span>
-            <button
-              class="bt bt-o bt-s"
-              :disabled="scenePage <= 1"
-              @click="sceneGotoPage(scenePage - 1)"
-            >
-              {{ t('prev_page') }}
-            </button>
-            <button
-              class="bt bt-o bt-s"
-              :disabled="scenePage >= sceneTotalPages"
-              @click="sceneGotoPage(scenePage + 1)"
-            >
-              {{ t('next_page') }}
-            </button>
-          </div>
-        </div>
-      </template>
-      <!-- 空场景 -->
-      <template v-else>
-        <div v-if="sceneQuery.trim()" class="dbv-emptycard">
-          <div class="dbv-empty-ic">🔍</div>
-          <div class="dbv-empty-t">{{ t('scene_search_no_match') }}</div>
-          <div class="dbv-empty-d">{{ sceneQuery }}</div>
-          <button class="ap-btn" @click="clearSceneSearch()">{{ t('scene_search_clear') }}</button>
-        </div>
-        <template v-else>
-          <div class="dbv-emptycard">
-            <div class="dbv-empty-ic">📋</div>
-            <div class="dbv-empty-t">{{ t('no_scene_title') }}</div>
-            <div class="dbv-empty-d">{{ t('no_scene_desc') }}</div>
-            <button class="ap-btn" @click="enterCreateMode()">➕ {{ t('no_scene_create') }}</button>
-          </div>
-        </template>
-      </template>
-      </template>
     </template>
 
     <!-- ═══ 技能选择弹窗（2026-11-18 · 保时捷/香奈儿式排版：结构细线 + 字距 + 单一强调色） ═══ -->
@@ -1177,25 +736,15 @@
     <!-- ═══ 复制场景弹窗 ═══ -->
     <div v-if="copyDlg.open" class="rtv-modal-ov" @click.self="copyDlg.open = false">
       <div class="dbv-copymodal">
-        <h3>{{ t('confirm_copy_scene') }}</h3>
-        <p class="dbv-copy-hint">{{ t('copy_scene_hint') }}</p>
-        <label class="dbv-copy-lbl">{{ t('copy_scene_name_label') }}</label>
-        <input v-model="copyDlg.name" maxlength="40" class="dbv-copy-input" />
+        <h3>复制工作流</h3>
+        <select v-model="copyDlg.trigger" class="dbv-copy-input" aria-label="工作流">
+          <option v-for="(item, index) in copyOptions" :key="item.id" :value="item.id">
+            {{ index + 1 }} · {{ item.label }}
+          </option>
+        </select>
         <div class="dbv-copy-btns">
           <button class="ap-btn" @click="copyDlg.open = false">{{ t('cancel') }}</button>
-          <button class="ap-btn" @click="doCopyScene()">{{ t('copy_scene') }}</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- ═══ 删除场景确认 ═══ -->
-    <div v-if="deleteDlg.open" class="rtv-modal-ov" @click.self="deleteDlg.open = false">
-      <div class="dbv-copymodal">
-        <h3>{{ t('confirm_delete_scene') }}</h3>
-        <p class="dbv-copy-hint">{{ deleteDlg.name }}</p>
-        <div class="dbv-copy-btns">
-          <button class="ap-btn" @click="deleteDlg.open = false">{{ t('cancel') }}</button>
-          <button class="ap-btn ap-btn-d" @click="doDeleteScene()">{{ t('delete') }}</button>
+          <button class="ap-btn" @click="doCopyScene()">复制工作流</button>
         </div>
       </div>
     </div>
@@ -1322,8 +871,11 @@
 </template>
 
 <script setup>
+import { workspaceState } from '../lib/workspaceState'
+import { getApi } from '../lib/viewRuntime'
 import { providerFromRepoKey } from '../lib/repo-provider.js'
 import { stripRepoPrefix as stripRepoPrefixShared } from '../lib/repo-key.js'
+import { duplicateWorkflow } from '../lib/branchCanvas.js'
 import { reconcileBranchSelection } from '../lib/branchFilter.js'
 import AGSearchSelect from '../components/AGSearchSelect.vue'
 import SceneFlowCanvas from '../components/SceneFlowCanvas.vue'
@@ -1332,8 +884,6 @@ import {
   linkedRepoOptionFor as findLinkedRepoOption,
   linkedRepoBranchFallback,
   normalizeLinkedRepoKey,
-  sceneCreatePayload,
-  sceneCreateDoneTarget,
 } from '../lib/linked-repo.js'
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 
@@ -1358,24 +908,6 @@ const SCENE_ICONS = {
   'agent-dev': '🤖',
   'blog-publish': '📝',
 }
-const CUSTOM_ICONS = [
-  '📦',
-  '🚀',
-  '🎨',
-  '🔬',
-  '🏗️',
-  '🛠️',
-  '📊',
-  '🎮',
-  '🌐',
-  '💡',
-  '🔧',
-  '⚡',
-  '🎯',
-  '🌱',
-  '🔥',
-  '⭐',
-]
 const morandiColors = ['#8B9DB0', '#A8B8A0', '#C4A882', '#B0A0B8', '#9BB0C4', '#C49B9B']
 const tagColors = {
   vod: '#B07A8B',
@@ -1407,69 +939,6 @@ const loadError = ref('')
 // 主页
 const dashData = ref(null)
 const scenes = ref([])
-// Issue #501：场景列表分页/检索（页码与检索词以 window._sceneList* 为准，app.js loadDash 读取）
-const sceneTotal = ref(0)
-const scenePage = ref(1)
-const sceneQuery = ref('')
-let sceneSearchTimer = null
-const scenePageSize = () => G.window._sceneListPageSize || 20
-const sceneTotalPages = computed(() =>
-  Math.max(1, Math.ceil((sceneTotal.value || 0) / scenePageSize()))
-)
-function onSceneSearchInput() {
-  clearTimeout(sceneSearchTimer)
-  sceneSearchTimer = setTimeout(commitSceneSearch, 300)
-}
-function commitSceneSearch() {
-  clearTimeout(sceneSearchTimer)
-  const q = (sceneQuery.value || '').trim()
-  if (q === (G.window._sceneListQ || '')) return
-  G.window._sceneListQ = q
-  G.window._sceneListPage = 1
-  reloadSceneList()
-}
-function clearSceneSearch() {
-  sceneQuery.value = ''
-  commitSceneSearch()
-}
-function sceneGotoPage(p) {
-  if (p < 1 || p > sceneTotalPages.value) return
-  G.window._sceneListPage = p
-  reloadSceneList()
-}
-// Toggle the repo-shared pin flag of a scene. Pinned scenes sort first (is_pinned desc,
-// pinned_at desc), so the list is re-sorted locally after a successful update.
-function toggleScenePin(s) {
-  if (!s || !s.id || !dashOwner.value || !dashName.value) return
-  const next = !(s.is_pinned || 0)
-  API()
-    .post(
-      '/scenes/' + encodeURIComponent(s.id) + '/pin?repo=' +
-        encodeURIComponent(dashOwner.value + '/' + dashName.value),
-      { pinned: next }
-    )
-    .then(function () {
-      s.is_pinned = next ? 1 : 0
-      s.pinned_at = next ? new Date().toISOString() : ''
-      scenes.value = scenes.value.slice().sort(function (a, b) {
-        const d = (b.is_pinned || 0) - (a.is_pinned || 0)
-        if (d) return d
-        return String(b.pinned_at || '').localeCompare(String(a.pinned_at || ''))
-      })
-      app().showToast(next ? t('scene_pinned') : t('scene_unpinned'))
-    })
-    .catch(function (e) {
-      app().showToast(t('scene_pin_failed', { msg: (e && e.message) || '' }))
-    })
-}
-function reloadSceneList() {
-  // 与 app.js 的局部重载契约对接：切走页面时不得把用户拉回 dash
-  if (typeof G.window._sceneReload === 'function' && G.window._currentView === 'dash') {
-    G.window._sceneReload()
-  } else if (G.window._currentView === 'dash') {
-    G.app.nav('dash')
-  }
-}
 const scenePipelines = ref({})
 const dashOwner = ref('')
 const dashName = ref('')
@@ -1508,10 +977,12 @@ const viewFlowGraph = ref(null)
 const editFlowGraph = ref(null)
 const activeFlowNodeTarget = ref(null)
 const homeSelectedSceneId = ref('')
-const homeDraftGraph = ref(null)
+const homeActiveBranch = ref('')
+const homeBranchGraphs = ref({})
+const homeCanvasGraph = ref(null)
 const homeFlowDirty = ref(false)
 const homeFlowSaving = ref(false)
-const homeManageOpen = ref(false)
+const lastLoadedHomeSceneKey = ref('')
 
 function buildDefaultMultiLaneFlowGraph() {
   return {
@@ -1607,161 +1078,209 @@ function buildDefaultMultiLaneFlowGraph() {
 
 const defaultHomeFlowGraph = buildDefaultMultiLaneFlowGraph()
 
+const savedCanvases = ref(Object.create(null))
 const homeActiveScene = computed(() => {
-  const list = scenes.value || []
-  if (!list.length) return null
-  if (homeSelectedSceneId.value) {
-    const hit = list.find((s) => s.id === homeSelectedSceneId.value)
-    if (hit) return hit
+  const canvas = savedCanvases.value[homeActiveBranch.value]
+  if (!canvas) return null
+  return scenes.value.find(scene => scene.id === canvas.id) || {
+    id: canvas.id,
+    name: homeActiveBranch.value,
+    work_branch: homeActiveBranch.value,
+    scope: 'repo',
+    pipeline: { flow_graph: canvas.flow_graph },
   }
-  return list[0]
+})
+const canvasesLoading = ref(true)
+const canvasLoadError = ref('')
+const editedBranches = reactive(new Set())
+
+function canvasRepo() {
+  const name = dashOwner.value + '/' + dashName.value
+  const repo = currentRepo()
+  return repo?.owner + '/' + repo?.name === name ? repo.repoKey || name : name
+}
+
+function canvasPath() {
+  return '/scenes/branch-canvases?repo=' + encodeURIComponent(canvasRepo())
+}
+
+async function loadBranchCanvases() {
+  const path = canvasPath()
+  canvasesLoading.value = true
+  canvasLoadError.value = ''
+  try {
+    const response = await API().get(path)
+    if (path !== canvasPath()) return
+    savedCanvases.value = response.canvases
+    editedBranches.clear()
+    loadSavedCanvasGraphs()
+    reconcileCanvasBranch()
+  } catch (e) {
+    if (path === canvasPath()) canvasLoadError.value = e?.message || t('load_failed')
+  } finally {
+    if (path === canvasPath()) canvasesLoading.value = false
+  }
+}
+
+function stripBranchMeta(fg) {
+  const copy = JSON.parse(JSON.stringify(fg || buildDefaultMultiLaneFlowGraph()))
+  delete copy.branch_graphs
+  delete copy.active_branch
+  return copy
+}
+
+function countFlowSteps(fg) {
+  if (!fg || !Array.isArray(fg.nodes)) return 0
+  return fg.nodes.filter((n) => n && n.kind === 'agent_step' && n.enabled !== false).length
+}
+
+const homeBranchTabs = computed(() => {
+  const map = homeBranchGraphs.value || {}
+  const first = defaultRepoBranch.value
+  const names = new Set([
+    ...branches.value.map(branch => branch.name),
+    ...(branchListComplete.value ? [] : Object.keys(map)),
+  ])
+  names.delete(first)
+  const sorted = [...names].sort((a, b) => a.localeCompare(b))
+  if (first) sorted.unshift(first)
+  return sorted.map((name) => {
+    const g = map[name]
+    return {
+      name,
+      hasCustomGraph: !!g,
+      stepCount: countFlowSteps(g),
+    }
+  })
 })
 
-const homeFlowGraph = computed(() => {
-  const sc = homeActiveScene.value
-  if (!sc) return buildDefaultMultiLaneFlowGraph()
-  const pipe = sc.pipeline || scenePipelines.value[sc.id] || {}
-  if (pipe.flow_graph && Array.isArray(pipe.flow_graph.nodes) && pipe.flow_graph.nodes.length) {
-    return pipe.flow_graph
-  }
-  return buildDefaultMultiLaneFlowGraph()
-})
-
-function homeDraftStorageKey() {
-  const repo = `${dashOwner.value || ''}/${dashName.value || ''}`
-  const sid = (homeActiveScene.value && homeActiveScene.value.id) || homeSelectedSceneId.value || 'default'
-  return `grape_flow_canvas_draft:${repo}:${sid}`
-}
-
-function saveHomeDraftCache(fg) {
-  try {
-    if (fg) sessionStorage.setItem(homeDraftStorageKey(), JSON.stringify(fg))
-  } catch (_) {}
-}
-
-function loadHomeDraftCache() {
-  try {
-    const raw = sessionStorage.getItem(homeDraftStorageKey())
-    if (!raw) return null
-    const parsed = JSON.parse(raw)
-    if (parsed && Array.isArray(parsed.nodes)) return parsed
-  } catch (_) {}
-  return null
-}
-
-function clearHomeDraftCache() {
-  try {
-    sessionStorage.removeItem(homeDraftStorageKey())
-  } catch (_) {}
+function selectedBranchKey() {
+  return `grape_flow_canvas_selected:${canvasRepo()}:branch-canvas:`
 }
 
 watch(homeFlowDirty, (dirty) => {
   if (mode.value === 'list') {
-    G.window._dashboardEditing = !!dirty
+    workspaceState.dashboardEditing = !!dirty
   }
 })
 
-function syncHomeDraftFromScene(force) {
-  if (!force && homeFlowDirty.value) return
-  if (homeActiveScene.value && !homeSelectedSceneId.value) {
-    homeSelectedSceneId.value = homeActiveScene.value.id
+function loadSavedCanvasGraphs() {
+  if (editedBranches.size) return
+  const nextMap = Object.create(null)
+  for (const [branch, canvas] of Object.entries(savedCanvases.value)) {
+    nextMap[branch] = stripBranchMeta(canvas.flow_graph)
   }
-  if (!force) {
-    const cached = loadHomeDraftCache()
-    if (cached) {
-      homeDraftGraph.value = cached
-      homeFlowDirty.value = true
-      G.window._dashboardEditing = true
-      return
-    }
-  }
-  homeDraftGraph.value = JSON.parse(JSON.stringify(homeFlowGraph.value))
+  const initialBranch = homeActiveBranch.value || defaultRepoBranch.value || homeBranchTabs.value[0]?.name || ''
+  homeBranchGraphs.value = nextMap
+  let selected = initialBranch
+  try {
+    const last = sessionStorage.getItem(selectedBranchKey())
+    if (last) selected = last
+  } catch (_) {}
+  homeActiveBranch.value = selected
+  advWorkBranch.value = selected
+  homeCanvasGraph.value = nextMap[selected] ? stripBranchMeta(nextMap[selected]) : { ...defaultHomeFlowGraph, nodes: [], edges: [] }
   homeFlowDirty.value = false
-  if (mode.value === 'list') G.window._dashboardEditing = false
+  if (mode.value === 'list') workspaceState.dashboardEditing = false
 }
 
-function onHomeSceneSelectChange() {
-  homeFlowDirty.value = false
-  G.window._dashboardEditing = false
-  syncHomeDraftFromScene(true)
+function switchHomeBranch(branchName) {
+  const nextBranch = String(branchName || '').trim()
+  if (!nextBranch || nextBranch === homeActiveBranch.value) return
+  try {
+    sessionStorage.setItem(selectedBranchKey(), nextBranch)
+  } catch (_) {}
+  homeActiveBranch.value = nextBranch
+  advWorkBranch.value = nextBranch
+  const existing = homeBranchGraphs.value[nextBranch]
+  if (existing && Array.isArray(existing.nodes)) {
+    homeCanvasGraph.value = stripBranchMeta(existing)
+  } else {
+    const fresh = { ...defaultHomeFlowGraph, nodes: [], edges: [] }
+    const baseMain = (homeCanvasGraph.value && homeCanvasGraph.value.main_agent) || null
+    if (baseMain) {
+      fresh.main_agent = JSON.parse(JSON.stringify(baseMain))
+    }
+    homeCanvasGraph.value = JSON.parse(JSON.stringify(fresh))
+  }
+}
+
+function onPickHomeBranch(branchName) {
+  if (branchName) switchHomeBranch(branchName)
+}
+
+const advancedOptionsKey = computed(() => JSON.stringify([
+  canvasRepo(), homeActiveBranch.value, homeActiveScene.value?.id,
+]))
+const loadedAdvancedOptionsKey = ref('')
+const advancedOptionsReady = computed(() => !!homeActiveScene.value &&
+  loadedAdvancedOptionsKey.value === advancedOptionsKey.value)
+const advancedOptionsError = ref(false)
+let advancedOptionsRequest = 0
+
+function isCurrentAdvancedOptions(key, request) {
+  return key === advancedOptionsKey.value && request === advancedOptionsRequest
+}
+
+function loadHomeSceneExtras(scene, force) {
+  detail.value = scene || null
+  const key = advancedOptionsKey.value
+  if (!force && lastLoadedHomeSceneKey.value === key) return
+  lastLoadedHomeSceneKey.value = key
+  const request = ++advancedOptionsRequest
+  loadedAdvancedOptionsKey.value = ''
+  advancedOptionsError.value = false
+  advFields.value = []
+  linkedRepos.value = []
+  resetNewBranchState()
+  if (!scene?.id || !dashOwner.value || !dashName.value) {
+    scenePipes.value = []
+    scenePipeTotal.value = 0
+    return
+  }
+  detailPrSub.value = !!scene.pr_subscription_enabled
+  loadAdvancedOptions(scene.id, key, request)
+  loadScenePipePage(scene.id, 0)
+  loadSceneEngineHealth(scene.id)
 }
 
 function onHomeFlowUpdate(nextGraph) {
-  homeDraftGraph.value = nextGraph
+  const clean = stripBranchMeta(nextGraph)
+  homeCanvasGraph.value = clean
+  const br = homeActiveBranch.value
+  homeBranchGraphs.value[br] = clean
+  editedBranches.add(br)
   homeFlowDirty.value = true
-  G.window._dashboardEditing = true
-  saveHomeDraftCache(nextGraph)
+  workspaceState.dashboardEditing = true
 }
 
-function saveHomeFlowCanvas() {
-  if (!homeDraftGraph.value || homeFlowSaving.value) return
-  const repoParam = encodeURIComponent(dashOwner.value + '/' + dashName.value)
-  const sc = homeActiveScene.value
+async function saveHomeFlowCanvas() {
+  if (homeFlowSaving.value) return
+  const branch = homeActiveBranch.value
+  const graph = homeCanvasGraph.value
+  if (!graph?.nodes.length) return app().showToast('请先添加工作流')
+  const path = canvasPath()
+  const snapshot = JSON.stringify(graph)
   homeFlowSaving.value = true
+  try {
+    const canvas = await API().put(path + '&branch=' + encodeURIComponent(branch), graph)
+    if (path !== canvasPath()) return
+    savedCanvases.value[branch] = canvas
+    if (JSON.stringify(homeBranchGraphs.value[branch]) === snapshot) {
+      const saved = stripBranchMeta(canvas.flow_graph)
+      homeBranchGraphs.value[branch] = saved
+      if (homeActiveBranch.value === branch) homeCanvasGraph.value = saved
+      editedBranches.delete(branch)
 
-  if (sc && sc.scope !== 'official') {
-    API()
-      .put('/scenes/' + encodeURIComponent(sc.id) + '?repo=' + repoParam, {
-        flow_graph: homeDraftGraph.value,
-      })
-      .then(function () {
-        clearHomeDraftCache()
-        homeFlowDirty.value = false
-        G.window._dashboardEditing = false
-        if (sc.pipeline) {
-          sc.pipeline.flow_graph = JSON.parse(JSON.stringify(homeDraftGraph.value))
-        }
-        if (scenePipelines.value[sc.id]) {
-          scenePipelines.value[sc.id].flow_graph = JSON.parse(JSON.stringify(homeDraftGraph.value))
-        }
-        app().showToast('Flow 画布已保存')
-      })
-      .catch(function (e) {
-        app().showToast(t('save_failed', { msg: (e && e.detail && e.detail.message) || (e && e.message) || '' }))
-      })
-      .finally(function () {
-        homeFlowSaving.value = false
-      })
-    return
-  }
-
-  const sceneName = sc ? `${sc.display_name || sc.name}（自定义）` : '项目 Flow 画布'
-  API()
-    .post('/scenes?repo=' + repoParam, {
-      name: sceneName,
-      description: '项目主 Agent 多流程线 Flow 画布',
-      icon: '🔀',
-      scope: 'repo',
-      nodes: [],
-      flow_graph: homeDraftGraph.value,
-    })
-    .then(function (res) {
-      clearHomeDraftCache()
-      homeFlowDirty.value = false
-      G.window._dashboardEditing = false
-      if (res && res.scene_id) {
-        homeSelectedSceneId.value = res.scene_id
-      }
-      app().showToast('Flow 画布已创建并保存')
-      loadDashboard()
-    })
-    .catch(function (e) {
-      app().showToast(t('save_failed', { msg: (e && e.detail && e.detail.message) || (e && e.message) || '' }))
-    })
-    .finally(function () {
-      homeFlowSaving.value = false
-    })
-}
-
-watch(
-  [homeActiveScene, scenePipelines],
-  () => {
-    if (mode.value === 'list') {
-      syncHomeDraftFromScene(false)
     }
-  },
-  { immediate: true, deep: true }
-)
+    homeFlowDirty.value = editedBranches.size > 0
+    app().showToast('画布已保存')
+  } catch (e) {
+    app().showToast(t('save_failed', { msg: e?.detail?.message || e?.message || '' }))
+  } finally {
+    homeFlowSaving.value = false
+  }
+}
 
 function sceneFlowSummary(s) {
   const pipe = (s && s.pipeline) || scenePipelines.value[s && s.id] || {}
@@ -1785,20 +1304,13 @@ function flowEngineLabel(target) {
   return '自动调度'
 }
 
-function onFlowGraphUpdate(nextGraph) {
-  editFlowGraph.value = nextGraph
-}
-
 function getActiveFlowGraph() {
-  return mode.value === 'list' ? homeDraftGraph.value : editFlowGraph.value
+  return mode.value === 'list' ? homeCanvasGraph.value : editFlowGraph.value
 }
 
 function commitActiveFlowGraph(fg) {
   if (mode.value === 'list') {
-    homeDraftGraph.value = fg
-    homeFlowDirty.value = true
-    G.window._dashboardEditing = true
-    saveHomeDraftCache(fg)
+    onHomeFlowUpdate(fg)
   } else {
     editFlowGraph.value = fg
   }
@@ -1826,18 +1338,12 @@ function onFlowPickSoul(flowNode) {
   openSoulModal('coding')
 }
 // 创建
-const createName = ref('')
-const createDesc = ref('')
-const createIcon = ref('📦')
-const createPrSub = ref(false)
-const iconPickerOpen = ref(false)
 // 内联编辑
-const inlineEdit = ref(false)
-const inlineEditDesc = ref(false)
-const inlineName = ref('')
-const inlineDesc = ref('')
 // 高级选项
 const branches = ref([])
+const branchListComplete = ref(false)
+let branchListRequest = 0
+const defaultRepoBranch = ref('')
 // 分支列表异步加载态：列表没回来时搜索框在过滤 0 条数据，必须显式告知，
 // 否则用户会认为「搜索框没作用」（只看到下拉里一个兜底分支）。
 const branchesLoading = ref(false)
@@ -1878,9 +1384,6 @@ watch(
   { immediate: true }
 )
 // 点开分支下拉时，列表没回来（或上次失败）就顺手重拉，避免面板里空着
-function onBranchMenuOpen() {
-  if (!branches.value.length && !branchesLoading.value) retryBranches()
-}
 const advFields = ref([])
 const cfgDetecting = ref(false)
 // 自定义配置项分页：每页 10 条，翻页放右下角
@@ -2342,8 +1845,12 @@ const engineDetachHint = ref('')
 // 场景标签缓存（显示名）
 const sceneTagsCache = ref(null)
 // 复制/删除/推荐弹窗
-const copyDlg = reactive({ open: false, name: '' })
-const deleteDlg = reactive({ open: false, id: '', name: '' })
+const copyDlg = reactive({ open: false, trigger: '' })
+const copyOptions = computed(() => {
+  const graph = homeCanvasGraph.value
+  const starts = new Set(graph?.edges?.map(edge => edge.from))
+  return graph?.nodes.filter(n => n.kind === 'trigger' && starts.has(n.id)) || []
+})
 // Issue #4041：选中个人（user 档）技能落库前二次确认（全仓共享个人资产风险）
 const skillConfirm = reactive({ open: false, name: '', owner: '', key: '' })
 const recDlg = reactive({ open: false, fallback: '', scenes: [], rules: [], loaded: false })
@@ -2357,13 +1864,9 @@ const revealDlg = reactive({
   error: '',
 })
 // Issue #461: 场景级访问地址（详情页复制场景按钮前的地球仪，三态）
-const deployUrl = ref('')
-const deployUrlEdit = ref(false)
-const deployUrlDraft = ref('')
-let deployUrlPressTimer = null
 
 // ═══ 工具 ═══
-const API = () => G.API
+const API = () => getApi()
 const app = () => G.app
 function t(key, vars) {
   const v = G.I18N.t('dashboard.' + key, vars)
@@ -2561,33 +2064,6 @@ function agentLabel(tag) {
 function sceneIcon(s) {
   return SCENE_ICONS[s.id] || SCENE_ICONS[s.name] || s.icon || (s.scope === 'official' ? '⚙' : '📦')
 }
-const detailIcon = computed(() => {
-  const s = detail.value || {}
-  return SCENE_ICONS[s.id] || SCENE_ICONS[s.name] || (s.scope === 'official' ? '⚙' : '📦')
-})
-// Issue #4041：场景卡「个人技能·所有者」徽标（只要场景含 user 档节点即提示）
-const detailUserSkillBadge = computed(() => {
-  const nodes = detail.value ? sceneChain(detail.value) : []
-  const owners = []
-  nodes.forEach(function (n) {
-    if (n && n.is_user_skill) {
-      const o = n.skill_owner || '-'
-      if (owners.indexOf(o) < 0) owners.push(o)
-    }
-  })
-  if (!owners.length) return ''
-  return t('dv2.skill_user_badge', { owner: owners.join(', ') })
-})
-// Issue #5999：场景详情卡「自定义 Soul」徽标
-const detailSoulBadge = computed(() => {
-  const nodes = detail.value ? sceneChain(detail.value) : []
-  return nodes.some(function (n) {
-    return n && !String(n.skill || '').trim() && String(n.soul || '').trim()
-  })
-    ? t('soul_mode_soul')
-    : ''
-})
-// Issue #5999：场景列表/详情技能列——存在自定义 Soul 节点时以「自定义 Soul」回显
 function sceneHasSoul(s) {
   return sceneChain(s).some(function (n) {
     return n && !String(n.skill || '').trim() && String(n.soul || '').trim()
@@ -2597,12 +2073,14 @@ function sceneHasSoul(s) {
 // 按节点对应的 agent 生成配置行（值留空，作用域=该 agent），已存在的同名配置跳过。
 async function detectConfigItems() {
   if (cfgDetecting.value) return
-  var sceneId = (detail.value && detail.value.id) || ''
-  var repo = dashOwner.value && dashName.value ? dashOwner.value + '/' + dashName.value : ''
+  const key = advancedOptionsKey.value
+  const request = advancedOptionsRequest
+  var sceneId = homeActiveScene.value?.id
+  const repo = canvasRepo()
   if (!sceneId) {
-    detectConfigItemsLocal()
-    return
+    if (isCurrentAdvancedOptions(key, request)) await detectConfigItemsLocal()
   }
+  if (!advancedOptionsReady.value) return
   var existing = {}
   ;(advFields.value || []).forEach(function (f) {
     if (f && f.name) existing[String(f.name).toUpperCase()] = true
@@ -2612,18 +2090,20 @@ async function detectConfigItems() {
     var lang = encodeURIComponent((G.I18N && G.I18N.getLang && G.I18N.getLang()) || 'zh')
     var detectBase = '/scenes/' + encodeURIComponent(sceneId) + '/custom-env/detect?repo=' +
       encodeURIComponent(repo) + '&lang=' + lang
-    var start = await G.API.post(detectBase)
+    var start = await getApi().post(detectBase)
     var jobId = start && start.job_id
     if (!jobId) throw new Error('detect job not started')
     var r = null
     for (var tick = 0; tick < 120; tick++) {
       await new Promise(function (res) { setTimeout(res, 1200) })
-      var st = await G.API.get('/scenes/' + encodeURIComponent(sceneId) +
+      if (!isCurrentAdvancedOptions(key, request)) return
+      var st = await getApi().get('/scenes/' + encodeURIComponent(sceneId) +
         '/custom-env/detect/jobs/' + encodeURIComponent(jobId) + '?repo=' + encodeURIComponent(repo))
       if (st && st.status === 'done') { r = st; break }
       if (st && st.status === 'error') throw new Error(st.error || 'detect failed')
     }
     if (!r) throw new Error('detect timeout')
+    if (!isCurrentAdvancedOptions(key, request)) return
     var items = (r && r.items) || []
     var added = 0
     items.forEach(function (it) {
@@ -2651,10 +2131,11 @@ async function detectConfigItems() {
     }
   } catch (e) {
     cfgDetecting.value = false
-    detectConfigItemsLocal()   // 后端不可用：回退本地正则
+    if (isCurrentAdvancedOptions(key, request)) await detectConfigItemsLocal()
     return
+  } finally {
+    cfgDetecting.value = false
   }
-  cfgDetecting.value = false
 }
 
 function goCredentials() {
@@ -2668,8 +2149,10 @@ function goCredentials() {
 }
 
 function detectConfigItemsLocal() {
+  const key = advancedOptionsKey.value
+  const request = advancedOptionsRequest
   if (cfgDetecting.value) return
-  var activeFg = flowEditing.value ? editFlowGraph.value : viewFlowGraph.value
+  var activeFg = homeCanvasGraph.value
   var nodes = ((activeFg && activeFg.nodes) || []).filter(function (n) {
     return n && n.kind === 'agent_step' && n.enabled !== false
   })
@@ -2744,11 +2227,12 @@ function detectConfigItemsLocal() {
     }
   }
   var jobs = ids.map(function (n) {
-    return G.API.get('/skills/by-id/' + encodeURIComponent(n.skill_id))
+    return getApi().get('/skills/by-id/' + encodeURIComponent(n.skill_id))
       .then(function (d) { collect(d && d.content, n.id) })
       .catch(function () {})
   })
-  Promise.all(jobs).then(function () {
+  return Promise.all(jobs).then(function () {
+    if (!isCurrentAdvancedOptions(key, request)) return
     var list = Object.keys(found).map(function (k) { return found[k] })
     if (!list.length) {
       G.app.showToast(t('ai_detect_none'))
@@ -3110,37 +2594,6 @@ function sceneUserSkillBadge(s) {
   if (!owners.length) return ''
   return t('dv2.skill_user_badge', { owner: owners.join(', ') })
 }
-// Issue #6499：存量场景技能 scope 体检 + 一键修复（个人技能复制为仓库技能）。
-function auditAndRepairSceneSkillScope() {
-  if (!dashOwner.value || !dashName.value) {
-    app().showToast(t('dv2.pick_repo_first'))
-    return
-  }
-  const repo = encodeURIComponent(dashOwner.value + '/' + dashName.value)
-  API()
-    .get('/scenes/skill-scope-audit?repo=' + repo)
-    .then(function (d) {
-      const count = (d && d.total_conflicts) || 0
-      if (!count) {
-        app().showToast(t('dv2.skill_scope_audit_ok'))
-        return null
-      }
-      if (!G.confirm(t('dv2.skill_scope_repair_confirm', { count: count }))) return null
-      return API()
-        .post('/scenes/skill-scope-repair?repo=' + repo + '&mode=copy', {})
-        .then(function (r) {
-          const fixed = (r && r.total_actions) || 0
-          app().showToast(t('dv2.skill_scope_repair_done', { count: fixed }))
-          G.window.location.reload()
-        })
-    })
-    .catch(function (e) {
-      app().showToast(
-        t('dv2.skill_scope_audit_failed') +
-          ((e && e.detail && e.detail.message) || (e && e.message) || '')
-      )
-    })
-}
 const SOUL_MAX_LEN = 20000
 function soulLen(node) {
   return node && typeof node.soul === 'string' ? node.soul.length : 0
@@ -3239,18 +2692,16 @@ function renderDash(data) {
   agentEngines.value = unifiedEngines
   scenes.value = data._scenes || []
   // Issue #501：分页总数（老后端无 total 时回退当前页条数）与页码/检索词回填
-  sceneTotal.value = typeof data._scenesTotal === 'number' ? data._scenesTotal : scenes.value.length
-  scenePage.value = G.window._sceneListPage || 1
-  sceneQuery.value = G.window._sceneListQ || ''
   role.value = data.role || 'Member'
   metrics.value = data.metrics || {}
   const [owner, name] = resolveOwnerName(data)
   dashOwner.value = owner
   dashName.value = name
-  // 同步 window 全局（app.js 编辑守卫引用 _dashboardEditing）
-  G.window._dashboardData = data
-  G.window._dashOwner = owner
-  G.window._dashName = name
+  if (!scenes.value.some(scene => scene.id === homeSelectedSceneId.value)) {
+    let last = ''
+    try { last = sessionStorage.getItem(`grape_flow_scene:${owner}/${name}`) } catch (_) {}
+    homeSelectedSceneId.value = scenes.value.find(scene => scene.id === last)?.id || ''
+  }
   mode.value = 'list'
   loaded.value = true
   loadError.value = ''
@@ -3264,12 +2715,7 @@ function renderDash(data) {
   // 缺失时才回退单独拉取，避免同表数据双请求
   if (data._pipelines) scenePipelines.value = data._pipelines
   else loadScenePipelines(owner, name)
-  // Issue #407: 创建模式自动恢复
-  const autoEdit = getDashEditMode()
-  if (autoEdit && autoEdit.mode === 'create' && owner && name) {
-    clearDashEditMode()
-    enterCreateMode()
-  }
+  if (owner && name) loadBranches(owner, name)
 }
 function loadScenePipelines(owner, name) {
   if (!owner || !name) return
@@ -3287,285 +2733,11 @@ function loadScenePipelines(owner, name) {
     })
 }
 
-// ═══ Issue #407: 草稿持久化（1小时过期） ═══
-function draftKey(owner, name, mode, sceneId) {
-  return 'dashDraft_' + owner + '/' + name + '_' + mode + (sceneId ? '_' + sceneId : '')
-}
-function saveDashDraft(owner, name, mode, sceneId, data) {
-  try {
-    if (data && typeof data === 'object' && data.ts === undefined) data.ts = Date.now()
-    G.sessionStorage.setItem(draftKey(owner, name, mode, sceneId), JSON.stringify(data))
-  } catch (e) {
-    /* ignore */
-  }
-}
-function restoreDashDraft(owner, name, mode, sceneId) {
-  try {
-    const raw = G.sessionStorage.getItem(draftKey(owner, name, mode, sceneId))
-    if (!raw) return null
-    const o = JSON.parse(raw)
-    if (!o || typeof o !== 'object') {
-      G.sessionStorage.removeItem(draftKey(owner, name, mode, sceneId))
-      return null
-    }
-    if (o.ts && Date.now() - o.ts > 3600000) {
-      G.sessionStorage.removeItem(draftKey(owner, name, mode, sceneId))
-      return null
-    }
-    return o
-  } catch (e) {
-    return null
-  }
-}
-function clearDashDraft(owner, name, mode, sceneId) {
-  try {
-    G.sessionStorage.removeItem(draftKey(owner, name, mode, sceneId))
-  } catch (e) {
-    /* ignore */
-  }
-}
-function saveDashEditMode(mode, sceneId) {
-  try {
-    G.sessionStorage.setItem(
-      'dashEditMode',
-      JSON.stringify({ mode: mode, sceneId: sceneId || null, ts: Date.now() })
-    )
-  } catch (e) {
-    /* ignore */
-  }
-}
-function getDashEditMode() {
-  try {
-    const raw = G.sessionStorage.getItem('dashEditMode')
-    if (!raw) return null
-    const o = JSON.parse(raw)
-    if (o.ts && Date.now() - o.ts > 3600000) {
-      G.sessionStorage.removeItem('dashEditMode')
-      return null
-    }
-    return o
-  } catch (e) {
-    return null
-  }
-}
-function clearDashEditMode() {
-  try {
-    G.sessionStorage.removeItem('dashEditMode')
-  } catch (e) {
-    /* ignore */
-  }
-}
-function applyDraftNodes(draft) {
-  if (!draft) return false
-  if (draft.flow_graph && Array.isArray(draft.flow_graph.nodes) && draft.flow_graph.nodes.length) {
-    editFlowGraph.value = JSON.parse(JSON.stringify(draft.flow_graph))
-    return true
-  }
-  return false
-}
-function saveEditDraft(sceneId) {
-  saveDashDraft(dashOwner.value, dashName.value, 'edit', sceneId, {
-    flow_graph: editFlowGraph.value || null,
-  })
-}
-function saveCreateDraft() {
-  saveDashDraft(dashOwner.value, dashName.value, 'create', null, {
-    sceneName: createName.value,
-    sceneDesc: createDesc.value,
-    icon: createIcon.value,
-    flow_graph: editFlowGraph.value || null,
-    prSubEnabled: createPrSub.value,
-  })
-}
-
-// ═══ 创建模式 ═══
-function enterCreateMode() {
-  const data = dashData.value || {}
-  const [owner, name] = resolveOwnerName(data)
-  dashOwner.value = owner
-  dashName.value = name
-  agents.value = data.agents || []
-  agentEngines.value = data.agent_engines || {}
-  createName.value = ''
-  createDesc.value = ''
-  createIcon.value = '📦'
-  editFlowGraph.value = {
-    version: 1,
-    mode: 'flow',
-    main_agent: {
-      name: '项目主 Agent',
-      engine_runtime_ids: [],
-      engine_runtime_uids: [],
-      engine_selector: {},
-      shared_skills: [],
-    },
-    nodes: [
-      {
-        id: 'trigger_issue_opened',
-        kind: 'trigger',
-        event_type: 'issue_opened',
-        label: '收到 Issue',
-        x: 40,
-        y: 120,
-      },
-      {
-        id: 'step_main_1',
-        kind: 'agent_step',
-        label: '项目主 Agent',
-        enabled: true,
-        skill: '',
-        skill_id: 0,
-        skill_display_name: '',
-        soul: '',
-        soul_name: '',
-        inherit_main_engine: true,
-        engine_runtime_ids: [],
-        engine_runtime_uids: [],
-        engine_selector: {},
-        context_mode: 'structured',
-        x: 320,
-        y: 100,
-      },
-    ],
-    edges: [
-      {
-        id: 'e_trigger_step1',
-        from: 'trigger_issue_opened',
-        to: 'step_main_1',
-        pass_context: ['issue.title', 'issue.body'],
-        label: '上下文',
-      },
-    ],
-  }
-  activeFlowNodeTarget.value = null
-  createPrSub.value = false
-  iconPickerOpen.value = false
-  flowEditing.value = false
-  mode.value = 'create'
-  G.window._dashboardEditing = true
-  saveDashEditMode('create')
-  // Issue #407: 恢复草稿
-  const draft = restoreDashDraft(owner, name, 'create')
-  if (draft) {
-    if (draft.sceneName) createName.value = draft.sceneName
-    if (draft.sceneDesc) createDesc.value = draft.sceneDesc
-    if (draft.icon) createIcon.value = draft.icon
-    if (draft.prSubEnabled) createPrSub.value = true
-    applyDraftNodes(draft)
-  }
-  // Issue #307/#3943: 加载当前用户可操作的全部仓库（含未托管）
-  linkedRepoOptionsReady.value = false
-  API()
-    .get('/repos/member')
-    .then(function (d) {
-      linkedRepoOptions.value = (d && d.repos) || []
-      linkedRepoOptionsReady.value = true
-    })
-    .catch(function () {
-      linkedRepoOptions.value = []
-    })
-  // 分支列表
-  loadBranches(owner, name)
-  // 高级选项默认
-  advFields.value = []
-  linkedRepos.value = []
-  advWorkBranch.value = 'main'
-  // Issue #5137：新建分支面板/草稿/搜索词不能跨页面残留（场景详情 ↔ 新建场景共用一份状态，
-  // 不重置会让另一处一进来就是展开态，看着像「新建分支常驻开启」）。
-  resetNewBranchState()
-}
 function resetNewBranchState() {
   newBranchOpen.value = false
   newBranchName.value = ''
   newBranchRef.value = 'main'
 }
-function exitCreateMode() {
-  G.window._dashboardEditing = false
-  clearDashEditMode()
-  clearDashDraft(dashOwner.value, dashName.value, 'create')
-  app().nav('dash')
-}
-function saveCreateScene() {
-  if (!createName.value.trim()) {
-    app().showToast(t('please_input_scene_name'))
-    return
-  }
-  const hasFlowGraphSteps = !!(
-    editFlowGraph.value &&
-    Array.isArray(editFlowGraph.value.nodes) &&
-    editFlowGraph.value.nodes.some((n) => n && n.kind === 'agent_step' && n.enabled !== false)
-  )
-  if (!hasFlowGraphSteps) {
-    app().showToast('请至少在 Flow 画布中启用一个执行步骤')
-    return
-  }
-  // 高级选项先本地校验，避免场景创建成功后因配置项非法而留下孤儿场景。
-  const wb = advWorkBranch.value || 'main'
-  const cf = collectFields(advFields.value)
-  if (cf.error) {
-    app().showToast(cf.error)
-    return
-  }
-  const lr = collectLinkedRepos()
-  const createPayload = sceneCreatePayload({
-    name: createName.value.trim(),
-    description: createDesc.value.trim(),
-    nodes: [],
-    icon: createIcon.value,
-    prSubscriptionEnabled: createPrSub.value,
-    // Issue #5083：linked_repos 随 create 一并落库（create 路径已做权限/上限校验），
-    // 避免「场景已建、关联仓库丢失」；首个创建请求即携带，重试不会产生重复场景。
-    linkedRepos: lr,
-  })
-  createPayload.flow_graph = editFlowGraph.value
-  API()
-    .post('/scenes?repo=' + encodeURIComponent(dashOwner.value + '/' + dashName.value), createPayload)
-    .then(function (r) {
-      G.window._dashboardEditing = false
-      clearDashEditMode()
-      clearDashDraft(dashOwner.value, dashName.value, 'create')
-      // 关联仓库已随 create 写入，这里补工作分支/自定义字段。仍全量携带
-      // linked_repos，因为 advanced-options 是整体覆盖语义。
-      const advPromise =
-        wb || cf.fields.length
-          ? API().put(
-              '/scenes/' +
-                encodeURIComponent(r.scene_id) +
-                '/advanced-options?repo=' +
-                encodeURIComponent(dashOwner.value + '/' + dashName.value),
-              { work_branch: wb, custom_fields: cf.fields, linked_repos: lr }
-            )
-          : Promise.resolve()
-      advPromise
-        .then(function () {
-          const done = sceneCreateDoneTarget(r.scene_id, true)
-          app().showToast(t('scene_created'))
-          app().nav(done.view, done.sceneId || undefined)
-        })
-        .catch(function (e) {
-          // 场景已经创建成功：高级选项失败时跳转到已创建场景，禁止停留在新建页
-          // 重试再 POST 生成重复/孤儿场景。linked_repos 已随 create 落库，不会丢失。
-          app().showToast(t('save_failed', { msg: e?.detail?.message || e?.message || '' }))
-          const done = sceneCreateDoneTarget(r.scene_id, false)
-          app().nav(done.view, done.sceneId)
-        })
-    })
-    .catch((e) => {
-      // Issue #1564：技能 scope 冲突 → 按后端 400 violations[] 对节点标红，就地修正
-      const viols = (e && e.detail && e.detail.violations) || []
-      if (viols.length) {
-        resetScopeViolations(viols)
-        app().showToast(
-          (e.detail && e.detail.message) ||
-            t('skill_scope_mismatch') ||
-            t('dv2.skill_scope_fix')
-        )
-        return
-      }
-      app().showToast(t('save_failed', { msg: e.detail?.message || e.message }))
-    })
-}
-// Issue #1564：violations[] → 节点索引（node_id 优先，回退 node_tag）
 const scopeViolations = reactive({})
 function resetScopeViolations(list) {
   Object.keys(scopeViolations).forEach(function (k) {
@@ -3617,8 +2789,6 @@ function confirmSoulPick() {
     commitActiveFlowGraph(fg)
   }
   skillPanel.open = false
-  if (mode.value === 'create') saveCreateDraft()
-  else if (flowEditing.value) saveEditDraft(detail.value ? detail.value.id : '')
 }
 function collectLinkedRepos() {
   return linkedRepos.value
@@ -3627,25 +2797,51 @@ function collectLinkedRepos() {
 }
 function loadBranches(owner, name) {
   if (!owner || !name) return
+  const request = ++branchListRequest
+  const repo = canvasRepo()
+  const isCurrent = () => request === branchListRequest && repo === canvasRepo()
   branchesLoading.value = true
-  branchesError.value = ''
-  API()
-    .get('/scenes/branches/' + owner + '/' + name + branchQS(owner, name))
-    .then(function (b) {
-      branches.value = (b && b.branches) || []
+  API().post('/scenes/branch-canvases/reconcile?repo=' + encodeURIComponent(repo), {})
+    .then(function (result) {
+      if (!isCurrent() || !Array.isArray(result?.branches)) return
+      branchesError.value = ''
+      branches.value = result.branches
+      branchListComplete.value = result.truncated === false
+      defaultRepoBranch.value = result.default_branch || ''
+      for (const { id, branch } of result.deleted_canvases || []) {
+        if (savedCanvases.value[branch] && savedCanvases.value[branch].id !== id) continue
+        delete savedCanvases.value[branch]
+        delete homeBranchGraphs.value[branch]
+        editedBranches.delete(branch)
+      }
+      homeFlowDirty.value = editedBranches.size > 0
+      reconcileCanvasBranch()
     })
     .catch(function () {
-      branches.value = []
-      branchesError.value = 'load_failed'
+      if (isCurrent()) branchesError.value = 'load_failed'
     })
-    .then(function () {
-      branchesLoading.value = false
+    .finally(function () {
+      if (isCurrent()) branchesLoading.value = false
     })
 }
+
+function reconcileCanvasBranch() {
+  const tabs = homeBranchTabs.value
+  if (tabs.some(tab => tab.name === homeActiveBranch.value)) return
+  if (homeActiveBranch.value && !branchListComplete.value) return
+  if (tabs.length) switchHomeBranch(tabs[0].name)
+  else if (branchListComplete.value) homeActiveBranch.value = ''
+}
+
 function retryBranches() {
   const [owner, name] = resolveOwnerName(dashData.value || {})
   loadBranches(dashOwner.value || owner, dashName.value || name)
 }
+
+function refreshVisibleBranches() {
+  if (document.visibilityState === 'visible') retryBranches()
+}
+
 function createNewBranch() {
   if (!newBranchName.value.trim()) {
     app().showToast(t('branch_name_empty'))
@@ -3679,7 +2875,11 @@ function createNewBranch() {
     })
     .then(function (b) {
       branches.value = (b && b.branches) || []
-      advWorkBranch.value = newBranchName.value.trim()
+      const created = newBranchName.value.trim()
+      advWorkBranch.value = created
+      if (mode.value === 'list' && created) {
+        switchHomeBranch(created)
+      }
       newBranchName.value = ''
       newBranchOpen.value = false
     })
@@ -3713,9 +2913,11 @@ function loadLinkedBranches(i) {
         qs
     )
     .then(function (b) {
+      if (!linkedRepos.value.includes(lr) || normalizeLinkedRepoKey(lr.repoKey, linkedRepoOptions.value) !== repoKey) return
       lr.branches = (b && b.branches) || []
     })
     .catch(function () {
+      if (!linkedRepos.value.includes(lr) || normalizeLinkedRepoKey(lr.repoKey, linkedRepoOptions.value) !== repoKey) return
       const fb = linkedRepoBranchFallback(linkedRepoOptionsReady.value, opt)
       lr.branches = fb.branches
       if (fb.fallbackBranch && !lr.branch) lr.branch = fb.fallbackBranch
@@ -3832,8 +3034,6 @@ function pickSkill(skillName, skillKey) {
     }
   }
   skillPanel.open = false
-  if (mode.value === 'create') saveCreateDraft()
-  else if (flowEditing.value) saveEditDraft(detail.value ? detail.value.id : '')
 }
 // 关闭引擎弹窗内的场景筛选下拉（技能面板改弹窗后，技能不再需要 outside-click 关闭）
 function onDocClick(e) {
@@ -3875,9 +3075,7 @@ function closeSkillModal() {
 }
 
 // ═══ 未保存改动的离开守卫（2026-11-19）═══
-// 场景编辑态下的改动只在前端 + 本地草稿，直接点侧栏/返回离开既不落库也不提示，
 // 用户会以为「改了没生效」。这里包一层 app.nav：有未保存改动先弹确认；
-// 确认离开则丢弃草稿并退出编辑态（= 用户口径「自动清空改动退出编辑模式」）。
 const leaveDlg = reactive({ open: false, nextView: '', nextParam: undefined })
 const editBaseline = ref('')
 let _origNav = null
@@ -3907,7 +3105,6 @@ function installNavGuard() {
         leaveDlg.open = true
         return
       }
-      // 没改动 → 默认按「取消编辑」离开：退出编辑态并清掉草稿，再正常跳转（用户口径 2026-11-19）
       discardUnsavedEdit()
     }
     return _origNav.apply(a, arguments)
@@ -3924,9 +3121,7 @@ function stayEditing() {
 }
 function discardUnsavedEdit() {
   flowEditing.value = false
-  G.window._dashboardEditing = false
-  clearDashEditMode()
-  clearDashDraft(dashOwner.value, dashName.value, 'edit', detail.value ? detail.value.id : '')
+  workspaceState.dashboardEditing = false
   editBaseline.value = ''
   // 关掉可能开着的选择弹窗，避免它挂到下一个页面
   skillPanel.open = false
@@ -4170,25 +3365,19 @@ function confirmEnginePick() {
     commitActiveFlowGraph(fg)
   }
   closeEngineModal()
-  // Issue #407 R1: 引擎确认后同步保存草稿
-  if (mode.value === 'create') saveCreateDraft()
-  else if (flowEditing.value) saveEditDraft(detail.value ? detail.value.id : '')
 }
 
-// ═══ 场景详情页 ═══
+// ═══ 场景深链入口（融入主界面） ═══
 function loadSceneDetail(sceneId) {
-  mode.value = 'detail'
-  loaded.value = true // 组件重新 mount 后 loading 态复位（否则 !loaded 抢先渲染）
+  loaded.value = false
   detail.value = null
   detailError.value = ''
   flowEditing.value = false
-  // Issue #5137：进场景详情也复位「新建分支」展开态与搜索词，避免上一处残留。
   resetNewBranchState()
   const data = dashData.value || {}
   const [owner, name] = resolveOwnerName(data)
   dashOwner.value = owner
   dashName.value = name
-  // 恒请求权威 dashboard（不复用快照——陈旧快照会误判场景不存在）
   const dashPromise = API().get('/dashboard/' + owner + '/' + name)
   const pipeCfgPromise = API().get(
     '/scenes/with-pipeline?repo=' + encodeURIComponent(owner + '/' + name)
@@ -4196,54 +3385,36 @@ function loadSceneDetail(sceneId) {
   Promise.all([dashPromise, pipeCfgPromise])
     .then(function (results) {
       const [dashData2, scenesData] = results
-      // 场景判定「新鲜优先」
       const scenesList =
         scenesData.scenes && scenesData.scenes.length
-          ? // Issue #1566：整行透传（白名单会丢新字段，别再改回逐字段挑拣）
-            scenesData.scenes.map((s) => Object.assign({}, s, { scope: 'repo' }))
+          ? scenesData.scenes.map((s) => Object.assign({}, s, { scope: s.scope || 'repo' }))
           : dashData2._scenes || []
-      const scene = scenesList.find(function (s) {
+      const pMap = {}
+      ;(scenesData.scenes || []).forEach(function (s) {
+        if (s && s.id) pMap[s.id] = s.pipeline || {}
+      })
+      dashData2._scenes = scenesList
+      dashData2._pipelines = pMap
+      const hit = scenesList.find(function (s) {
         return s.id === sceneId
       })
-      if (!scene) {
-        detailError.value = t('dv2.scene_not_found')
-        return
+      if (hit) {
+        homeSelectedSceneId.value = hit.id
+        switchHomeBranch(hit.pipeline?.flow_graph?.active_branch || hit.work_branch)
       }
-      const scenePipeline = (scenesData.scenes || []).find(function (s) {
-        return s.id === sceneId
-      })
-      const pipeline = scenePipeline ? scenePipeline.pipeline : scenePipelines.value[sceneId] || {}
-      detail.value = scene
-      viewFlowGraph.value =
-        (pipeline && pipeline.flow_graph) || buildDefaultMultiLaneFlowGraph()
-      agents.value = dashData2.agents || []
-      agentEngines.value = dashData2.agent_engines || {}
-      // Issue #3508：加载场景引擎健康双指标（独立兜底，失败不阻塞详情渲染）
-      loadSceneEngineHealth(sceneId)
-      detailPrSub.value = !!scene.pr_subscription_enabled
-      dashData.value = dashData2
-      G.window._dashboardData = dashData2
-      // 高级选项加载
-      loadAdvancedOptions(sceneId, owner, name)
-      // Issue #461: 场景级访问地址（地球仪三态）
-      loadSceneDeployUrl(sceneId)
-      // 延迟加载相关流水线（Issue #1077-S：按场景独立查询 + 服务端分页，
-      // 不再从整仓最近 50 条里前端过滤——仓越忙本场景越容易看不全）
-      loadScenePipePage(sceneId, 0)
-      // Issue #407: 编辑模式自动恢复
-      const autoEdit = getDashEditMode()
-      if (autoEdit && autoEdit.mode === 'edit' && autoEdit.sceneId === sceneId) {
-        clearDashEditMode()
-        enterFlowEdit()
-      } else if (autoEdit && autoEdit.mode === 'edit') {
-        clearDashEditMode()
+      lastLoadedHomeSceneKey.value = ''
+      renderDash(dashData2)
+      loadHomeSceneExtras(homeActiveScene.value, true)
+      if (!hit && sceneId) {
+        app().showToast(t('dv2.scene_not_found'))
       }
     })
     .catch(function (e) {
-      detailError.value = t('load_failed') + ': ' + (e.message || '')
+      loadError.value = t('load_failed') + ': ' + (e.message || '')
+      loaded.value = true
     })
 }
-function loadAdvancedOptions(sceneId, owner, name) {
+function loadAdvancedOptions(sceneId, key, request) {
   // Issue #3943: 选项列表与高级选项串行汇总后再回填——避免高级选项先到、
   // linkedRepoOptions 尚未就绪时 loadLinkedBranches 把未托管仓库误判为托管。
   linkedRepoOptionsReady.value = false
@@ -4256,17 +3427,20 @@ function loadAdvancedOptions(sceneId, owner, name) {
       return null
     })
   const optionsReq = API()
-    .get('/scenes/' + sceneId + '/advanced-options?repo=' + encodeURIComponent(owner + '/' + name))
+    .get('/scenes/' + sceneId + '/advanced-options?repo=' + encodeURIComponent(canvasRepo()))
     .catch(function () {
       return null
     })
   // 分支
-  loadBranches(owner, name)
   Promise.all([reposReq, optionsReq]).then(function (res) {
+    if (!isCurrentAdvancedOptions(key, request)) return
     linkedRepoOptions.value = res[0] || []
     linkedRepoOptionsReady.value = res[0] != null
     const d = res[1]
-    if (!d) return
+    if (!d) {
+      advancedOptionsError.value = true
+      return
+    }
     detailWorkBranch.value = d.work_branch || 'main'
     advWorkBranch.value = d.work_branch || 'main'
     advFields.value = (d.custom_fields || []).map(function (f) {
@@ -4293,16 +3467,23 @@ function loadAdvancedOptions(sceneId, owner, name) {
       }
     })
     // 预填关联仓库分支
+    loadedAdvancedOptionsKey.value = key
     linkedRepos.value.forEach(function (lr, i) {
       if (lr.repoKey) loadLinkedBranches(i)
     })
   })
 }
 function saveAdvancedOptions() {
-  if (!advWorkBranch.value) {
+  if (!advancedOptionsReady.value) return
+  const key = advancedOptionsKey.value
+  const request = advancedOptionsRequest
+  const sceneId = homeActiveScene.value.id
+  const targetBranch = mode.value === 'list' ? (homeActiveBranch.value || advWorkBranch.value) : advWorkBranch.value
+  if (!targetBranch) {
     app().showToast(t('branch_required'))
     return
   }
+  advWorkBranch.value = targetBranch
   const cf = collectFields(advFields.value)
   if (cf.error) {
     app().showToast(cf.error)
@@ -4311,19 +3492,24 @@ function saveAdvancedOptions() {
   API()
     .put(
       '/scenes/' +
-        encodeURIComponent(detail.value.id) +
+        encodeURIComponent(sceneId) +
         '/advanced-options?repo=' +
-        encodeURIComponent(dashOwner.value + '/' + dashName.value),
+        encodeURIComponent(canvasRepo()),
       {
-        work_branch: advWorkBranch.value,
+        work_branch: targetBranch,
         custom_fields: cf.fields,
         linked_repos: collectLinkedRepos(),
       }
     )
     .then(function () {
+      if (!isCurrentAdvancedOptions(key, request)) return
+      if (detail.value) detail.value.work_branch = targetBranch
+      const item = (scenes.value || []).find((s) => s && detail.value && s.id === detail.value.id)
+      if (item) item.work_branch = targetBranch
       app().showToast(t('adv_options_saved'))
     })
     .catch(function (e) {
+      if (!isCurrentAdvancedOptions(key, request)) return
       app().showToast(e.detail?.message || e.message || '保存失败')
     })
 }
@@ -4331,71 +3517,6 @@ function saveAdvancedOptions() {
 // Save on blur: clicking outside the editor commits the value, same as Enter.
 // Enter already clears the editing flag, so the blur handler returns early and
 // never issues a second PUT for the same edit.
-function onInlineBlur(field) {
-  if (field === 'name') {
-    if (!inlineEdit.value) return
-  } else if (!inlineEditDesc.value) return
-  const val = (field === 'name' ? inlineName.value : inlineDesc.value).trim()
-  // A scene name may not be empty: discard the edit silently instead of
-  // submitting an invalid value or nagging the user with a toast on blur.
-  if (field === 'name' && !val) {
-    inlineEdit.value = false
-    return
-  }
-  saveInlineEdit(field)
-}
-function enterInlineEdit(field) {
-  if (field === 'name') {
-    inlineName.value = detail.value.display_name || detail.value.name || ''
-    inlineEdit.value = true
-  } else {
-    inlineDesc.value = detail.value.description || ''
-    inlineEditDesc.value = true
-  }
-}
-function saveInlineEdit(field) {
-  const trimmed = (field === 'name' ? inlineName.value : inlineDesc.value).trim()
-  if (field === 'name' && !trimmed) {
-    app().showToast(t('please_input_scene_name'))
-    return
-  }
-  if (field === 'name') inlineEdit.value = false
-  else inlineEditDesc.value = false
-  // 先取权威 pipeline nodes
-  API()
-    .get('/scenes/with-pipeline?repo=' + encodeURIComponent(dashOwner.value + '/' + dashName.value))
-    .then(function (d) {
-      const sc = (d.scenes || []).find(function (s) {
-        return s.id === detail.value.id
-      })
-      const payload = {}
-      if (sc && sc.pipeline && sc.pipeline.flow_graph) {
-        payload.flow_graph = sc.pipeline.flow_graph
-      }
-      if (field === 'name') payload.name = trimmed
-      else payload.description = trimmed
-      API()
-        .put(
-          '/scenes/' +
-            encodeURIComponent(detail.value.id) +
-            '?repo=' +
-            encodeURIComponent(dashOwner.value + '/' + dashName.value),
-          payload
-        )
-        .then(function () {
-          app().showToast(t('scene_saved'))
-          if (field === 'name') detail.value.display_name = trimmed
-          else detail.value.description = trimmed
-        })
-        .catch(function (err) {
-          app().showToast(t('save_failed', { msg: err.detail?.message || err.message }))
-        })
-    })
-    .catch(function (err) {
-      app().showToast(t('dv2.load_scene_failed') + (err.message || ''))
-    })
-}
-// PR 订阅
 function togglePrSubscription() {
   const newOn = !detailPrSub.value
   detailPrSub.value = newOn
@@ -4429,7 +3550,6 @@ function enterFlowEdit() {
   API()
     .get('/dashboard/' + dashOwner.value + '/' + dashName.value)
     .then(function (dashData2) {
-      G.window._dashboardData = dashData2
       agents.value = dashData2.agents || []
       agentEngines.value = dashData2.agent_engines || {}
       // Issue #3508：进入流程编辑时刷新引擎健康双指标
@@ -4445,14 +3565,9 @@ function enterFlowEdit() {
           const rawFg = (sc && sc.pipeline && sc.pipeline.flow_graph) || buildDefaultMultiLaneFlowGraph()
           editFlowGraph.value = JSON.parse(JSON.stringify(rawFg))
           activeFlowNodeTarget.value = null
-          // 基线 = 服务端当前形态；若随后恢复了草稿，diff 自然为「有未保存改动」
           editBaseline.value = editNodesSnapshot()
           flowEditing.value = true
-          G.window._dashboardEditing = true
-          saveDashEditMode('edit', detail.value.id)
-          // Issue #407: 恢复编辑草稿
-          const draft = restoreDashDraft(dashOwner.value, dashName.value, 'edit', detail.value.id)
-          if (draft) applyDraftNodes(draft)
+          workspaceState.dashboardEditing = true
         })
         .catch(function (e2) {
           // 流程数据取不到仍允许进编辑态（用默认 Flow 画布兜底），但要留痕
@@ -4460,7 +3575,7 @@ function enterFlowEdit() {
           editFlowGraph.value = buildDefaultMultiLaneFlowGraph()
           editBaseline.value = editNodesSnapshot()
           flowEditing.value = true
-          G.window._dashboardEditing = true
+          workspaceState.dashboardEditing = true
         })
     })
     .catch(_fail)
@@ -4485,11 +3600,9 @@ function saveSceneEdit() {
       savePayload
     )
     .then(function () {
-      G.window._dashboardEditing = false
+      workspaceState.dashboardEditing = false
       flowEditing.value = false
       editBaseline.value = ''
-      clearDashEditMode()
-      clearDashDraft(dashOwner.value, dashName.value, 'edit', detail.value.id)
       app().showToast(t('scene_saved'))
       // 重新加载详情（查看模式）
       loadSceneDetail(detail.value.id)
@@ -4515,195 +3628,20 @@ function saveSceneEdit() {
     })
 }
 function cancelSceneEdit() {
-  G.window._dashboardEditing = false
+  workspaceState.dashboardEditing = false
   flowEditing.value = false
   editBaseline.value = ''
-  clearDashEditMode()
-  clearDashDraft(dashOwner.value, dashName.value, 'edit', detail.value.id)
 }
 // 复制场景（Issue #402）
 function copySceneFromDetail() {
-  const sn = detail.value.display_name || detail.value.name || ''
-  copyDlg.name = (sn + '-copy').slice(0, 40)
+  if (!copyOptions.value.length) return app().showToast('没有可复制的工作流')
+  copyDlg.trigger = copyOptions.value[0].id
   copyDlg.open = true
 }
-function generateCopySceneName(want, existing) {
-  want = String(want || '')
-    .trim()
-    .slice(0, 40)
-  let finalName = want
-  if (existing[finalName]) {
-    for (let i = 2; i < 100; i++) {
-      const suf = String(i)
-      finalName = want.slice(0, 40 - suf.length) + suf
-      if (!existing[finalName]) break
-    }
-  }
-  return finalName
-}
 function doCopyScene() {
-  const scene = detail.value
-  const srcList = (dashData.value && dashData.value._scenes) || []
-  let src = srcList.find(function (s) {
-    return s && s.id === scene.id
-  })
-  if (!src) {
-    src = {
-      description: scene.description || '',
-      icon: '',
-      flow_graph: viewFlowGraph.value || buildDefaultMultiLaneFlowGraph(),
-      pr_subscription_enabled: scene.pr_subscription_enabled ? 1 : 0,
-      linked_repos: [],
-    }
-  }
-  // 引擎清洗（纯 Flow agent_step.config）
-  const okEng = {}
-  Object.keys(agentEngines.value || {}).forEach(function (ty) {
-    okEng[ty] = (agentEngines.value[ty] || []).map(function (e) {
-      return e && e.id
-    })
-  })
-  const rawFg =
-    (viewFlowGraph.value && Array.isArray(viewFlowGraph.value.nodes) && viewFlowGraph.value.nodes.length
-      ? viewFlowGraph.value
-      : src.flow_graph) || buildDefaultMultiLaneFlowGraph()
-  const copyFlowGraph = JSON.parse(JSON.stringify(rawFg))
-  let dropped = false
-  ;(copyFlowGraph.nodes || []).forEach(function (n) {
-    if (!n || n.kind !== 'agent_step') return
-    const fc = n.config || {}
-    const tag = fc.role || n.id || ''
-    const ok = okEng[tag] || []
-    const eids = (fc.engine_runtime_ids || []).filter(function (eid) {
-      return ok.some(function (oid) {
-        return oid == eid
-      })
-    })
-    if (eids.length !== (fc.engine_runtime_ids || []).length) dropped = true
-    fc.engine_runtime_ids = eids
-    const eidKeys = {}
-    eids.forEach(function (eid) {
-      eidKeys[String(eid)] = 1
-    })
-    const keptPrio = {}
-    Object.keys(fc.engine_priorities || {}).forEach(function (k) {
-      if (eidKeys[String(k)]) keptPrio[k] = fc.engine_priorities[k]
-    })
-    fc.engine_priorities = keptPrio
-    n.config = fc
-  })
-  // 名称冲突处理
-  const existing = {}
-  srcList.forEach(function (s) {
-    existing[(s.name || '').trim()] = 1
-    existing[(s.display_name || s.name || '').trim()] = 1
-  })
-  const want = (copyDlg.name || '').trim() || (scene.display_name || scene.name) + '-copy'
-  const finalName = generateCopySceneName(want.slice(0, 40), existing)
-  API()
-    .post('/scenes?repo=' + encodeURIComponent(dashOwner.value + '/' + dashName.value), {
-      name: finalName,
-      description: src.description || '',
-      scope: 'repo',
-      flow_graph: copyFlowGraph,
-      icon: src.icon || '',
-      pr_subscription_enabled: !!src.pr_subscription_enabled,
-      linked_repos: src.linked_repos || [],
-    })
-    .then(function (r) {
-      copyDlg.open = false
-      let msg = t('scene_copied')
-      if (dropped) msg += t('dv2.dropped_note')
-      app().showToast(msg)
-      app().nav('scene-detail-local', r.scene_id)
-    })
-    .catch(function (e) {
-      app().showToast(t('copy_failed', { msg: e.detail?.message || e.message }))
-    })
+  onHomeFlowUpdate(duplicateWorkflow(homeCanvasGraph.value, copyDlg.trigger))
+  copyDlg.open = false
 }
-// 删除场景
-function confirmDeleteScene(sceneId, sceneName) {
-  deleteDlg.id = sceneId
-  deleteDlg.name = sceneName
-  deleteDlg.open = true
-}
-function doDeleteScene() {
-  API()
-    .del(
-      '/scenes/' +
-        encodeURIComponent(deleteDlg.id) +
-        '?repo=' +
-        encodeURIComponent(dashOwner.value + '/' + dashName.value)
-    )
-    .then(function () {
-      G.window._dashboardEditing = false
-      deleteDlg.open = false
-      app().showToast(t('scene_deleted'))
-      app().nav('dash')
-    })
-    .catch(function (e) {
-      deleteDlg.open = false
-      app().showToast(t('delete_failed', { msg: e.detail?.message || e.message }))
-    })
-}
-// ═══ Issue #461: 场景级访问地址（地球仪三态） ═══
-function loadSceneDeployUrl(sceneId) {
-  if (!sceneId) return
-  API()
-    .get(
-      '/scenes/' +
-        encodeURIComponent(sceneId) +
-        '/deploy-url?repo=' +
-        encodeURIComponent(dashOwner.value + '/' + dashName.value)
-    )
-    .then(function (d) {
-      deployUrl.value = (d && d.deploy_url) || ''
-    })
-    .catch(function () {
-      deployUrl.value = ''
-    })
-}
-function startDeployUrlEdit() {
-  deployUrlDraft.value = deployUrl.value || ''
-  deployUrlEdit.value = true
-}
-function cancelDeployUrlEdit() {
-  deployUrlEdit.value = false
-}
-function saveDeployUrl() {
-  const v = (deployUrlDraft.value || '').trim()
-  if (v && !/^https?:\/\//i.test(v)) {
-    app().showToast(t('dv2.url_scheme_invalid'))
-    return
-  }
-  const sceneId = detail.value ? detail.value.id : ''
-  if (!sceneId) return
-  API()
-    .put(
-      '/scenes/' +
-        encodeURIComponent(sceneId) +
-        '/deploy-url?repo=' +
-        encodeURIComponent(dashOwner.value + '/' + dashName.value),
-      { deploy_url: v }
-    )
-    .then(function () {
-      deployUrl.value = v
-      deployUrlEdit.value = false
-      app().showToast(t('save'))
-    })
-    .catch(function (e) {
-      app().showToast((e && e.detail && e.detail.message) || (e && e.message) || '保存失败')
-    })
-}
-// 长按 600ms 进入编辑（桌面右键同样触发）
-function deployUrlPressStart() {
-  clearTimeout(deployUrlPressTimer)
-  deployUrlPressTimer = setTimeout(startDeployUrlEdit, 600)
-}
-function deployUrlPressEnd() {
-  clearTimeout(deployUrlPressTimer)
-}
-// ═══ 相关流水线（服务端按场景分页，Issue #1077-S） ═══
 const PIPE_SIZE = 10
 const scenePipeTotal = ref(0)
 const scenePipeActiveN = ref(0)
@@ -4858,8 +3796,8 @@ function jumpFromScenePipeline(p) {
     if (latestSeq) app().nav('event', latestSeq)
     return
   }
-  G.window._pendingIssueNumber = String(issueNum).replace(/^#/, '')
-  G.window._taskDetailFromScene = {
+  workspaceState.pendingIssueNumber = String(issueNum).replace(/^#/, '')
+  workspaceState.taskDetailFromScene = {
     sceneId: detail.value ? detail.value.id : '',
     latestSeq: latestSeq || '',
   }
@@ -4929,6 +3867,7 @@ function saveSceneRecommend() {
 onMounted(function () {
   // 引擎弹窗内的场景筛选下拉靠 outside-click 收起（技能面板已改弹窗，不再由这里关闭）
   document.addEventListener('click', onDocClick)
+  document.addEventListener('visibilitychange', refreshVisibleBranches)
   // #3355：节点插件中文名映射（installed ∪ 市场）
   installNavGuard()
   if (props.initialData) {
@@ -4936,7 +3875,7 @@ onMounted(function () {
     renderDash(props.initialData)
   } else if (props.initialDetailId) {
     // renderSceneDetailLocal(id) 契约：自加载
-    G.window._currentView = 'scene-detail-local'
+    workspaceState.view = 'scene-detail-local'
     loadSceneDetail(props.initialDetailId)
   } else {
     // 兜底：自加载 dashboard（通常 app.js 已注入 data）
@@ -4946,7 +3885,7 @@ onMounted(function () {
     if (repo) {
       Promise.all([
         API().get('/dashboard/' + repo.owner + '/' + repo.name),
-        API().get('/scenes?repo=' + encodeURIComponent(repo.owner + '/' + repo.name)),
+        API().get('/scenes/with-pipeline?repo=' + encodeURIComponent(repo.owner + '/' + repo.name)),
       ])
         .then(function (results) {
           const [dashData2, scenesData] = results
@@ -4963,11 +3902,27 @@ onMounted(function () {
     }
   }
 })
+watch([dashOwner, dashName], ([owner, name]) => {
+  if (owner && name) loadBranchCanvases()
+})
+
 onBeforeUnmount(function () {
   uninstallNavGuard()
   document.removeEventListener('click', onDocClick)
-  G.window._dashboardEditing = false
+  document.removeEventListener('visibilitychange', refreshVisibleBranches)
+  branchListRequest++
+  workspaceState.dashboardEditing = false
 })
+watch(
+  advancedOptionsKey,
+  () => {
+    if (mode.value === 'list') {
+      loadHomeSceneExtras(homeActiveScene.value, false)
+    }
+  },
+  { immediate: true, deep: true }
+)
+
 </script>
 
 <style scoped src="./dashboard/dashboard-view.css"></style>

@@ -542,6 +542,7 @@ async def _stop_feedback_reconcile() -> None:
 
 
 app = server_common.build_app(
+    defer_http_middleware=True,
     title="Grape Mgmt Server",
     version=CONTRACT_VERSION,
     lifespan=lifespan,
@@ -736,9 +737,7 @@ server_common.attach_frontend(app)
 # 与上方注册段重复的 import（sys/os/asyncio、ensure_python_version、FastAPI/Request、
 # 各路由模块、admin_router、git_repo_router、runtime_view_router）已删除——正是这些
 # 重复 import 让后来者能再写出第二套 include_router 循环，重复注册与重复 import 同源。
-from fastapi.middleware.cors import CORSMiddleware
 
-from src.domains.insight.observability import metrics_middleware, start_metrics_server, metrics_enabled
 
 from src.api.middleware import install_request_middleware
 
@@ -769,23 +768,7 @@ def _check_and_sync_templates() -> bool:
 
 im_engine = None
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# ===== Issue #3757：路由注册清单唯一性 =====
-# 本文件的用户面路由以 526 行起的单一清单为唯一事实源（append-only）；唯一性由装配
-# 末尾的 assert_route_registry_unique(app) 在启动期 fail-fast 校验。
-# [P0b B3] engines.router 已在上方单一清单内（584 行），此处不再重复挂载。
-
-metrics_middleware(app)
-
-if metrics_enabled():
-    start_metrics_server()
+server_common.attach_cors_and_metrics(app)
 
 # OTel HTTP spans（2026-11-05 MR-1）：LGTM Traces 接入，A 进程入口
 try:

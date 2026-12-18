@@ -116,6 +116,7 @@
 </template>
 
 <script setup>
+import { getApi } from '../lib/viewRuntime'
 import { ref, onMounted } from 'vue'
 const G = globalThis
 
@@ -176,7 +177,7 @@ function del(event) {
       confirmText: t('delete'),
       danger: true,
       onConfirm: function () {
-        G.API.deleteFeedback(item.value.id)
+        getApi().deleteFeedback(item.value.id)
           .then(function () {
             G.app.nav('my-feedback')
           })
@@ -195,7 +196,7 @@ onMounted(function () {
     loading.value = false
     return
   }
-  G.API.get('/feedback/mine?page=1&size=100')
+  getApi().get('/feedback/mine?page=1&size=100')
     .then(function (resp) {
       const items = resp.items || []
       for (let i = 0; i < items.length; i++) {

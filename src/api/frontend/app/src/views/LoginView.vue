@@ -118,6 +118,7 @@
 </template>
 
 <script setup>
+import { getApi } from '../lib/viewRuntime'
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 
 const G = window
@@ -208,7 +209,7 @@ function onProvidersEvent(ev) {
 function refreshProviders() {
   // 对账：服务端注入是首帧快照，运行时状态以 API 为准（配置可能在页面存活期变更）
   try {
-    const api = G.API
+    const api = getApi()
     if (api && api.get) {
       api.get('/auth/providers').then((d) => applyProviders(d && d.providers)).catch(() => {})
     }
@@ -219,8 +220,7 @@ function refreshProviders() {
 
 onMounted(() => {
   window.addEventListener('grape:oauth-providers', onProvidersEvent)
-  if (!providers.value.length) refreshProviders()
-  else refreshProviders()
+  if (!G.localStorage.getItem('token')) refreshProviders()
   // 语言包晚到 / 已就绪两种场景都刷一次 data-i18n 兜底（Vue 自身文案已渲染）
   if (G.I18N && G.I18N.applyI18nToDOM) setTimeout(() => G.I18N.applyI18nToDOM(), 0)
   const el = document.getElementById('loginUser')

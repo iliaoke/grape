@@ -233,7 +233,7 @@
                     <button
                       v-if="r.is_hosted"
                       class="project-card-btn project-card-btn-outline"
-                      @click.stop="selectRepo(r)"
+                      @click.stop="selectRepo(r.full_name, r.owner, r.name, r.repo_key)"
                     >
                       {{ t('repos.card.enter_project') }}→
                     </button>
@@ -507,6 +507,8 @@
 </template>
 
 <script setup>
+import { selectRepo } from '../lib/selectRepo'
+import { getApi } from '../lib/viewRuntime'
 // Batch 14 (repos): legacy shell lobby — renderSelectionShell/renderRepoSelection/renderRepos equivalent.
 // platformIcon SVG generator kept identical (brand color inline). selectRepo stays a window global
 // (app.js/scene-market/templates cross-call). Templates tab renders the TemplatesView child.
@@ -688,7 +690,7 @@ const createPlatformEmptyKey = computed(() => {
 })
 function loadPlatformLinks() {
   linkLoading.value = true
-  return G.API.get('/auth/platform-links')
+  return getApi().get('/auth/platform-links')
     .then((d) => {
       const payload = d || {}
       linkProviders.value = Array.isArray(payload.providers) ? payload.providers.slice() : []
@@ -765,7 +767,7 @@ function switchTab(tab) {
   if (tab === 'workspace') {
     activeTab.value = 'workspace'
     wsLoaded.value = false
-    G.API.get('/repos/member')
+    getApi().get('/repos/member')
       .then((d) => {
         const rs = d.repos || []
         const hosted = rs.filter((r) => r.is_hosted)
@@ -864,7 +866,7 @@ function loadProjects(opts) {
     projectsHint.value = ''
     projectsBroken.value = []
   }
-  G.API.get('/repos/member')
+  getApi().get('/repos/member')
     .then((d) => {
       repos.value = d.repos || []
       // 后端在"凭据坏了/过期/只读到缓存"时会带 hint + _credential_broken——
@@ -900,7 +902,7 @@ function goFixCredential() {
 }
 function refresh() {
   refreshing.value = true
-  G.API.post('/repos/sync')
+  getApi().post('/repos/sync')
     .then((d) => {
       repoPage.value = 0
       if (G.app._clearCachedReposData) G.app._clearCachedReposData()
@@ -942,7 +944,7 @@ function toggleFavorite(r, event) {
   if (!rk) return
   const next = !r.is_favorite
   const url = '/repos/favorite?repo_key=' + encodeURIComponent(rk)
-  const req = next ? G.API.put(url) : G.API.del(url)
+  const req = next ? getApi().put(url) : getApi().del(url)
   req
     .then((d) => {
       r.is_favorite = !!(d && d.is_favorite)
@@ -954,32 +956,6 @@ function toggleFavorite(r, event) {
       )
     })
 }
-function selectRepo(r) {
-  // 这里必须走 window 全局（app.js 定义）；裸调用会命中自己 → 无限递归，点了没反应
-  G.selectRepo(r.full_name, r.owner, r.name, r.repo_key)
-}
-function selectRepoGlobal(fullName, owner, name, repoKey) {
-  sessionStorage.setItem(
-    'currentRepo',
-    JSON.stringify({ fullName, owner, name, repoKey: repoKey || '' })
-  )
-  const sidebar = document.getElementById('sidebar')
-  const mainView = document.getElementById('mainView')
-  const tb = document.getElementById('tb')
-  const title = document.getElementById('pageTitle')
-  if (mainView) {
-    mainView.style.position = ''
-    mainView.style.inset = ''
-    mainView.style.zIndex = ''
-    mainView.style.display = 'flex'
-  }
-  if (sidebar) sidebar.style.display = 'flex'
-  if (tb) tb.style.display = 'flex'
-  if (title) title.textContent = t('app.nav.dashboard')
-  G.app.initSidebarRepos()
-  G.app.nav('dash')
-}
-
 function showBotCollaboratorPrompt(resp, fullName, owner, name, repoKey) {
   const botUser = resp.bot_username || ''
   const status = resp.bot_status || ''
@@ -1028,13 +1004,13 @@ function showBotCollaboratorPrompt(resp, fullName, owner, name, repoKey) {
         G.app.showToast(tOr('repos.bot.come_back', '在 GitHub 设置完成后，回来重新托管或刷新页面'))
       },
       onCancel() {
-        G.app.loadProfile().then(() => selectRepoGlobal(fullName, owner, name, repoKey))
+        G.app.loadProfile().then(() => selectRepo(fullName, owner, name, repoKey))
       },
     })
   } else {
     G.app.showToast(title + ': ' + message)
     if (inviteUrl) window.open(inviteUrl, '_blank')
-    G.app.loadProfile().then(() => selectRepoGlobal(fullName, owner, name, repoKey))
+    G.app.loadProfile().then(() => selectRepo(fullName, owner, name, repoKey))
   }
 }
 
@@ -1050,13 +1026,13 @@ function hostAndSelect(r, event) {
     // Issue #4962 联调：在组织上下文里托管，必须把目标组织显式带给 /repos/host，
     // 否则后端 _org_id 恒为空 → managed_repos.org_id=''，组织页永远看不到该仓库。
     const _hostOrgId = (typeof localStorage !== 'undefined' && localStorage.getItem('current_org_id')) || ''
-    G.API.post(url, _hostOrgId ? { full_name: fullName, org_id: _hostOrgId } : { full_name: fullName })
+    getApi().post(url, _hostOrgId ? { full_name: fullName, org_id: _hostOrgId } : { full_name: fullName })
       .then((rr) => {
         if (rr.bot_collaborator_needed) {
           showBotCollaboratorPrompt(rr, fullName, owner, name, repoKey)
         } else {
           G.app.showToast(t('repos.sync.host_success'))
-          G.app.loadProfile().then(() => selectRepoGlobal(fullName, owner, name, repoKey))
+          G.app.loadProfile().then(() => selectRepo(fullName, owner, name, repoKey))
         }
       })
       .catch((e) => {
@@ -1125,7 +1101,7 @@ function repairHostFor(r) {
   // 同名仓跨平台隔离：带上平台，后端不再按候选集猜是哪一行的托管要修
   const _prov = providerFromRepoKey(r.repo_key || '')
   const _q = _prov ? '?provider=' + encodeURIComponent(_prov) : ''
-  G.API.post('/repos/' + r.owner + '/' + r.name + '/repair-host' + _q, {})
+  getApi().post('/repos/' + r.owner + '/' + r.name + '/repair-host' + _q, {})
     .then((d) => {
       repairingRepo.value = ''
       if (d && d.status === 'ok') {
@@ -1179,7 +1155,7 @@ function bindByToken() {
   const token = (bindModal.token || '').trim()
   if (!r || !token || bindModal.submitting) return
   bindModal.submitting = true
-  G.API.put(_bindUrl('bot-token', r), { bot_token: token })
+  getApi().put(_bindUrl('bot-token', r), { bot_token: token })
     .then(_afterBind)
     .catch((e) => {
       bindModal.submitting = false
@@ -1191,7 +1167,7 @@ function bindByHostUser() {
   const r = bindModal.repo
   if (!r || bindModal.submitting) return
   bindModal.submitting = true
-  G.API.put(_bindUrl('host-user', r), {})
+  getApi().put(_bindUrl('host-user', r), {})
     .then(_afterBind)
     .catch((e) => {
       bindModal.submitting = false
@@ -1213,7 +1189,7 @@ function unhostRepo(repoOrName, event) {
     unhostingRepo.value = _id
     // 同名仓跨平台隔离：一定把带前缀 repo_key 带上，否则后端只能按默认平台/候选集猜，
     // 可能把另一个平台的同名仓解绑
-    G.API.post('/repos/remove', {
+    getApi().post('/repos/remove', {
       full_name: fullName,
       repo_key: _rk,
       provider: providerFromRepoKey(_rk),
@@ -1231,30 +1207,7 @@ function unhostRepo(repoOrName, event) {
           const wasCurrent = cur && ((_rk && cur.repoKey === _rk) || (!_rk && cur.fullName === fullName))
           if (wasCurrent) sessionStorage.removeItem('currentRepo')
           G.app.initSidebarRepos()
-          G.API.get('/repos/managed').then((md) => {
-            const remaining = md.repos || []
-            const sidebar = document.getElementById('sidebar')
-            const tb = document.getElementById('tb')
-            const mv = document.getElementById('mainView')
-            const title = document.getElementById('pageTitle')
-            if (wasCurrent || remaining.length === 0) {
-              G.API.get('/repos/member').then((d) => {
-                if (sidebar) sidebar.style.display = 'none'
-                if (tb) tb.style.display = 'none'
-                if (mv) {
-                  mv.style.display = 'flex'
-                  mv.style.position = 'fixed'
-                  mv.style.inset = '0'
-                  mv.style.zIndex = '100'
-                }
-                if (title) title.textContent = t('repos.unhost.select_repo')
-                G.window.renderRepoSelection((d && d.repos) || [])
-              })
-            } else {
-              if (title) title.textContent = t('repos.unhost.select_repo')
-              G.window.renderRepos()
-            }
-          })
+          G.app.goToRepos()
         })
       })
       .catch((e) => {
@@ -1322,7 +1275,7 @@ function loadCreateTargets(provider) {
   // Issue #3580：GitLab 实例可建仓在组/子组 → 空间下拉；其它平台返回空 = 只有个人空间
   if (!provider) return
   createModal.spaceLoading = true
-  G.API.get('/repos/create-targets?provider=' + encodeURIComponent(provider))
+  getApi().get('/repos/create-targets?provider=' + encodeURIComponent(provider))
     .then((d) => {
       if (createModal.provider !== provider) return      // 期间切了平台，丢弃迟到响应
       createModal.spaces = (d && d.spaces) || []
@@ -1348,7 +1301,7 @@ function submitCreate() {
   if (createModal.submitting) return
   createModal.submitting = true
   const _space = (createModal.space || '').trim()
-  G.API.get('/repos/check-name?name=' + encodeURIComponent(name)
+  getApi().get('/repos/check-name?name=' + encodeURIComponent(name)
     + '&provider=' + encodeURIComponent(createModal.provider)
     + '&owner=' + encodeURIComponent(_space))
     .then((check) => {
@@ -1357,7 +1310,7 @@ function submitCreate() {
         G.app.showToast(t('repos.create.err_exists', { name: check.full_name }))
         return
       }
-      G.API.post(
+      getApi().post(
         '/repos/create',
         {
           name,
@@ -1378,7 +1331,7 @@ function submitCreate() {
           // 新仓库可能让平台集合同步（PAT/绑定状态刷新）——重拉链接，保持选择区准确
           loadPlatformLinks()
           // R13.1: partial refresh — force sync then re-render list (no full reload)
-          G.API.post('/repos/sync')
+          getApi().post('/repos/sync')
             .then((d) => {
               const rs = (d && d.repos) || []
               try {
@@ -1393,7 +1346,7 @@ function submitCreate() {
               repos.value = rs
             })
             .catch(() => {
-              G.API.get('/repos/member')
+              getApi().get('/repos/member')
                 .then((d) => {
                   repos.value = (d && d.repos) || []
                 })
@@ -1460,7 +1413,6 @@ onMounted(() => {
 })
 
 defineExpose({
-  selectRepoGlobal,
   hostAndSelect,
   unhostRepo,
   openCreateModal,

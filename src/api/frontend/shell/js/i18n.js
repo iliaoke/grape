@@ -33,7 +33,7 @@ var I18N = (function () {
     'common', 'app', 'settings', 'knowledge', 'skills',
     'chat', 'events', 'agents', 'pipeline', 'runtimes',
     'tasks', 'issues', 'repos', 'dashboard', 'observability', 'templates',
-    'organizations', 'autopilot', 'admin', 'plugins', 'sandbox'
+    'organizations', 'autopilot', 'admin', 'sandbox'
   ];
 
   var _currentLang = DEFAULT_LANG;
@@ -679,14 +679,29 @@ var I18N = (function () {
     return DEFAULT_LANG;
   }
 
-  // ── loadPacks(lang): async fetch 15 JSON packs for a language ──
-  // 注意：hotfix简化实现，部分包失败时标记语言未加载
-  // 用户切换到其他语言再切回来时重拉全部15个包；或点击当前语言按钮触发重试（selectLang 早退判断检查 isLangLoaded）
-  // 不做单包增量重试；存在极端场景：某个包永久404会反复触发全量请求，后续迭代可优化
   function loadPacks(lang) {
     if (!SUPPORTED.indexOf || SUPPORTED.indexOf(lang) < 0) lang = DEFAULT_LANG;
     if (_loadedLangs[lang]) return Promise.resolve({failed: 0, total: 0, cached: true});
 
+    var bundle = typeof __GRAPE_LOCALES__ !== 'undefined' && __GRAPE_LOCALES__[lang];
+    if (!bundle) return loadSeparatePacks(lang);
+    var controller = new AbortController();
+    var timer = setTimeout(function () { controller.abort(); }, 15000);
+    return fetch(bundle, { signal: controller.signal }).then(function (response) {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.json();
+    }).then(function (data) {
+      if (!MODULES.every(function (key) { return data[key]; })) throw new Error('Incomplete locale bundle');
+      _packs[lang] = data;
+      _loadedLangs[lang] = true;
+      applyI18nToDOM();
+      return {failed: 0, total: MODULES.length};
+    }).catch(function () {
+      return loadSeparatePacks(lang);
+    }).finally(function () { clearTimeout(timer); });
+  }
+
+  function loadSeparatePacks(lang) {
     var base = '/static/locales/' + lang + '/';
     var ver = _cacheVer ? '?v=' + _cacheVer : '';
     var failedCount = 0;
@@ -875,12 +890,12 @@ var I18N = (function () {
     if (!view || typeof app === 'undefined' || !app.nav) return true;  // 无视图不算失败
 
     // For settings page, preserve the active sub-tab across re-render
-    if (view === 'settings' && typeof renderSettings === 'function') {
+    if (view === 'settings' && window.grapeWorkspace) {
       try {
         var activeTab = document.querySelector('.stabs a.ac');
         var tabId = activeTab ? (activeTab.getAttribute('onclick') || '').match(/'([^']+)'/) : null;
         var savedTab = tabId ? tabId[1] : null;
-        renderSettings(savedTab || 'gitcode');
+        window.grapeWorkspace.renderSettings(savedTab || 'gitcode');
         return true;
       } catch (e) {
         console.warn('[i18n] _rerenderCurrentPage renderSettings failed:', e.message);
@@ -889,12 +904,12 @@ var I18N = (function () {
     }
 
     // For account page, preserve the active sub-tab across re-render
-    if (view === 'account' && typeof renderAccount === 'function') {
+    if (view === 'account' && window.app) {
       try {
         var acctTab = document.querySelector('.stabs a.ac');
         var acctTabId = acctTab ? (acctTab.getAttribute('onclick') || '').match(/'([^']+)'/) : null;
         var savedAcctTab = acctTabId ? acctTabId[1] : null;
-        renderAccount(savedAcctTab || 'profile');
+        window.app.nav('account', savedAcctTab || 'profile');
         return true;
       } catch (e) {
         console.warn('[i18n] _rerenderCurrentPage renderAccount failed:', e.message);
@@ -1036,6 +1051,7 @@ var I18N = (function () {
 
   // ── _initialized: prevent duplicate init calls ──
   var _initialized = false;
+  var _initialLoad;
 
   // ── _deepMerge(target, source): recursively merge source into target ──
   function _deepMerge(target, source) {
@@ -1052,7 +1068,7 @@ var I18N = (function () {
 
   // ── init(cacheVer): synchronous init with inline packs + boost, then async load full packs ──
   function init(cacheVer) {
-    if (_initialized) return;
+    if (_initialized) return _initialLoad;
     _initialized = true;
     _cacheVer = cacheVer || '';
 
@@ -1080,18 +1096,17 @@ var I18N = (function () {
     // 3. Apply DOM translations immediately (inline packs + boost cover critical UI)
     applyI18nToDOM();
 
-    // 4. Async load full packs for current language (fills in keys not in boost)
-    loadPacks(_currentLang).then(function () {
-      // Re-apply after full packs load to cover keys not in boost
-      applyI18nToDOM();
-      // Also load default language packs for fallback (if different)
-      if (_currentLang !== DEFAULT_LANG) {
-        loadPacks(DEFAULT_LANG);
-      }
-    }).catch(function () {});
+    // A partial load can start the app while remaining eligible for a language retry.
+    _initialLoad = loadPacks(_currentLang);
+    _initialLoad.then(function () {
+      if (_currentLang !== DEFAULT_LANG) return loadPacks(DEFAULT_LANG);
+    }).catch(function (error) {
+      console.warn('[i18n] Language initialization failed', error);
+    });
 
     // Set cookie to match detected language (ensures server-side consistency)
     _setCookie(STORAGE_KEY, _currentLang, 31536000, '/');
+    return _initialLoad;
   }
 
   // ── isLangLoaded(lang): check if language packs are fully loaded ──

@@ -590,6 +590,9 @@
 </template>
 
 <script setup>
+import { workspaceState } from '../lib/workspaceState'
+import { getApi, useViewTimers } from '../lib/viewRuntime'
+const viewTimers = useViewTimers()
 import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
 import SceneCard from './SceneCard.vue'
 import SceneFlowCanvas from '@/components/SceneFlowCanvas.vue'
@@ -789,7 +792,7 @@ function loadList() {
   if (q.value) qs += '&q=' + encodeURIComponent(q.value)
   if (activeL1.value) qs += '&cat_l1_id=' + activeL1.value
   if (activeL2.value) qs += '&cat_l2_id=' + activeL2.value
-  G.API.get('/scenes/market' + qs)
+  getApi().get('/scenes/market' + qs)
     .then(function (d) {
       if (stale()) return
       scenes.value = d.scenes || []
@@ -804,7 +807,7 @@ function loadList() {
     })
 }
 function stale() {
-  return G.window._currentView !== 'scene-market:' + activeScope.value
+  return workspaceState.view !== 'scene-market:' + activeScope.value
 }
 
 function loadFeatured() {
@@ -812,7 +815,7 @@ function loadFeatured() {
     featured.value = []
     return
   }
-  G.API.get('/scenes/market?sort=latest&limit=4&featured_only=1&scope=official')
+  getApi().get('/scenes/market?sort=latest&limit=4&featured_only=1&scope=official')
     .then(function (d) {
       if (!stale()) featured.value = d.scenes || []
     })
@@ -823,7 +826,7 @@ function loadFeatured() {
 
 function loadCategories() {
   if (cats.value.length) return
-  G.API.get('/scenes/market/categories')
+  getApi().get('/scenes/market/categories')
     .then(function (d) {
       if (!stale()) {
         cats.value = d.categories || []
@@ -838,7 +841,7 @@ function loadMarket() {
   total.value = 0
   featured.value = []
   listLoading.value = true
-  G.window._currentView = 'scene-market:' + activeScope.value
+  workspaceState.view = 'scene-market:' + activeScope.value
   loadCategories()
   loadFeatured()
   loadList()
@@ -851,7 +854,7 @@ function setMarketScope(scope) {
   activeL1.value = 0
   activeL2.value = 0
   featured.value = []
-  G.window._currentView = 'scene-market:' + scope
+  workspaceState.view = 'scene-market:' + scope
   if (scope === 'repo' && !currentRepoFullName()) {
     scenes.value = []
     total.value = 0
@@ -1004,7 +1007,7 @@ function setDetailTab(tab) {
 function loadPractices(id) {
   if (!id) return
   practiceLoading.value = true
-  G.API.get('/scenes/market/' + id + '/practices?page=1&page_size=20')
+  getApi().get('/scenes/market/' + id + '/practices?page=1&page_size=20')
     .then(function (d) {
       if (String(detailId.value) !== String(id)) return
       practices.value = d.practices || []
@@ -1019,7 +1022,7 @@ function loadPractices(id) {
     })
 }
 function onReaction(s, value) {
-  G.API.post('/scenes/market/' + s.id + '/reaction', { value: value })
+  getApi().post('/scenes/market/' + s.id + '/reaction', { value: value })
     .then(function (r) {
       s.reaction = r
       s.like_count = r.up || 0
@@ -1049,7 +1052,7 @@ function submitShare() {
     return
   }
   shareCtx.busy = true
-  G.API.post('/scenes/market/' + detailId.value + '/practices', {
+  getApi().post('/scenes/market/' + detailId.value + '/practices', {
     title: title,
     description: (shareCtx.description || '').trim(),
     how: how,
@@ -1083,7 +1086,7 @@ function submitWish() {
     return
   }
   wishCtx.busy = true
-  G.API.post('/scenes/market/wishes', {
+  getApi().post('/scenes/market/wishes', {
     scene_name: sceneName,
     problem: problem,
     expected_flow: (wishCtx.expected_flow || '').trim(),
@@ -1103,7 +1106,7 @@ function submitWish() {
 function openDetail(id) {
   const normalized = normalizeDetailId(id)
   if (!normalized) return
-  G.window._currentView = 'scene-detail'
+  workspaceState.view = 'scene-detail'
   detailId.value = normalized
   detailLoading.value = true
   detailError.value = ''
@@ -1123,14 +1126,14 @@ function loadDetailData(id) {
   detailTab.value = 'ov'
   practices.value = []
   practiceLoaded.value = false
-  G.API.get('/scenes/market/' + id)
+  getApi().get('/scenes/market/' + id)
     .then(function (d) {
-      if (G.window._currentView !== 'scene-detail') return
+      if (workspaceState.view !== 'scene-detail') return
       detail.value = d
       detailLoading.value = false
     })
     .catch(function (e) {
-      if (G.window._currentView !== 'scene-detail') return
+      if (workspaceState.view !== 'scene-detail') return
       const status = Number((e && e.status) || 0)
       detailError.value = (e && e.message) || ''
       detailErrorStatus.value = status
@@ -1159,7 +1162,7 @@ function backToMarket() {
 // ── 点赞（与详情共用三态 reaction，保持一人一票/互斥）──
 function onLike(s) {
   var value = s.liked_by_me ? 0 : 1
-  G.API.post('/scenes/market/' + s.id + '/reaction', { value: value })
+  getApi().post('/scenes/market/' + s.id + '/reaction', { value: value })
     .then(function (r) {
       s.reaction = r
       s.liked_by_me = r.mine === 1
@@ -1248,7 +1251,7 @@ function repoFullOf(owner, repoName) {
 }
 function fetchSceneNames(owner, repoName, cb) {
   var forSceneId = applyCtx.sceneId
-  G.API.get('/scenes?repo=' + encodeURIComponent(repoFullOf(owner, repoName)))
+  getApi().get('/scenes?repo=' + encodeURIComponent(repoFullOf(owner, repoName)))
     .then(function (d) {
       // 代次校验：快速切换场景时，上一轮的名单不得套到当前场景
       if (!applyCtx.open || applyCtx.sceneId !== forSceneId) return
@@ -1295,7 +1298,7 @@ function showApplyModal(s, owner, repoName, sceneName, isHwCloudScene) {
     }
   })
   // 加载分支列表
-  G.API.get('/scenes/branches/' + owner + '/' + repoName)
+  getApi().get('/scenes/branches/' + owner + '/' + repoName)
     .then(function (b) {
       if (!applyCtx.open) return
       applyCtx.branches = b && b.branches && b.branches.length ? b.branches : [{ name: 'main' }]
@@ -1312,7 +1315,7 @@ function showApplyModal(s, owner, repoName, sceneName, isHwCloudScene) {
     })
   // 华为云场景：注入 AK/SK 只读配置项
   if (isHwCloudScene) {
-    G.API.get('/settings/credentials')
+    getApi().get('/settings/credentials')
       .then(function (credData) {
         var hw = (credData && credData.huawei_cloud) || {}
         addField('HUAWEICLOUD_SDK_AK', hw.ak || '', { readOnlyKey: true })
@@ -1370,13 +1373,13 @@ function createBranch() {
     G.app.showToast(td2('dashboard.branch_name_empty') || '分支名不能为空')
     return
   }
-  G.API.post('/scenes/branches/' + applyCtx.owner + '/' + applyCtx.repoName, {
+  getApi().post('/scenes/branches/' + applyCtx.owner + '/' + applyCtx.repoName, {
     branch_name: branchName,
     refs: refs,
   })
     .then(function () {
       G.app.showToast(td2('dashboard.branch_created') || '分支已创建')
-      return G.API.get('/scenes/branches/' + applyCtx.owner + '/' + applyCtx.repoName)
+      return getApi().get('/scenes/branches/' + applyCtx.owner + '/' + applyCtx.repoName)
     })
     .then(function (b) {
       applyCtx.branches = (b && b.branches) || []
@@ -1494,7 +1497,7 @@ function doApplyScene(sceneId, owner, repoName, workBranch, customFields, sceneD
         G.app.nav('dash')
         return null
       }
-      return G.API.put(
+      return getApi().put(
         '/scenes/' +
           encodeURIComponent(sceneIdLocal) +
           '/advanced-options?repo=' +
@@ -1542,7 +1545,7 @@ function doApplyScene(sceneId, owner, repoName, workBranch, customFields, sceneD
     })
 }
 function selectRepoAndNav(fullName) {
-  return G.API.get('/repos/managed')
+  return getApi().get('/repos/managed')
     .then(function (d) {
       var repos = d.repos || []
       // 统一走 shell 的仓库下拉渲染：组织仓库只显示「组织仓库」，普通仓库按平台分组。
@@ -1614,16 +1617,16 @@ function doExperience(sceneId) {
   }
   setProgress(EXP_STEPS[0].pct, stepText(EXP_STEPS[0]))
   step = 1
-  clearInterval(expTimer)
-  expTimer = setInterval(function () {
+  viewTimers.stop(expTimer)
+  expTimer = viewTimers.start(function () {
     if (step < EXP_STEPS.length) {
       setProgress(EXP_STEPS[step].pct, stepText(EXP_STEPS[step]))
       step++
     }
   }, 5000)
-  G.API.post('/scenes/market/' + sceneId + '/experience', {}, 300000)
+  getApi().post('/scenes/market/' + sceneId + '/experience', {}, 300000)
     .then(function (r) {
-      clearInterval(expTimer)
+      viewTimers.stop(expTimer)
       setProgress(100, G.I18N.t('templates.progress_done') || '完成')
       expModal.done = true
       if (r.message) G.app.showToast(r.message)
@@ -1634,7 +1637,7 @@ function doExperience(sceneId) {
       }, 800)
     })
     .catch(function (e) {
-      clearInterval(expTimer)
+      viewTimers.stop(expTimer)
       if (e && e.status === 409) {
         expModal.open = false
         showConflict(e.message, e.detail && e.detail.full_name)
@@ -1649,17 +1652,17 @@ function doExperience(sceneId) {
     })
 }
 function cancelExperience() {
-  if (!expModal.done) clearInterval(expTimer)
+  if (!expModal.done) viewTimers.stop(expTimer)
   expModal.open = false
 }
 onBeforeUnmount(function () {
-  clearInterval(expTimer)
+  viewTimers.stop(expTimer)
 })
 
 onMounted(function () {
   if (detailId.value) {
     // renderSceneDetail 入口路径：直接进详情（须先设 _currentView，否则 stale 守卫会丢弃加载结果）
-    G.window._currentView = 'scene-detail'
+    workspaceState.view = 'scene-detail'
     detailLoading.value = true
     detailError.value = ''
     loadDetailData(detailId.value)
@@ -1671,7 +1674,7 @@ onMounted(function () {
     if (e.state && e.state.view === 'scene-detail' && e.state.param != null) {
       const normalized = normalizeDetailId(e.state.param)
       if (!normalized) return
-      G.window._currentView = 'scene-detail'
+      workspaceState.view = 'scene-detail'
       detailId.value = normalized
       detailLoading.value = true
       loadDetailData(detailId.value)

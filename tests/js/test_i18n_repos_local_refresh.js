@@ -108,14 +108,11 @@ function testReposBranchBeforeNavFallback() {
   console.log('  PASS: T8 i18n.js repos 分支在 app.nav fallback 之前');
 }
 
-// ── T9: index.html 版本号 bump ──
-function testVersionBumped() {
-  // 版本随迭代 bump（2026-10-28 i18n 20261028-1 / app 195）——只锁带版本号，不锁具体值
-  assert.ok(/i18n\.js\?v=\d[\w-]*/.test(INDEX_HTML),
-    'index.html 应带 i18n.js 版本号');
-  assert.ok(/js\/app\.js\?v=\d+/.test(INDEX_HTML),
-    'index.html 应带 app.js 版本号');
-  console.log('  PASS: T9 index.html 版本号 bump');
+function testShellScripts() {
+  const assertShellScript = require('./assert_shell_script');
+  assertShellScript(INDEX_HTML, 'i18n');
+  assertShellScript(INDEX_HTML, 'app');
+  console.log('  PASS: T9 script hashes');
 }
 
 // ── T10: _rerenderReposView 未绑定时走引导页 ──
@@ -148,7 +145,7 @@ testRerenderReposViewCallsRender();
 testRerenderReposViewExported();
 testI18nRerenderReposView();
 testReposBranchBeforeNavFallback();
-testVersionBumped();
+testShellScripts();
 testUnboundGoesToBindingGuide();
 testFallbackToGoToRepos();
 console.log('\n11 passed, 0 failed');

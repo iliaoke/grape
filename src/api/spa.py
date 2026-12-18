@@ -15,8 +15,8 @@ import re
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from src.api.static_assets import admin_response, mount_frontend_assets
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import ClientDisconnect
 
 # Issue #3395：前端功能开关单一下发源（shell HTML 注入 window.__FEATURES__）
@@ -96,52 +96,9 @@ def install_spa_routes(app: FastAPI) -> None:
     if "community_uploads" not in _mounted:
         app.mount("/static/community_uploads", StaticFiles(directory=_COMMUNITY_UPLOAD_DIR), name="community_uploads")
 
-    # Vue refactor: static root moved to frontend/shell (phase 1); keep serving under /static
-    # Issue #4338：/static/js 单独挂转译产物（shell-dist/js），必须先于 /static 挂载
-    # （Starlette 按注册顺序匹配，更长的前缀先命中）；其它资源仍走 shell/。
-    from src.api.frontend_assets import resolve_frontend_static_dirs
-    STATIC_DIR, STATIC_JS_DIR = resolve_frontend_static_dirs(_api_dir)
+    STATIC_DIR, read_shell = mount_frontend_assets(app, _api_dir)
     if not os.path.isdir(STATIC_DIR):
         return
-
-    if STATIC_JS_DIR and "static_js" not in _mounted:
-        app.mount("/static/js", StaticFiles(directory=STATIC_JS_DIR), name="static_js")
-
-    if "static" not in _mounted:
-        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-
-    # Vue refactor (phase 1): serve new Vue app build output under /static-vue/
-    # (approved Gate 0 option A). Temporary mount — removed when migration completes.
-    _VUE_DIST_DIR = os.path.join(_api_dir, "frontend", "static-dist")
-    if os.path.isdir(_VUE_DIST_DIR) and "static_vue" not in _mounted:
-        class _VueSPAStaticFiles(StaticFiles):
-            """StaticFiles with history-mode fallback: 只吞 404，其余异常必须上抛。
-
-            M-1（架构守护）：与 server_common._VueSPAStaticFiles 语义对齐 —— 真实 5xx
-            被伪装成 200 HTML 会毁掉故障定位（INFO-3 原形态）。
-            """
-            async def get_response(self, path, scope):
-                from starlette.exceptions import HTTPException as _HTTPExc
-                from starlette.responses import FileResponse as _FR
-                try:
-                    return await super().get_response(path, scope)
-                except _HTTPExc as exc:
-                    if exc.status_code != 404:
-                        raise
-                    resp = _FR(os.path.join(_VUE_DIST_DIR, "index.html"))
-                    resp.headers["Cache-Control"] = "no-cache, must-revalidate"
-                    return resp
-        app.mount("/static-vue", _VueSPAStaticFiles(directory=_VUE_DIST_DIR, html=True), name="static_vue")
-
-    # Static assets: allow browser caching with ETag revalidation.
-    class NoCacheStaticMiddleware(BaseHTTPMiddleware):
-        async def dispatch(self, request, call_next):
-            resp = await call_next(request)
-            if request.url.path.startswith("/static/"):
-                resp.headers["Cache-Control"] = "no-cache, must-revalidate"
-            return resp
-
-    app.add_middleware(NoCacheStaticMiddleware)
 
     from src.domains.mgmt.auth.email_service import is_email_configured as _is_email_configured
 
@@ -305,8 +262,7 @@ document.documentElement.classList.remove('i18n-loading');})();
         return html
 
     def _serve_auth_page(filename: str) -> HTMLResponse:
-        with open(os.path.join(STATIC_DIR, filename), 'r', encoding='utf-8') as f:
-            html = f.read()
+        html = read_shell(filename)
         html = _inject_email_configured(html)
         return HTMLResponse(html, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
@@ -337,8 +293,7 @@ document.documentElement.classList.remove('i18n-loading');})();
         return full if os.path.isfile(full) else None
 
     def _spa_response():
-        with open(os.path.join(STATIC_DIR, "index.html"), 'r', encoding='utf-8') as f:
-            html = f.read()
+        html = read_shell("index.html")
         html = _inject_email_configured(html)
         return HTMLResponse(html, headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"})
 
@@ -452,8 +407,7 @@ document.documentElement.classList.remove('i18n-loading');})();
         if path == "admin" or path.startswith("admin/"):
             _admin_html = os.path.join(STATIC_DIR, "admin.html")
             if os.path.isfile(_admin_html):
-                return FileResponse(_admin_html,
-                                    headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+                return admin_response(read_shell)
         return _spa_response()
 
     # SPA catch-all 延迟注册（不拦截 /health /healthz 等系统端点）
@@ -465,9 +419,7 @@ document.documentElement.classList.remove('i18n-loading');})();
             raise HTTPException(status_code=404)
         _admin_html = os.path.join(STATIC_DIR, "admin.html")
         if os.path.isfile(_admin_html):
-            resp = FileResponse(_admin_html)
-            resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-            return resp
+            return admin_response(read_shell)
         raise HTTPException(status_code=404, detail="admin.html not found")
 
     @_spa_get(app, "/account", include_in_schema=False)

@@ -1283,6 +1283,9 @@
 </template>
 
 <script setup>
+import { workspaceState } from '../lib/workspaceState'
+import { getApi, useViewTimers } from '../lib/viewRuntime'
+const viewTimers = useViewTimers()
 import { ref, reactive, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { isFeatureEnabled } from '@/lib/features'
 import { engineWatermark, loadEngineMeta } from '@/lib/engineMeta.js'
@@ -1505,7 +1508,7 @@ function startDbxInstallPoll(inst) {
     device_name: '', credential_name: '', failure_reason: '', log_excerpt: '',
   }
   pollDbxInstallOnce()
-  dbxInstallTimer = setInterval(pollDbxInstallOnce, 5000)
+  dbxInstallTimer = viewTimers.start(pollDbxInstallOnce, 5000)
 }
 function pollDbxInstallOnce() {
   API()
@@ -1530,7 +1533,7 @@ function pollDbxInstallOnce() {
     .catch(function () { /* 网络抖动静默续轮 */ })
 }
 function stopDbxInstallPoll(clearView) {
-  if (dbxInstallTimer) { clearInterval(dbxInstallTimer); dbxInstallTimer = null }
+  if (dbxInstallTimer) { viewTimers.stop(dbxInstallTimer); dbxInstallTimer = null }
   if (clearView) dbxInstall.value = null
 }
 // 卡片可见即预检（折叠态警示不依赖用户先展开）；feature flag 异步落定后触发
@@ -1620,7 +1623,7 @@ let devspaceTimer = null
 let grapeUsername = ''
 
 // ═══ 工具 ═══
-const API = () => G.API
+const API = () => getApi()
 const app = () => G.app
 function t(key, vars) {
   return G.I18N.t('runtimes.' + key, vars)
@@ -1844,7 +1847,7 @@ function loadRuntimesEnrichment() {
   API()
     .get('/settings/agent-runtimes' + qs)
     .then(function (d) {
-      if (G.window._currentView !== 'runtimes') return
+      if (workspaceState.view !== 'runtimes') return
       rtTotal.value = d.total || 0
       rtHealthStats.value = d.health_stats || null
       rtFacets.value = d.facets || null
@@ -1860,7 +1863,7 @@ function loadRuntimesData() {
 // 并做任务绑定对账（幂等，可重复点）。正式界面不暴露运维面板，只给这一颗按钮。
 function readdEngine(rt) {
   G.app.showConfirm(t('label.readd_confirm'), function () {
-    G.API.post('/settings/agent-runtimes/' + rt.id + '/readd' + repoQs(), {})
+    getApi().post('/settings/agent-runtimes/' + rt.id + '/readd' + repoQs(), {})
       .then(function (d) {
         app().showToast(
           t('label.readd_done', {
@@ -1887,7 +1890,7 @@ function loadRuntimeDevices() {
   API()
     .get('/settings/runtime-devices' + qs)
     .then(function (d) {
-      if (G.window._currentView !== 'runtimes') return
+      if (workspaceState.view !== 'runtimes') return
       devTotal.value = d.total || 0
       devHealthStats.value = d.health_stats || null
       devFacets.value = d.facets || null
@@ -1900,7 +1903,7 @@ function loadRuntimeDevices() {
     })
     .catch(function (e) {
       if (e.name === 'AbortError' && e.silent) return
-      if (G.window._currentView !== 'runtimes') return
+      if (workspaceState.view !== 'runtimes') return
       loadError.value = (t('toast.load_failed') || '加载失败') + ': ' + (e.message || '')
       loaded.value = true
     })
@@ -2719,7 +2722,7 @@ function refreshDevspaceList() {
 function startDevspaceAuto() {
   stopDevspaceAuto()
   devspaceAuto.value = true
-  devspaceTimer = setInterval(function () {
+  devspaceTimer = viewTimers.start(function () {
     if (!devExpanded.value) {
       stopDevspaceAuto()
       return
@@ -2729,7 +2732,7 @@ function startDevspaceAuto() {
 }
 function stopDevspaceAuto() {
   if (devspaceTimer) {
-    clearInterval(devspaceTimer)
+    viewTimers.stop(devspaceTimer)
     devspaceTimer = null
   }
   devspaceAuto.value = false
@@ -2944,7 +2947,7 @@ watch(devExpanded, function (v) {
 // ═══ 生命周期 ═══
 onMounted(function () {
   loadEngineMeta() // [P0b B6] 引擎水印图标元数据（/api/engines/meta，descriptor 派生）
-  G.window._currentView = 'runtimes' // app.js nav 契约（已设，防御）
+  workspaceState.view = 'runtimes' // app.js nav 契约（已设，防御）
   try {
     grapeUsername = JSON.parse(G.localStorage.getItem('user') || '{}').username || ''
   } catch (e) {

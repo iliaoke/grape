@@ -460,7 +460,7 @@ function addNewLane() {
     id: uid('e'),
     from: trigId,
     to: stepId,
-    pass_context: isPr ? ['pr.diff', 'repo.metadata'] : ['issue.title', 'issue.body'],
+    pass_context: defaultContextForSource({ kind: 'trigger', event_type: pickTrigger.value }),
     label: '上下文',
   })
   commitGraph(next)
@@ -497,15 +497,20 @@ function updateTriggerType(nodeId, eventType) {
   const next = cloneGraph()
   const node = next.nodes.find((n) => n.id === nodeId)
   if (!node) return
+  const previousDefaults = defaultContextForSource(node)
   node.event_type = eventType
   node.label = triggerMeta(eventType).label
   pruneInvalidEdges(next)
   for (const e of next.edges) {
     const allowed = allowedContextKeysForEdge(e, next.nodes, next.edges)
-    const filtered = (e.pass_context || []).filter((k) => allowed.has(k))
-    if (e.from === nodeId && !filtered.length) {
+    const keys = e.pass_context || []
+    const filtered = keys.filter((k) => allowed.has(k))
+    const usesDefaults = keys.length === previousDefaults.length && previousDefaults.every(k => keys.includes(k))
+    if (e.from === nodeId && (usesDefaults || !filtered.length)) {
       e.pass_context = defaultContextForSource(node)
-    } else if (filtered.length !== (e.pass_context || []).length) {
+    } else if (e.from === nodeId && filtered.length < keys.length && filtered.every(k => k === 'repo.metadata')) {
+      e.pass_context = [...new Set([...defaultContextForSource(node), ...filtered])]
+    } else if (filtered.length !== keys.length) {
       e.pass_context = filtered
     }
   }
@@ -754,15 +759,15 @@ function resetView() {
 }
 
 function onStageWheel(ev) {
-  // 光标在可滚动的自定义提示词输入框内时，优先允许输入框滚动
-  const ta = ev.target && ev.target.closest ? ev.target.closest('textarea') : null
-  if (ta && !ev.ctrlKey && !ev.metaKey && ta.scrollHeight > ta.clientHeight + 2) {
-    return
-  }
-  ev.preventDefault()
+  const modified = ev.ctrlKey || ev.metaKey
+  if (!ev.deltaY || (!modified && (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)))) return
+  const textarea = ev.target?.closest?.('textarea')
+  if (!modified && textarea && textarea.scrollHeight > textarea.clientHeight) return
+
   const oldZoom = zoom.value || 1
   const factor = ev.deltaY < 0 ? 1.1 : 1 / 1.1
   const nextZoom = clampZoom(oldZoom * factor)
+  if (modified || nextZoom !== oldZoom) ev.preventDefault()
   if (nextZoom === oldZoom) return
 
   const el = ev.currentTarget
@@ -904,8 +909,9 @@ onBeforeUnmount(() => {
       <div class="sfc-main-actions">
         <template v-if="editing">
           <button type="button" class="sfc-btn sfc-btn-lane" @click="addNewLane()">
-            + 新建流程线
+            + 新建工作流
           </button>
+          <slot name="workflow-actions" />
           <button type="button" class="sfc-btn" @click="autoLayout()">自动排布</button>
         </template>
 
@@ -1318,6 +1324,7 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 6px;
 }
+:slotted(.sfc-btn),
 .sfc-btn {
   display: inline-flex;
   align-items: center;

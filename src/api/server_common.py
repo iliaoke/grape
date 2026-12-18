@@ -23,6 +23,7 @@ import asyncio as _asyncio
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse
+from src.api.static_assets import admin_response, mount_frontend_assets
 from fastapi.staticfiles import StaticFiles
 from fastapi.routing import APIRoute
 
@@ -109,6 +110,22 @@ def is_direct_loopback(request: Request) -> bool:
     return bool(client and client.host in ("127.0.0.1", "::1", "localhost"))
 
 
+def attach_cors_and_metrics(app: FastAPI) -> None:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # 可观察性：HTTP 请求指标中间件（仅 METRICS_ADDR 启用时挂载）
+    from src.domains.insight.observability import metrics_middleware, metrics_enabled, start_metrics_server
+    metrics_middleware(app)
+    if metrics_enabled():
+        start_metrics_server()
+
+
 def build_app(
     title: str,
     version: str,
@@ -117,6 +134,7 @@ def build_app(
     redoc_url="/redoc",
     openapi_url="/openapi.json",
     default_response_class=None,
+    defer_http_middleware=False,
 ):
     """Create the shared FastAPI app: CORS + metrics + request-id/log + ping + exception handler.
 
@@ -144,21 +162,9 @@ def build_app(
         _kw["default_response_class"] = default_response_class
     app = FastAPI(**_kw)
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
-    # 可观察性：HTTP 请求指标中间件（仅 METRICS_ADDR 启用时挂载）
-    from src.domains.insight.observability import metrics_middleware, metrics_enabled, start_metrics_server
-    metrics_middleware(app)
-    if metrics_enabled():
-        start_metrics_server()
-
-    _attach_request_log(app)
+    if not defer_http_middleware:
+        attach_cors_and_metrics(app)
+        _attach_request_log(app)
 
     # 连接池僵死防护（2026-11-23 mgmt 全站僵死事故）：线程上限收敛到 ≤ 池上限、
     # 请求收尾归还被粘住的连接、池饱和时打 ERROR + dump 线程栈。
@@ -807,45 +813,9 @@ def attach_frontend(app: FastAPI) -> None:
 
     # Vue 迁移后的静态根：优先 frontend/shell（本仓布局），回退 arch 线的 static
     _api_dir = os.path.dirname(os.path.abspath(__file__))
-    # Issue #4338：/static/js 单独挂转译产物（shell-dist/js），先于 /static 注册；
-    # 其它资源（html/img/locales/vendor）仍来自 shell/。
-    from src.api.frontend_assets import resolve_frontend_static_dirs
-    STATIC_DIR, STATIC_JS_DIR = resolve_frontend_static_dirs(_api_dir)
-    if os.path.isdir(STATIC_DIR):
-        if STATIC_JS_DIR and not any(getattr(r, "name", None) == "static_js" for r in app.routes):
-            app.mount("/static/js", StaticFiles(directory=STATIC_JS_DIR), name="static_js")
-        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-
-    # Vue 构建产物（phase 1 Gate 0 方案 A 的临时挂载）：迁移前保持与 /static-vue 等价入口
-    _VUE_DIST_DIR = os.path.join(_api_dir, "frontend", "static-dist")
-    if os.path.isdir(_VUE_DIST_DIR):
-        class _VueSPAStaticFiles(StaticFiles):
-            async def get_response(self, path, scope):
-                # SPA 兜底只兜「路径不存在」：其余异常（权限/IO/磁盘错）必须冒泡，
-                # 否则真实 5xx 会被伪装成 200 的 index.html，故障定位被掩盖。
-                from starlette.exceptions import HTTPException as _HTTPExc
-
-                try:
-                    return await super().get_response(path, scope)
-                except _HTTPExc as e:
-                    if e.status_code == 404:
-                        return await super().get_response("index.html", scope)
-                    raise
-        app.mount("/static-vue", _VueSPAStaticFiles(directory=_VUE_DIST_DIR, html=True), name="static_vue")
+    STATIC_DIR, read_shell = mount_frontend_assets(app, _api_dir)
 
     if os.path.isdir(STATIC_DIR):
-        # Static assets (JS/CSS): allow browser caching with ETag revalidation.
-        from starlette.middleware.base import BaseHTTPMiddleware
-
-        class NoCacheStaticMiddleware(BaseHTTPMiddleware):
-            async def dispatch(self, request, call_next):
-                resp = await call_next(request)
-                if request.url.path.startswith("/static/"):
-                    resp.headers["Cache-Control"] = "no-cache, must-revalidate"
-                return resp
-
-        app.add_middleware(NoCacheStaticMiddleware)
-
         from fastapi.responses import FileResponse, HTMLResponse
         from src.domains.mgmt.auth.email_service import is_email_configured as _is_email_configured
         import json as _json_mod
@@ -1002,8 +972,7 @@ document.documentElement.classList.remove('i18n-loading');})();
             return html
 
         def _serve_auth_page(filename: str) -> HTMLResponse:
-            with open(os.path.join(STATIC_DIR, filename), 'r', encoding='utf-8') as f:
-                html = f.read()
+            html = read_shell(filename)
             html = _inject_email_configured(html)
             return HTMLResponse(html, headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
 
@@ -1036,8 +1005,7 @@ document.documentElement.classList.remove('i18n-loading');})();
             return full if os.path.isfile(full) else None
 
         def _spa_response():
-            with open(os.path.join(STATIC_DIR, "index.html"), 'r', encoding='utf-8') as f:
-                html = f.read()
+            html = read_shell("index.html")
             html = _inject_email_configured(html)
             return HTMLResponse(html, headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"})
 
@@ -1074,8 +1042,7 @@ document.documentElement.classList.remove('i18n-loading');})();
             if path == "admin" or path.startswith("admin/"):
                 _admin_html = os.path.join(STATIC_DIR, "admin.html")
                 if os.path.isfile(_admin_html):
-                    return FileResponse(_admin_html,
-                                        headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+                    return admin_response(read_shell)
             return _spa_response()
 
     # Admin / Account / OAuth callback / SPA catch-all（必须在所有 API 路由与健康端点之后注册）
@@ -1090,9 +1057,7 @@ document.documentElement.classList.remove('i18n-loading');})();
             raise HTTPException(status_code=404)
         _admin_html = os.path.join(STATIC_DIR, "admin.html")
         if os.path.isfile(_admin_html):
-            resp = FileResponse(_admin_html)
-            resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-            return resp
+            return admin_response(read_shell)
         raise HTTPException(status_code=404, detail="admin.html not found")
 
     @app.get("/account", include_in_schema=False)
@@ -1151,8 +1116,7 @@ document.documentElement.classList.remove('i18n-loading');})();
             return _LandingFR(_lf)
         if not os.path.isdir(STATIC_DIR):
             raise HTTPException(status_code=404)
-        with open(os.path.join(STATIC_DIR, "index.html"), 'r', encoding='utf-8') as f:
-            html = f.read()
+        html = read_shell("index.html")
         html = _inject_email_configured(html)
         return HTMLResponse(html, headers={"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"})
 

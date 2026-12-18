@@ -100,8 +100,8 @@ function ok(cond, name) {
   ok(/sessionExpired/.test(vue), '看板有 sessionExpired 状态')
   ok(/addEventListener\(\s*['"]grape:session-expired['"]/.test(vue), 'onMounted 监听会话失效')
   ok(/removeEventListener\(\s*['"]grape:session-expired['"]/.test(vue), 'onBeforeUnmount 移除监听')
-  ok(/G\.window\._startScenePoll\s*=\s*startPoll/.test(vue), '_startScenePoll 与 _stopScenePoll 对称')
-  ok(/G\.window\._stopScenePoll\s*=\s*stopPoll/.test(vue), '保留 _stopScenePoll 契约')
+  ok(/onMounted\(function[\s\S]*?startPoll\(\)/.test(vue), '挂载看板时启动轮询')
+  ok(/onBeforeUnmount\(function[\s\S]*?stopPoll\(\)/.test(vue), '卸载看板时停止轮询')
   ok(/sessionExpired\.value\)\s*\{[\s\S]{0,120}?abandonBoardRound/.test(vue), 'boardFetch 开头短路并收敛回合')
   ok(/e\.status\s*===\s*401/.test(vue), 'loadTasks/boardFetch catch 判 401')
   ok(/board\.session_expired/.test(vue), '横幅使用 i18n 文案键')
@@ -114,21 +114,16 @@ function ok(cond, name) {
     'startPoll 复位失效态（登录恢复即重启）'
   )
   ok(
-    /function armPollTimer\(\) \{[\s\S]{0,160}?clearInterval\(pollTimer\)/.test(vue),
+    /function armPollTimer\(\) \{[\s\S]{0,160}?viewTimers\.stop\(pollTimer\)/.test(vue),
     '挂表前清旧 timer（防双定时器）'
   )
 
   // ---- 4. app.js 登录/登出收口 ----
   const app = fs.readFileSync(APP, 'utf8')
-  ok(
-    /_stopScenePoll/.test(app.slice(app.indexOf('function showLogin()'), app.indexOf('function showLogin()') + 4000)),
-    'showLogin 停 tasks 轮询'
-  )
-  ok(/function _resumeScenePollAfterLogin\(\)/.test(app), '登录恢复后有回启 helper')
-  ok(
-    /_resumeScenePollAfterLogin\(\)/.test(app) && /_startScenePoll/.test(app),
-    '登录恢复调用 _startScenePoll'
-  )
+  const showLogin = app.slice(app.indexOf('function showLogin()'), app.indexOf('function showLogin()') + 4000)
+  ok(/grapeWorkspace\.leave\(\)/.test(showLogin), '退出登录时卸载工作台页面')
+  ok(/grapeWorkspace\.leave\(\)/.test(app.slice(app.indexOf('async function nav('))), '切页时卸载旧页面')
+  ok(!/_startScenePoll|_stopScenePoll/.test(vue), '轮询不持有全局回调')
 
   // ---- 5. i18n 键 ----
   const zh = JSON.parse(fs.readFileSync(path.join(root, 'src/api/frontend/shell/locales/zh/tasks.json'), 'utf8'))

@@ -69,7 +69,8 @@ test('AgentView 持久高亮 + 自动滚动 + 返回入口', () => {
   assert.match(AGENT, /@keyframes agHlBreathe/, '缺少一次性呼吸动画');
   const back = fnBody(AGENT, 'backToPipeline');
   assert.match(back, /G\.app\.nav\('pipe', sourceIssue\.value\)/, '返回流水线未带 issue 以保留选中行');
-  assert.match(back, /G\.window\.history\.back\(\)/, '缺少 history.back 兜底');
+  assert.match(back, /G\.app\.nav\('pipe'\)/, '无来源需求时应打开流水线列表');
+  assert.doesNotMatch(back, /history\.back\(/, '返回流水线不能依赖上一页');
   assert.match(AGENT, /agents\.event\.back_to_pipeline/, '头卡缺少返回按钮文案');
   assert.match(AGENT, /agents\.event\.from_context/, '头卡缺少来源上下文文案');
 });
