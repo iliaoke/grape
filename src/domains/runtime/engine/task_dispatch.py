@@ -18,7 +18,7 @@ def enqueue_task(*, agent_session_id, runtime_id, prompt, cwd="",
                  skill="", skill_path="", skill_id=0, server_url="", issue_session_id="",
                  project_info_files=None, project_info_meta=None, knowledge_files=None,
                  project_info_file_urls=None, knowledge_file_urls=None,
-                 attachments=None,
+                 attachments=None, scene_id="",
                  pool_agent_type="", affinity_runtime_id=0, pool_tag="", pool_engine_ids="",
                  pool_engine_source="", pool_selector="", engine_priorities="",
                  pool_explicit=None, allow_user=True):
@@ -266,10 +266,12 @@ def enqueue_task(*, agent_session_id, runtime_id, prompt, cwd="",
         except Exception as _fse:
             log.warning(f"enqueue: flow_skills pack failed seq={event_seq}: {_fse}")
     # Issue #95：统一调 collect_knowledge_files 过滤知识文件（三源不交叉，过滤只做一次）
+    _effective_scene_id = str(scene_id or (env_extra or {}).get("GRAPE_SCENE_ID") or "").strip()
     _collected = None
     if project_info_files is None or knowledge_files is None:
         try:
-            _collected = collect_knowledge_files(repo_key, agent_type=agent_type, issue_id=issue_id)
+            _collected = collect_knowledge_files(
+                repo_key, agent_type=agent_type, issue_id=issue_id, scene_id=_effective_scene_id)
             if project_info_files is None:
                 project_info_files = {rel: v["content"] for rel, v in _collected["project_info"].items()}
                 project_info_meta = _collected["meta"]
@@ -293,7 +295,8 @@ def enqueue_task(*, agent_session_id, runtime_id, prompt, cwd="",
         # 复用 _collected（只在上面已调用过时复用；调用方传了内容时重新调一次取 obs_key）
         if _collected is None:
             try:
-                _collected = collect_knowledge_files(repo_key, agent_type=agent_type, issue_id=issue_id)
+                _collected = collect_knowledge_files(
+                    repo_key, agent_type=agent_type, issue_id=issue_id, scene_id=_effective_scene_id)
             except Exception:
                 _collected = {"project_info": {}, "knowledge": {}}
         _all_filtered = {}

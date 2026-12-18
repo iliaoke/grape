@@ -1050,6 +1050,28 @@ def sync_skills_to_project_native_dirs(ws: str, skill_dir: str, engine_name: str
     return synced
 
 
+def _read_skill_md_description(skill_md_path: str) -> str:
+    """从 SKILL.md 的 YAML frontmatter 读取单行 description，缺失或异常时返回空串。"""
+    try:
+        with open(skill_md_path, "r", encoding="utf-8-sig") as f:
+            text = f.read(4096)
+    except OSError:
+        return ""
+    if not text.startswith("---"):
+        return ""
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return ""
+    for line in parts[1].splitlines():
+        stripped = line.strip()
+        if stripped.startswith("description:"):
+            val = stripped.split(":", 1)[1].strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+                val = val[1:-1].strip()
+            return val
+    return ""
+
+
 def build_minimal_available_skills_fallback(skill_dir: str) -> str:
     """为不支持项目级原生技能发现的引擎生成极简 <available_skills> 兜底块。"""
     skills = _scan_materialized_skills(skill_dir)
@@ -1057,7 +1079,11 @@ def build_minimal_available_skills_fallback(skill_dir: str) -> str:
         return ""
     lines = ["<available_skills>"]
     for sk in skills:
-        lines.append(f"- `{sk}` → `.skills/{sk}/SKILL.md`")
+        desc = _read_skill_md_description(os.path.join(skill_dir, sk, "SKILL.md"))
+        if desc:
+            lines.append(f"- `{sk}` → `.skills/{sk}/SKILL.md` — {desc}")
+        else:
+            lines.append(f"- `{sk}` → `.skills/{sk}/SKILL.md`")
     lines.append("</available_skills>")
     return "\n".join(lines)
 

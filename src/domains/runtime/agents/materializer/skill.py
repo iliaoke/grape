@@ -3,7 +3,28 @@ import json
 import asyncio
 import logging
 
+import re
+
 log = logging.getLogger(__name__)
+
+
+def _extract_skill_description(skill_md: str) -> str:
+    """从 SKILL.md 的 YAML frontmatter 提取单行 description，缺失时返回空串。"""
+    if not skill_md:
+        return ""
+    text = skill_md.lstrip("\ufeff")
+    if not text.startswith("---"):
+        return ""
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return ""
+    m = re.search(r"(?m)^description\s*:\s*(.+?)\s*$", parts[1])
+    if not m:
+        return ""
+    val = m.group(1).strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+        val = val[1:-1].strip()
+    return " ".join(val.splitlines()).strip()
 
 
 class MaterializeStage:
@@ -141,7 +162,18 @@ class SkillMaterializer:
 
         prompt = self._replace_skill_dir(prompt)
         if _materialized_names and "<available_skills>" not in prompt:
-            _lines = [f"- `{_sn}` → `.skills/{_sn}/SKILL.md`" for _sn in _materialized_names]
+            _lines = []
+            for _sn in _materialized_names:
+                _files = _inline_sf.get(_sn) or {}
+                _desc = ""
+                for _rel, _content in _files.items():
+                    if _rel.replace("\\", "/").lstrip("./") == "SKILL.md" and isinstance(_content, str):
+                        _desc = _extract_skill_description(_content)
+                        break
+                if _desc:
+                    _lines.append(f"- `{_sn}` → `.skills/{_sn}/SKILL.md` — {_desc}")
+                else:
+                    _lines.append(f"- `{_sn}` → `.skills/{_sn}/SKILL.md`")
             prompt = (
                 f"{prompt}\n\n<available_skills>\n"
                 + "\n".join(_lines)
