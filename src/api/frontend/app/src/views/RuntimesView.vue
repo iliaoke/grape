@@ -1526,7 +1526,7 @@ function pollDbxInstallOnce() {
       if (r.status === 'succeeded' || r.status === 'failed' || r.status === 'aborted') {
         stopDbxInstallPoll()
         if (r.status === 'succeeded') {
-          app().showToast(t('devbox.install_succeeded', { name: r.credential_name || dbxResult?.name || '—' }))
+          app().showToast(t('devbox.install_succeeded', { name: r.credential_name || dbxResult.value?.name || '—' }))
           resetPageAndReload()  // 设备/凭据列表刷新（worker 已注册为设备）
         }
       }
@@ -1659,14 +1659,6 @@ function tc(key) {
         ? '确认'
         : key
 }
-function esc(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
 const currentUser = computed(() => {
   try {
     const u = JSON.parse(G.localStorage.getItem('user') || 'null')
@@ -1684,10 +1676,6 @@ function repoQs() {
 }
 // Issue #3169 P1-2：插件端点按 repo_key 鉴权（JWT 空 repo_key → 403），
 // 与壳层 currentRepo 同源，不放宽后端作用域校验。
-function repoKeyValue() {
-  const repo = currentRepo()
-  return repo ? repo.repoKey || repo.fullName || '' : ''
-}
 function healthLabel(h) {
   return t('health.' + (HEALTH_NAMES[h] || 'offline'))
 }
@@ -1856,9 +1844,6 @@ function loadRuntimesEnrichment() {
       rebuildEngineIndex()
     })
     .catch(function () {})
-}
-function loadRuntimesData() {
-  loadRuntimeDevices()
 }
 // Issue #2133：场景解绑 / spawn_failed 降级的兜底入口——按解绑记录重建场景绑定
 // 并做任务绑定对账（幂等，可重复点）。正式界面不暴露运维面板，只给这一颗按钮。

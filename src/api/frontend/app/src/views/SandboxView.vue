@@ -192,9 +192,7 @@
           <label class="sbx-label">Max Sandboxes</label>
           <input v-model.number="providerForm.max_sandboxes" type="number" min="1" max="20" class="sbx-input">
         </div>
-        <!-- 动态平台专属字段 -->
-        <!-- 动态平台专属字段（自动接入的 DevBox 不渲染，字段由换发链托管） -->
-        <div v-if="!isAutoDevbox(editingProvider)" v-for="group in currentPlatformSchema.groups" :key="group.title" style="border-top: 1px solid var(--b); padding-top: 10px; margin-top: 10px">
+        <div v-for="group in editablePlatformGroups" :key="group.title" style="border-top: 1px solid var(--b); padding-top: 10px; margin-top: 10px">
           <label v-if="group.title" class="sbx-label">{{ group.title }}</label>
           <div v-for="field in group.fields" :key="field.name" style="margin-bottom: 8px">
             <label class="sbx-label">
@@ -350,7 +348,7 @@ export default {
       showProviderDialog: false,
       editingProvider: null,
       providerForm: this._defaultProviderForm(),
-      _lastAutoRepoKey: null,
+      lastAutoRepoKey: null,
       showTemplateDialog: false,
       editingTemplate: null,
       templateForm: { name: '', template_id: '', alias: '', description: '', preinstalled: '{}', disk_size_mb: 0, engines: {} },
@@ -382,6 +380,9 @@ export default {
       const p = (this.platforms || []).find((x) => x.platform === this.providerForm.platform)
       return p && p.ui_schema ? p.ui_schema : { groups: [] }
     },
+    editablePlatformGroups() {
+      return this.isAutoDevbox(this.editingProvider) ? [] : this.currentPlatformSchema.groups
+    },
   },
   watch: {
     'providerForm.platform'(newVal) {
@@ -389,11 +390,11 @@ export default {
     },
     'providerForm.scope_level'(newVal) {
       if (newVal !== 'repo' || !this.providerForm) return
-      if (this.providerForm.repo_key && this.providerForm.repo_key !== this._lastAutoRepoKey) return // 用户手输过
+      if (this.providerForm.repo_key && this.providerForm.repo_key !== this.lastAutoRepoKey) return
       const rk = this._currentWorkRepoKey()
       if (rk) {
         this.providerForm.repo_key = rk
-        this._lastAutoRepoKey = rk
+        this.lastAutoRepoKey = rk
       }
     },
   },
